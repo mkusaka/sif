@@ -1,3 +1,7 @@
+#[cfg(test)]
+#[path = "tests/preview_worker.rs"]
+mod tests;
+
 use std::ffi::OsStr;
 use std::io::{self, BufRead, BufReader};
 use std::os::fd::OwnedFd;
@@ -22,7 +26,7 @@ use super::layout::{
     BorderLabel, Borders, LayoutState, border_columns, border_lines, calculate_size, print_label,
 };
 use super::list::OwnedItemRef;
-use super::placeholder::{PlaceholderItem, PlaceholderJob, replace_placeholder};
+use super::placeholder::{ExpandedCommand, PlaceholderItem, PlaceholderJob, replace_placeholder};
 use super::preview_render::{
     PreviewContext, PreviewScroll, PreviewScrollKey, ScrollPlaceholders, split_on_ind,
 };
@@ -571,6 +575,14 @@ impl PreviewPane {
 
 impl PaneShared {
     pub fn run(self: Arc<Self>, config: PreviewWorkerConfig) {
+        self.run_with(config, |job| replace_placeholder(job.params()));
+    }
+
+    fn run_with(
+        &self,
+        config: PreviewWorkerConfig,
+        expand: impl Fn(&PlaceholderJob) -> io::Result<ExpandedCommand>,
+    ) {
         let mut version = 0;
         loop {
             let request = self.requests.wait(|events| {
@@ -617,7 +629,7 @@ impl PaneShared {
             if self.stopping.load(Ordering::Acquire) {
                 return;
             }
-            let started = replace_placeholder(request.command.params()).and_then(|expanded| {
+            let started = expand(&request.command).and_then(|expanded| {
                 let start = (|| {
                     let mut cmd = request
                         .command
@@ -738,7 +750,10 @@ impl PaneShared {
                         delayed_at = None;
                     }
                     if tick_at <= now {
-                        tick_at = now + CHUNK_DELAY;
+                        tick_at += CHUNK_DELAY;
+                        if tick_at <= now {
+                            tick_at = now + CHUNK_DELAY;
+                        }
                         if !lines.is_empty() {
                             if let Some(i) = spinner_index {
                                 display(version, Arc::from(lines.as_slice()), spinner[i]);
@@ -757,7 +772,19 @@ impl PaneShared {
                         wake_at = wake_at.min(at);
                     }
                     if eof {
-                        match child.try_wait() {
+                        // Reaping releases the PID. Retire the kill handle under
+                        // the same lock so shutdown cannot signal a reused PID.
+                        let status = {
+                            let mut running = self.command.lock().unwrap();
+                            let status = child.try_wait();
+                            if matches!(status, Ok(Some(_)))
+                                && let Some(cmd) = running.as_mut()
+                            {
+                                cmd.process_group = None;
+                            }
+                            status
+                        };
+                        match status {
                             Ok(Some(_)) => break,
                             Ok(None) => (),
                             Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
