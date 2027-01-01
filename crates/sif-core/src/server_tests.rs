@@ -96,6 +96,10 @@ fn serves_get_and_posts_bytes_over_tcp() {
     );
     assert!(tcp_request(port, b"GET / HTTP/1.1\r\n\r\n").starts_with(HTTP_UNAUTHORIZED));
     assert!(
+        tcp_request(port, "GET / HTTP/1.1\r\nX-APİ-KEY: key\r\n\r\n".as_bytes())
+            .starts_with(HTTP_OK)
+    );
+    assert!(
         tcp_request(port, b"GET /?limit=0 HTTP/1.1\r\nx-api-key: key\r\n\r\n")
             .starts_with(HTTP_UNAVAILABLE)
     );

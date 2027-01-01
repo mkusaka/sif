@@ -197,7 +197,7 @@ where
         } else if !init_cmd.is_empty() {
             self.read_from_command(&poller.state, init_cmd, init_env, signal)
         } else if io::stdin().is_terminal() {
-            let cmd = std::env::var("FZF_DEFAULT_COMMAND").unwrap_or_default();
+            let cmd = std::env::var_os("FZF_DEFAULT_COMMAND").unwrap_or_default();
             if cmd.is_empty() {
                 signal();
                 self.read_files(&poller.state, roots, opts, ignores)
@@ -276,14 +276,15 @@ where
     fn read_from_command(
         &self,
         event: &AtomicU8,
-        command: &str,
+        command: impl AsRef<OsStr>,
         environ: Option<&[String]>,
         ready: impl FnOnce(),
     ) -> bool {
+        let command = command.as_ref();
         let mut state = self.command.lock().unwrap();
         assert!(state.pid.is_none(), "a reader source is already active");
         self.killed.store(false, Ordering::Release);
-        state.command = Some(command.into());
+        state.command = Some(command.to_string_lossy().into_owned());
         state.wake = None;
         let Ok(mut cmd) = self.executor.exec_command(command, true) else {
             ready();

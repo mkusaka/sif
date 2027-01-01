@@ -5,7 +5,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, IsTerminal, Write};
 use std::os::fd::AsFd;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -205,10 +205,20 @@ pub fn popup_arg_str(args: &[String], opts: &Options) -> (String, PathBuf) {
         });
     }
     command.push_str(" --no-popup --no-height");
-    (
-        command,
-        std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
-    )
+    (command, working_dir())
+}
+
+fn working_dir() -> PathBuf {
+    // Preserve a valid logical $PWD, as Go's os.Getwd does on Unix.
+    if let Some(pwd) = std::env::var_os("PWD")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        && let (Ok(pwd_meta), Ok(cur_meta)) = (fs::metadata(&pwd), fs::metadata("."))
+        && (pwd_meta.dev(), pwd_meta.ino()) == (cur_meta.dev(), cur_meta.ino())
+    {
+        return pwd;
+    }
+    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
 
 pub(crate) struct TempPath(pub PathBuf);

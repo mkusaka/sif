@@ -278,6 +278,23 @@ fn trim_space(bytes: &[u8]) -> &[u8] {
     bytes
 }
 
+fn header_is(name: &[u8], expected: &str) -> bool {
+    if name.is_ascii() {
+        return name.eq_ignore_ascii_case(expected.as_bytes());
+    }
+    // Go uses Unicode simple lowercase for header names. These are the two
+    // non-ASCII characters that have an ASCII lowercase counterpart.
+    std::str::from_utf8(name).is_ok_and(|name| {
+        name.chars()
+            .map(|ch| match ch {
+                '\u{130}' => 'i',
+                '\u{212a}' => 'k',
+                _ => ch.to_ascii_lowercase(),
+            })
+            .eq(expected.chars())
+    })
+}
+
 fn key_matches(expected: &[u8], actual: &[u8]) -> bool {
     expected.len() == actual.len()
         && expected
@@ -385,7 +402,7 @@ impl<A, G: Fn(GetParams) -> String, P: Fn(&[u8]) -> Result<Vec<A>, String>> Http
                     if let Some(i) = line.iter().position(|&b| b == b':') {
                         let name = &line[..i];
                         let value = trim_space(&line[i + 1..]);
-                        if name.eq_ignore_ascii_case(b"content-length") {
+                        if header_is(name, "content-length") {
                             match std::str::from_utf8(value)
                                 .ok()
                                 .and_then(|v| v.parse::<usize>().ok())
@@ -395,7 +412,7 @@ impl<A, G: Fn(GetParams) -> String, P: Fn(&[u8]) -> Result<Vec<A>, String>> Http
                                 }
                                 _ => return bad("invalid content length"),
                             }
-                        } else if name.eq_ignore_ascii_case(b"x-api-key") {
+                        } else if header_is(name, "x-api-key") {
                             api_key.clear();
                             api_key.extend_from_slice(value);
                         }
