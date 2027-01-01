@@ -1,4 +1,25 @@
 use super::*;
+
+#[test]
+fn preview_wrap_counts_ambiguous_width() {
+    let pane = new_preview_test_pane(PreviewOpts {
+        wrap: true,
+        wrap_word: true,
+        ..default_preview_opts("")
+    });
+    let mut measure = pane.measure(context());
+    measure.geometry = Some((5, 3));
+    measure.wrap_sign_width = 0;
+    let words = "·· ··".as_bytes();
+    assert_eq!(measure.word_wrap_ansi_line(words, 5, 0), [words]);
+    assert_eq!(measure.preview_line_height("···".as_bytes()), (1, false));
+    measure.context.metrics = TextMetrics::new(8, true);
+    assert_eq!(
+        measure.word_wrap_ansi_line(words, 5, 0),
+        ["··".as_bytes(); 2]
+    );
+    assert_eq!(measure.preview_line_height("···".as_bytes()), (2, false));
+}
 use crate::options::{Options, default_preview_opts, post_process_options};
 use crate::terminal::preview::{PaneId, Previews};
 use crate::terminal::render::Decorations;
@@ -45,6 +66,7 @@ impl PreviewSurface for PreviewTextWindow {
     fn pass_through(&mut self, bytes: &[u8]) {
         self.sequences.push(bytes.to_vec());
     }
+    fn redraw_spinner(&mut self) {}
     fn link_begin(&mut self, _: &str, _: &str) {}
     fn link_end(&mut self) {}
 }
@@ -87,6 +109,7 @@ fn context() -> PreviewContext {
         metrics: TextMetrics::new(8, false),
         term_size: TermSize::default(),
         unicode: true,
+        colored: true,
         tmux: false,
         scrollbar: false,
         info_color: ColorPair::default(),
@@ -100,7 +123,6 @@ const IMAGE: &[u8] = b"\x1b]1337;File=inline=1:AAAA\x07";
 const SIXEL: &[u8] = b"\x1bPq#0~~--\x1b\\";
 
 #[test]
-#[ignore = "body pending"]
 fn preview_wrapped_image_with_unknown_pixel_height() {
     for (name, seq, reserve_window) in [
         (
@@ -143,7 +165,6 @@ fn preview_wrapped_image_with_unknown_pixel_height() {
 }
 
 #[test]
-#[ignore = "body pending"]
 fn preview_last_page_before_draw() {
     let cursor = [IMAGE, b"\x1b[?25h"].concat();
     let indented = [b"  ".as_slice(), IMAGE, b"\n"].concat();
@@ -190,7 +211,6 @@ fn preview_last_page_before_draw() {
 }
 
 #[test]
-#[ignore = "body pending"]
 fn preview_scroll_after_trailing_blanks() {
     let mut pane = new_preview_test_pane(default_preview_opts(""));
     let check = |pane: &mut PreviewPane, expected_lines, expected_bottom| {
@@ -220,7 +240,6 @@ fn preview_scroll_after_trailing_blanks() {
 }
 
 #[test]
-#[ignore = "body pending"]
 fn preview_scroll_trailing_controls() {
     let mut data = vec![Arc::<[u8]>::from(b"\x1b[0m\n".as_slice()); 100_000];
     data[0] = Arc::from(b"START\n".as_slice());
@@ -237,7 +256,6 @@ fn preview_scroll_trailing_controls() {
 }
 
 #[test]
-#[ignore = "body pending"]
 fn preview_sixel_height_after_resize() {
     let mut pane = new_preview_test_pane(PreviewOpts {
         header_lines: 1,
@@ -260,7 +278,6 @@ fn preview_sixel_height_after_resize() {
 }
 
 #[test]
-#[ignore = "body pending"]
 fn preview_sixel_trailing_text() {
     let mut ctx = context();
     ctx.term_size = TermSize {
@@ -294,7 +311,6 @@ fn preview_sixel_trailing_text() {
 }
 
 #[test]
-#[ignore = "body pending"]
 fn preview_indented_sixel_caption() {
     let mut pane = new_preview_test_pane(PreviewOpts {
         wrap: true,
@@ -322,7 +338,6 @@ fn preview_indented_sixel_caption() {
 }
 
 #[test]
-#[ignore = "body pending"]
 fn preview_sixel_caption_after_resize() {
     let mut pane = new_preview_test_pane(PreviewOpts {
         wrap: true,
@@ -343,7 +358,6 @@ fn preview_sixel_caption_after_resize() {
 }
 
 #[test]
-#[ignore = "body pending"]
 fn preview_images_on_same_line() {
     let short = b"\x1bPq#0~~-\x1b\\";
     let mut pane = new_preview_test_pane(default_preview_opts(""));
@@ -370,7 +384,6 @@ fn preview_images_on_same_line() {
 }
 
 #[test]
-#[ignore = "body pending"]
 fn word_wrap_ansi_line() {
     let pane = new_preview_test_pane(default_preview_opts(""));
     let measure = PreviewMeasure {
