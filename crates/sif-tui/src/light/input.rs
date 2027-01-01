@@ -99,10 +99,13 @@ impl LightInput {
         nonblock: bool,
     ) -> Result<(), ReadError> {
         let first = self.getch(cancellable, nonblock);
-        let mut retries = if matches!(first, Ok(ESC)) || nonblock {
-            self.esc_delay / ESC_POLL_INTERVAL
+        // Wait until a point in time. Counting short sleeps, as fzf does, stretches the delay on a
+        // busy machine, and a later key is then taken for the rest of an escape sequence.
+        let wait = |ms: i32| (ms > 0).then(|| Instant::now() + Duration::from_millis(ms as u64));
+        let mut deadline = if matches!(first, Ok(ESC)) || nonblock {
+            wait(self.esc_delay)
         } else {
-            0
+            None
         };
         let mut prev = match first {
             Ok(c) => {
@@ -114,21 +117,23 @@ impl LightInput {
         };
         loop {
             let Ok(c) = self.getch(false, true) else {
-                if retries <= 0 {
+                let left = deadline.map_or(Duration::ZERO, |at| {
+                    at.saturating_duration_since(Instant::now())
+                });
+                if left.is_zero() {
                     break;
                 }
-                retries -= 1;
-                thread::sleep(Duration::from_millis(ESC_POLL_INTERVAL as u64));
+                thread::sleep(left.min(Duration::from_millis(ESC_POLL_INTERVAL as u64)));
                 continue;
             };
-            retries = if c == ESC && prev != c {
-                self.esc_delay / ESC_POLL_INTERVAL
+            deadline = if c == ESC && prev != c {
+                wait(self.esc_delay)
             } else {
-                0
+                None
             };
             buffer.push(c);
-            if retries == 0 && incomplete_escape(buffer) {
-                retries = self.esc_delay.max(DEFAULT_ESC_DELAY) / ESC_POLL_INTERVAL;
+            if deadline.is_none() && incomplete_escape(buffer) {
+                deadline = wait(self.esc_delay.max(DEFAULT_ESC_DELAY));
             }
             prev = c;
             if buffer.len() > MAX_INPUT_BUFFER {
