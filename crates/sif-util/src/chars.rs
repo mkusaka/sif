@@ -88,21 +88,16 @@ pub fn may_fold_to_ascii(r: char) -> bool {
 }
 
 fn count_runes(bytes: &[u8]) -> usize {
-    let mut chunks = bytes.chunks_exact(8);
+    let (chunks, remainder) = bytes.as_chunks::<8>();
     let count: usize = chunks
-        .by_ref()
-        .map(|chunk| {
-            let word = u64::from_ne_bytes(chunk.try_into().unwrap());
+        .iter()
+        .map(|&chunk| {
+            let word = u64::from_ne_bytes(chunk);
             // Count the bytes that are not continuation bytes. Invalid UTF-8 can undercount.
             8 - (word & !(word << 1) & 0x8080_8080_8080_8080).count_ones() as usize
         })
         .sum();
-    count
-        + chunks
-            .remainder()
-            .iter()
-            .filter(|&&b| b & 0xc0 != 0x80)
-            .count()
+    count + remainder.iter().filter(|&&b| b & 0xc0 != 0x80).count()
 }
 
 pub fn to_chars(bytes: impl AsRef<[u8]>) -> Chars {
@@ -326,7 +321,8 @@ impl Chars {
 
     pub fn copy_runes(&self, dest: &mut [char], from: usize) {
         if let Some(bytes) = self.bytes() {
-            for (dest, &b) in dest.iter_mut().zip(&bytes[from..]) {
+            let source = &bytes[from..][..dest.len()];
+            for (dest, &b) in dest.iter_mut().zip(source) {
                 *dest = char::from(b);
             }
         } else if let Some(runes) = self.runes() {

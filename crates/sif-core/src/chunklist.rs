@@ -1,6 +1,8 @@
-use std::sync::Arc;
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
-use crate::item::Item;
+use crate::{item::Item, merger::Revision, tokenizer::Token};
 
 pub const CHUNK_SIZE: usize = 1024;
 pub type Chunks = Arc<[Arc<Chunk>]>;
@@ -8,17 +10,31 @@ pub type Chunks = Arc<[Arc<Chunk>]>;
 #[derive(Debug, Default)]
 pub struct Chunk {
     items: Vec<Item>,
+    retired: AtomicBool,
+    tokens: OnceLock<Mutex<Option<(Revision, Arc<[Vec<Token>]>)>>>,
 }
 
 impl Chunk {
     pub fn new(items: Vec<Item>) -> Self {
         assert!(items.len() <= CHUNK_SIZE);
-        Self { items }
+        Self { items, ..Self::default() }
     }
 
     pub fn items(&self) -> &[Item] { &self.items }
 
     pub fn is_full(&self) -> bool { self.items.len() == CHUNK_SIZE }
+
+    pub(crate) fn retire(&self) { self.retired.store(true, Ordering::Relaxed); }
+
+    pub(crate) fn is_retired(&self) -> bool { self.retired.load(Ordering::Relaxed) }
+
+    pub(crate) fn transformed(&self, revision: Revision, transform: impl Fn(&Item) -> Vec<Token>) -> Arc<[Vec<Token>]> {
+        let mut current = self.tokens.get_or_init(|| Mutex::new(None)).lock().unwrap();
+        if let Some((r, tokens)) = &*current && *r == revision { return Arc::clone(tokens); }
+        let tokens: Arc<[Vec<Token>]> = self.items.iter().map(transform).collect();
+        *current = Some((revision, Arc::clone(&tokens)));
+        tokens
+    }
 
     pub fn last_index(&self, fallback: i32) -> i32 {
         self.items.last().map_or(fallback, |item| item.index().wrapping_add(1))
@@ -27,4 +43,113 @@ impl Chunk {
 
 pub fn count_items(chunks: &[Arc<Chunk>]) -> usize {
     chunks.iter().map(|chunk| chunk.items.len()).sum()
+}
+
+pub fn get_items(chunks: &[Arc<Chunk>], n: usize) -> Vec<Item> {
+    chunks.iter().flat_map(|c| c.items()).take(n).map(Item::uncached_copy).collect()
+}
+
+pub fn skip_items(chunks: &[Arc<Chunk>], mut n: usize) -> Chunks {
+    let mut chunks = chunks;
+    while let Some((c, rest)) = chunks.split_first() {
+        if n < c.items.len() { break; }
+        n -= c.items.len();
+        chunks = rest;
+    }
+    if n > 0 && let Some((first, rest)) = chunks.split_first() {
+        let tail = first.items[n..].iter().map(Item::uncached_copy).collect();
+        std::iter::once(Arc::new(Chunk::new(tail))).chain(rest.iter().cloned()).collect()
+    } else {
+        chunks.into()
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ChunkSnapshot {
+    pub chunks: Chunks,
+    pub pinned: Arc<[Item]>,
+}
+
+impl ChunkSnapshot {
+    pub fn items(&self) -> impl Iterator<Item=&Item> {
+        self.pinned.iter().chain(self.chunks.iter().flat_map(|c| c.items()))
+    }
+    pub fn count(&self) -> usize { self.pinned.len() + count_items(&self.chunks) }
+    pub fn header(&self, n: usize) -> Vec<Item> { self.items().take(n).map(Item::uncached_copy).collect() }
+    pub fn body(&self, n: usize) -> Chunks {
+        let skip = n.saturating_sub(self.pinned.len());
+        if skip == 0 { Arc::clone(&self.chunks) } else { skip_items(&self.chunks, skip) }
+    }
+}
+
+/// Only the filling chunk is mutable. Full chunks can be shared with a scan.
+pub struct ChunkList<B> {
+    build: B,
+    chunks: VecDeque<Arc<Chunk>>,
+    filling: Vec<Item>,
+    pinned: Vec<Item>,
+    count: usize,
+    pub tail: usize,
+    pub header_lines: usize,
+}
+
+impl<B: FnMut(&[u8]) -> Option<Item>> ChunkList<B> {
+    pub fn new(build: B) -> Self {
+        Self { build, chunks: VecDeque::new(), filling: Vec::new(), pinned: Vec::new(), count: 0, tail: 0, header_lines: 0 }
+    }
+
+    pub fn push(&mut self, data: &[u8]) -> bool {
+        if self.filling.is_empty() && self.tail != 0 {
+            if let Some(first) = self.chunks.front() && self.count.saturating_sub(self.tail) >= first.items.len() {
+                self.trim_front(first.items.len());
+            }
+        }
+        let Some(item) = (self.build)(data) else { return false; };
+        self.push_item(item);
+        true
+    }
+
+    fn push_item(&mut self, item: Item) {
+        self.count += 1;
+        self.filling.push(item);
+        if self.filling.len() == CHUNK_SIZE {
+            self.chunks.push_back(Arc::new(Chunk::new(std::mem::take(&mut self.filling))));
+        }
+    }
+
+    pub fn clear(&mut self) {
+        for c in &self.chunks { c.retire(); }
+        self.chunks.clear();
+        self.filling.clear();
+        self.pinned.clear();
+        self.count = 0;
+    }
+
+    fn trim_front(&mut self, mut n: usize) {
+        self.count -= n;
+        let remaining_headers = self.header_lines.saturating_sub(self.pinned.len());
+        self.pinned.extend(self.chunks.iter().flat_map(|c| c.items()).chain(&self.filling).take(n.min(remaining_headers)).map(Item::uncached_copy));
+        while n != 0 {
+            let Some(first) = self.chunks.pop_front() else { self.filling.drain(..n); break; };
+            first.retire();
+            if n < first.items.len() {
+                self.chunks.push_front(Arc::new(Chunk::new(first.items[n..].iter().map(Item::uncached_copy).collect())));
+                break;
+            }
+            n -= first.items.len();
+        }
+    }
+
+    pub fn snapshot(&mut self, tail: usize) -> (ChunkSnapshot, bool) {
+        self.pinned.truncate(self.header_lines);
+        let drop = if tail == 0 { 0 } else { self.count.saturating_sub(tail) };
+        self.trim_front(drop);
+        let partial = (!self.filling.is_empty()).then(|| Arc::new(Chunk::new(self.filling.clone())));
+        let chunks = self.chunks.iter().cloned().chain(partial).collect();
+        (ChunkSnapshot { chunks, pinned: self.pinned.clone().into() }, drop != 0)
+    }
+
+    pub fn items(&self) -> impl Iterator<Item=&Item> {
+        self.pinned.iter().chain(self.chunks.iter().flat_map(|c| c.items())).chain(&self.filling)
+    }
 }

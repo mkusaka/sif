@@ -16,3 +16,4 @@ pub use util::*;
 #[cfg(unix)]
 pub use util_unix::*;
 pub use width::AmbiguousWidth;
+pub mod slab;
