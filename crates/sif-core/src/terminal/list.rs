@@ -4,9 +4,11 @@ mod tests;
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use sif_tui::{Renderer, Window};
+use sif_util::eventbox::Events;
 use sif_util::util::constrain;
 
 use crate::constants::PROGRESS_MIN_DURATION;
@@ -17,7 +19,7 @@ use crate::{Chunk, Item, ItemRef, MatchResult, Merger, Range, RankedItem};
 
 use super::event_loop::Invocation;
 use super::layout::WindowId;
-use super::{Config, Req, Shared, State, Terminal};
+use super::{Config, Req, ReqEvent, Shared, State, Terminal};
 
 /// Keeps just the owning chunk alive, not the complete result set. Convert
 /// back to `ItemRef` for comparison, drawing, tokenization and output.
@@ -73,6 +75,7 @@ pub(super) struct WaitState {
     pub blocked_at: Option<Instant>,
     pub pending: Vec<Invocation>,
     pub searching: bool,
+    feedback: Option<Arc<AtomicBool>>,
 }
 
 /// Keep the last displayed list available for full redraws while tracking or
@@ -193,7 +196,36 @@ impl ListCache {
         at_most: i32,
         measure: LineMeasure,
     ) -> (i32, bool) {
-        todo!("numItemLines")
+        if !measure.wrap && !measure.multi_line {
+            let num_lines = 1 + measure.gap;
+            return (num_lines, num_lines > at_most);
+        }
+        if let Some(cached) = self.num_lines.get(&item.index())
+            && cached.at_most <= at_most
+        {
+            return (cached.num_lines, false);
+        }
+        let limit = at_most.max(0) as usize;
+        let (lines, overflow) = if measure.wrap {
+            let (lines, overflow) = item.text.lines(
+                measure.multi_line,
+                limit,
+                measure.wrap_cols,
+                measure.wrap_sign_width,
+                measure.tabstop,
+                measure.wrap_word,
+            );
+            (lines.len() as i32, overflow)
+        } else {
+            let (lines, overflow) = item.text.num_lines(limit);
+            (if overflow { at_most } else { lines as i32 }, overflow)
+        };
+        let num_lines = lines + measure.gap;
+        if !overflow {
+            self.num_lines
+                .insert(item.index(), NumLinesCacheValue { at_most, num_lines });
+        }
+        (num_lines, overflow || num_lines > at_most)
     }
 }
 
@@ -235,7 +267,24 @@ impl State {
     }
 
     fn avg_num_lines(&mut self) -> i32 {
-        todo!("avgNumLines")
+        if !self.decorations.wrap && !self.decorations.multi_line {
+            return 1;
+        }
+        let max_items = self.max_items();
+        let total = self.list.merger.len() as i32;
+        let offset = self.list.offset.min(total - max_items - 1).max(0);
+        let measure = self.line_measure();
+        let count = max_items.min(total - offset);
+        if count == 0 {
+            return 1;
+        }
+        let lines: i32 = (offset..offset + count)
+            .map(|index| {
+                let item = self.list.merger.get(index as usize).unwrap();
+                self.list_cache.num_item_lines(item, max_items, measure).0
+            })
+            .sum();
+        lines / count
     }
 
     pub fn get_scrollbar(&mut self) -> (i32, i32) {
@@ -271,7 +320,35 @@ impl State {
     }
 
     pub fn output(&mut self, config: &Config) -> bool {
-        todo!("output")
+        let printer = &mut self.output.printer;
+        if config.print_query {
+            let input: String = self.input.text.iter().collect();
+            printer(input.as_bytes());
+        }
+        if !config.expect.is_empty() {
+            printer(self.binding.pressed.as_bytes());
+        }
+        for text in &self.output.print_queue {
+            printer(text);
+        }
+        let mut print_item = |item: ItemRef<'_>| {
+            if let Some(transform) = &self.output.accept_nth {
+                printer(&item.accept_nth(config.ansi, &config.delimiter, transform.as_ref()));
+            } else {
+                printer(&item.as_bytes(config.ansi));
+            }
+        };
+        if !self.list.selected.is_empty() {
+            for selected in self.list.sort_selected() {
+                print_item(selected.item.as_ref());
+            }
+            true
+        } else if let Some(item) = self.list.current_item() {
+            print_item(item);
+            true
+        } else {
+            false
+        }
     }
 
     pub fn filter_selected(&mut self) {
@@ -362,6 +439,9 @@ impl State {
 
     pub fn unblock_wait(&mut self) {
         self.wait.blocked = false;
+        if let Some(feedback) = self.wait.feedback.take() {
+            feedback.store(false, Ordering::Relaxed);
+        }
         if !self.input.inputless && !self.tracking.blocked {
             self.renderer.show_cursor();
         }
@@ -388,7 +468,81 @@ impl State {
     }
 
     pub fn constrain(&mut self) {
-        todo!("constrain")
+        let merger = &self.list.merger;
+        let count = merger.len() as i32;
+        let max_lines = self.max_items();
+        let measure = self.line_measure();
+        let multi = self.decorations.can_span_multi_lines();
+        let mut item_lines = |index: i32, at_most| {
+            self.list_cache
+                .num_item_lines(merger.get(index as usize).unwrap(), at_most, measure)
+        };
+
+        self.list.offset = constrain(self.list.offset, 0, count);
+        for _ in 0..max_lines {
+            let mut num_items = max_lines;
+            if multi && count > 0 {
+                let mut found = 0;
+                let mut lines_sum = 0;
+                // Try the rows after the offset first, then fill from before it.
+                for index in (self.list.offset..count).chain((0..self.list.offset).rev()) {
+                    let (lines, overflow) = item_lines(index, max_lines - lines_sum);
+                    lines_sum += lines;
+                    if lines_sum >= max_lines {
+                        // Allow a clipped item only if it is the first one.
+                        found += i32::from(found == 0 || !overflow);
+                        break;
+                    }
+                    found += 1;
+                }
+                num_items = found;
+            }
+            self.list.cy = constrain(self.list.cy, 0, (count - 1).max(0));
+            let min_offset = (self.list.cy - num_items + 1).max(0);
+            let max_offset = (count - num_items).min(self.list.cy).max(0);
+            let prev_offset = self.list.offset;
+            self.list.offset = constrain(self.list.offset, min_offset, max_offset);
+            if self.decorations.scroll_off > 0 {
+                let scroll_off = (max_lines / 2).min(self.decorations.scroll_off);
+                let mut offset = self.list.offset;
+                // Adjust in two phases to avoid alternating up and down.
+                for phase in 0..2 {
+                    loop {
+                        let item_height = if multi && self.list.cy < count {
+                            item_lines(self.list.cy, max_lines).0
+                        } else {
+                            1 + measure.gap
+                        };
+                        let lines_before = if multi {
+                            (offset..self.list.cy.min(count)).fold(0, |sum, index| {
+                                sum + item_lines(index, max_lines - sum - item_height).0
+                            })
+                        } else {
+                            self.list.cy - offset
+                        };
+                        let lines_after = max_lines - lines_before - item_height;
+                        if lines_before < scroll_off && lines_after < scroll_off {
+                            break;
+                        }
+                        let next = if phase == 0 && lines_before < scroll_off {
+                            min_offset.max(offset - 1)
+                        } else if phase == 1 && lines_after < scroll_off {
+                            max_offset.min(offset + 1)
+                        } else {
+                            offset
+                        };
+                        if next == offset {
+                            break;
+                        }
+                        offset = next;
+                    }
+                }
+                self.list.offset = offset;
+            }
+            if self.list.offset == prev_offset {
+                break;
+            }
+        }
     }
 
     pub fn vmove(&mut self, offset: i32, allow_cycle: bool) -> bool {
@@ -443,7 +597,23 @@ pub(super) fn track_key_for(item: ItemRef<'_>, nth: &[Range], config: &Config) -
 }
 
 pub(super) fn block_wait(shared: &Shared, state: &mut State, pending: &[Invocation]) {
-    todo!("blockWait")
+    state.wait.blocked = true;
+    state.wait.blocked_at = Some(Instant::now());
+    state.wait.pending = pending.to_vec();
+    let active = Arc::new(AtomicBool::new(true));
+    if let Some(previous) = state.wait.feedback.replace(Arc::clone(&active)) {
+        previous.store(false, Ordering::Relaxed);
+    }
+    let requests = Arc::downgrade(&shared.req_box);
+    std::thread::spawn(move || {
+        std::thread::sleep(PROGRESS_MIN_DURATION);
+        if active.load(Ordering::Relaxed)
+            && let Some(requests) = requests.upgrade()
+        {
+            requests.set(ReqEvent::Request(Req::Prompt));
+            requests.set(ReqEvent::Request(Req::Info));
+        }
+    });
 }
 
 impl Terminal {
