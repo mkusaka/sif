@@ -968,7 +968,11 @@ impl Terminal {
                 shared.channels.send(LoopEvent::Internal(kind.as_event()));
             }
         };
-        if !state.info.reading {
+        // ReadFin can clear the spinner before an older partial match arrives.
+        // Do not run cardinality bindings on that snapshot (a preview action
+        // would otherwise remain visible even after the final result).
+        let complete = final_ && !state.info.reading;
+        if complete {
             match state.list.result_merger.len() {
                 0 => {
                     send_if_bound(EventType::Zero);
@@ -983,7 +987,7 @@ impl Terminal {
         }
         if shared.config.has_result_actions {
             send_if_bound(EventType::Result);
-            if !state.info.reading {
+            if complete {
                 send_if_bound(EventType::ResultFinal);
             }
         }
