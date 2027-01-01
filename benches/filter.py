@@ -13,6 +13,7 @@ from tempfile import TemporaryDirectory
 
 QUERIES = {
     'paths': ('fzm', 'zzzz', 'a', "src 'main !lib", 'p'),
+    'mixed': ('fzm', 'zzzz', 'a', "src 'main !lib"),
     'prose': ('qbf', 'zzzz', 'a'),
     'cjk': ('東京', '漢語文', 'fzm'),
     'long': ('fzm', 'zzzz', 'a'),
@@ -31,6 +32,8 @@ def generate(path, corpus, rows):
         'Pack my box with five dozen liquor jugs',
         'Clouds wander above a still and empty road',
     )
+    mixed = ('src', 'finder', 'fuzzy', 'main', 'lib', 'test', 'config', 'README', 'index',
+             'matcher', 'node_modules', 'pattern', 'api', 'Terminal', 'Handler', 'utils', '日本語', 'café')
     cjk = ('東京の新しい図書館', '中文語言學習與練習', '漢字の文章を書きます',
            '서울의 대중 교통과 도서관', '廣州和深圳之間的火車')
     with path.open('w', encoding='utf-8', newline='\n') as out:
@@ -41,6 +44,8 @@ def generate(path, corpus, rows):
                 part = rng.choice(parts)
                 case = (str.upper if i % 17 == 0 else str.capitalize if i % 7 == 0 else str)
                 line = f'work/{case(project)}/crates/{rng.choice(parts)}/src/{case(part)}_{i:x}.rs'
+            elif corpus == 'mixed':
+                line = '/'.join(rng.choices(mixed, k=rng.randrange(2, 8))) + f'{i}.rs'
             elif corpus == 'prose':
                 line = '. '.join(rng.choices(sentences, k=2)) + f' ({i})'
             elif corpus == 'cjk':
@@ -73,12 +78,16 @@ def main():
     parser.add_argument('--duration', default='350ms', help='duration of each --bench invocation')
     parser.add_argument('--rounds', type=int, default=4)
     parser.add_argument('--threads', type=int, default=2)
-    parser.add_argument('--generate', type=Path, help='only generate the selected corpus to this file')
+    source_args = parser.add_mutually_exclusive_group()
+    source_args.add_argument('--generate', type=Path, help='only generate the selected corpus to this file')
+    source_args.add_argument('--input', type=Path, help='benchmark an existing file instead of generating one')
     args = parser.parse_args()
     if min(args.rounds, args.threads, args.rows if args.rows is not None else 1) < 1:
         parser.error('rounds, threads and rows must be positive')
     corpora = tuple(QUERIES) if args.corpus == 'all' else (args.corpus,)
-    defaults = {'paths': 1_000_000, 'prose': 100_000, 'cjk': 100_000, 'long': 20_000}
+    defaults = {'paths': 1_000_000, 'mixed': 1_000_000, 'prose': 100_000, 'cjk': 100_000, 'long': 20_000}
+    if args.input and (len(corpora) != 1 or args.rows is not None):
+        parser.error('--input needs a single corpus and no --rows')
     if args.generate:
         if len(corpora) != 1 or args.binaries:
             parser.error('--generate needs a single corpus and no binaries')
@@ -92,8 +101,9 @@ def main():
     # Keep temporary benchmark data in the worktree, not in the system temp dir.
     with TemporaryDirectory(prefix='bench-', dir=Path(__file__).resolve().parent.parent / 'target') as tmp:
         for corpus in corpora:
-            source = Path(tmp) / corpus
-            generate(source, corpus, args.rows or defaults[corpus])
+            source = args.input or Path(tmp) / corpus
+            if not args.input:
+                generate(source, corpus, args.rows or defaults[corpus])
             for query in args.query or QUERIES[corpus]:
                 samples = [[], []]
                 expected = None
@@ -110,7 +120,8 @@ def main():
                     print(f'{corpus} / {query!r} / {label} | {mean(averages):.2f} / {min(minima):.2f}'
                           f' | {mean(ingestion):.2f} / {min(ingestion):.2f} '
                           f'| {expected[1]}/{expected[0]}', flush=True)
-            source.unlink()
+            if not args.input:
+                source.unlink()
 
 
 if __name__ == '__main__':
