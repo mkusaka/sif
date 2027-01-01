@@ -10,22 +10,35 @@ use crate::tokenizer::{Delimiter, Range, Token};
 
 mod arguments;
 mod parsers;
-mod validation;
 #[cfg(test)]
 mod tests;
+mod validation;
 
-pub use arguments::{apply_preset, parse_args, parse_options, parse_options_with_env, parse_shell_words};
-pub(crate) use parsers::parse_float;
-pub use parsers::{delimiter_regexp, first_line, nth_transformer, parse_algo, parse_border, parse_height, parse_info_style, parse_label_position, parse_layout, parse_margin, parse_marker_multi_line, parse_preview_window, parse_scheme, parse_size, parse_theme, parse_tiebreak, parse_tmux_options, parse_walker_opts, split_nth, str_lines};
-pub use validation::{border_columns, border_lines, input_border_faces_list, no_separator_line, post_process_options, resolve_input_border_shape, validate_options, validate_sign, validate_spinner};
+pub use arguments::{
+    apply_preset, parse_args, parse_options, parse_options_with_env, parse_shell_words,
+};
+pub use parsers::{
+    delimiter_regexp, first_line, nth_transformer, parse_algo, parse_border, parse_height,
+    parse_info_style, parse_label_position, parse_layout, parse_margin, parse_marker_multi_line,
+    parse_preview_window, parse_scheme, parse_size, parse_theme, parse_tiebreak,
+    parse_tmux_options, parse_walker_opts, split_nth, str_lines,
+};
+pub(crate) use parsers::{go_lower, parse_float};
+pub use validation::{
+    border_columns, border_lines, input_border_faces_list, no_separator_line, post_process_options,
+    resolve_input_border_shape, validate_options, validate_sign, validate_spinner,
+};
 
 pub const USAGE: &str = include_str!("options_usage.txt");
 pub const DEFAULT_BORDER_SHAPE: BorderShape = BorderShape::Rounded;
 pub const DEFAULT_INFO_PREFIX: &str = " < ";
 pub const DEFAULT_TTY_DEVICE: &str = "/dev/tty";
 
+/// Render an item from its already tokenized fields and item index.
 pub type NthTransform = Box<dyn Fn(&[Token], i32) -> Vec<u8> + Send + Sync>;
+/// Bind a parsed field expression to a delimiter once, before rendering items.
 pub type NthTransformer = Box<dyn Fn(&Delimiter) -> NthTransform + Send + Sync>;
+/// Output callback. Receives the record without its trailing separator.
 pub type Printer = Box<dyn FnMut(&[u8]) + Send>;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -89,21 +102,38 @@ pub struct TrackOption {
     pub index: Option<i32>,
 }
 
-pub const TRACK_DISABLED: TrackOption = TrackOption { enabled: false, index: None };
-pub const TRACK_ENABLED: TrackOption = TrackOption { enabled: true, index: None };
+pub const TRACK_DISABLED: TrackOption = TrackOption {
+    enabled: false,
+    index: None,
+};
+pub const TRACK_ENABLED: TrackOption = TrackOption {
+    enabled: true,
+    index: None,
+};
 
 impl Default for TrackOption {
-    fn default() -> Self { TRACK_DISABLED }
+    fn default() -> Self {
+        TRACK_DISABLED
+    }
 }
 
 impl TrackOption {
-    pub fn disabled(self) -> bool { !self.enabled }
-    pub fn global(self) -> bool { self.enabled && self.index.is_none() }
-    pub fn current(self) -> bool { self.enabled && self.index.is_some() }
+    pub fn disabled(self) -> bool {
+        !self.enabled
+    }
+    pub fn global(self) -> bool {
+        self.enabled && self.index.is_none()
+    }
+    pub fn current(self) -> bool {
+        self.enabled && self.index.is_some()
+    }
 }
 
 pub fn track_current(index: i32) -> TrackOption {
-    TrackOption { enabled: true, index: Some(index) }
+    TrackOption {
+        enabled: true,
+        index: Some(index),
+    }
 }
 
 pub use crate::history::History;
@@ -298,20 +328,31 @@ pub struct Options {
 
 impl fmt::Display for SizeSpec {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}{}", self.size as i64, if self.percent { "%" } else { "" })
+        write!(
+            f,
+            "{}{}",
+            self.size as i64,
+            if self.percent { "%" } else { "" }
+        )
     }
 }
 
 impl PreviewOpts {
     pub fn visible(&self) -> bool {
-        self.size.size > 0.0 || self.alternative.as_ref().is_some_and(|alt| alt.size.size > 0.0)
+        self.size.size > 0.0
+            || self
+                .alternative
+                .as_ref()
+                .is_some_and(|alt| alt.size.size > 0.0)
     }
     pub fn toggle(&mut self) {
         self.restore_hidden = false;
         self.hidden = !self.hidden;
     }
     pub fn border(&self, layout: LayoutType) -> BorderShape {
-        if self.border != BorderShape::Line { return self.border; }
+        if self.border != BorderShape::Line {
+            return self.border;
+        }
         match self.position {
             WindowPosition::Up => BorderShape::Bottom,
             WindowPosition::Down => BorderShape::Top,
@@ -323,32 +364,71 @@ impl PreviewOpts {
         }
     }
     pub fn above_or_below(&self) -> bool {
-        self.size.size > 0.0 && matches!(self.position, WindowPosition::Up | WindowPosition::Down | WindowPosition::Next)
+        self.size.size > 0.0
+            && matches!(
+                self.position,
+                WindowPosition::Up | WindowPosition::Down | WindowPosition::Next
+            )
     }
     pub fn same_geometry(&self, other: &Self) -> bool {
-        self.position == other.position && self.size == other.size && self.drag_size == other.drag_size && self.border == other.border && self.hidden == other.hidden
+        self.position == other.position
+            && self.size == other.size
+            && self.drag_size == other.drag_size
+            && self.border == other.border
+            && self.hidden == other.hidden
     }
     pub fn same_content_layout(&self, other: &Self) -> bool {
-        self.wrap == other.wrap && self.wrap_word == other.wrap_word && self.header_lines == other.header_lines && self.info == other.info && self.scroll == other.scroll
+        self.wrap == other.wrap
+            && self.wrap_word == other.wrap_word
+            && self.header_lines == other.header_lines
+            && self.info == other.info
+            && self.scroll == other.scroll
     }
 }
 
 pub fn default_preview_opts(command: impl Into<String>) -> PreviewOpts {
     PreviewOpts {
-        command: command.into(), position: WindowPosition::Right, size: SizeSpec { size: 50.0, percent: true },
-        drag_size: 0, restore_hidden: false, was_separator: false, scroll: String::new(), hidden: false,
-        wrap: false, wrap_word: false, cycle: false, follow: false, info: true, border: DEFAULT_BORDER_SHAPE,
-        header_lines: 0, threshold: 0, alternative: None,
+        command: command.into(),
+        position: WindowPosition::Right,
+        size: SizeSpec {
+            size: 50.0,
+            percent: true,
+        },
+        drag_size: 0,
+        restore_hidden: false,
+        was_separator: false,
+        scroll: String::new(),
+        hidden: false,
+        wrap: false,
+        wrap_word: false,
+        cycle: false,
+        follow: false,
+        info: true,
+        border: DEFAULT_BORDER_SHAPE,
+        header_lines: 0,
+        threshold: 0,
+        alternative: None,
     }
 }
 
 pub fn default_tmux_options(index: i32) -> TmuxOptions {
-    let size = SizeSpec { size: 50.0, percent: true };
-    TmuxOptions { index, width: size, height: size, position: WindowPosition::Center, border: false }
+    let size = SizeSpec {
+        size: 50.0,
+        percent: true,
+    };
+    TmuxOptions {
+        index,
+        width: size,
+        height: size,
+        position: WindowPosition::Center,
+        border: false,
+    }
 }
 
 impl Default for Options {
-    fn default() -> Self { default_options(&|name| std::env::var(name).ok()) }
+    fn default() -> Self {
+        default_options(&|name| std::env::var(name).ok())
+    }
 }
 
 pub type EnvLookup<'a> = dyn Fn(&str) -> Option<String> + 'a;
@@ -393,7 +473,11 @@ pub fn default_options(env: &EnvLookup<'_>) -> Options {
         ansi: Default::default(),
         mouse: true,
         base_theme: no_color.then_some(NO_COLOR_THEME),
-        theme: Some(if no_color { NO_COLOR_THEME } else { EMPTY_THEME }),
+        theme: Some(if no_color {
+            NO_COLOR_THEME
+        } else {
+            EMPTY_THEME
+        }),
         black: Default::default(),
         bold: true,
         height: Default::default(),
@@ -435,7 +519,11 @@ pub fn default_options(env: &EnvLookup<'_>) -> Options {
         preview2: default_preview_opts(""),
         print_query: Default::default(),
         read_zero: Default::default(),
-        printer: Box::new(|line| { use std::io::Write; let mut out = std::io::stdout().lock(); let _ = out.write_all(line).and_then(|()| out.write_all(b"\n")); }),
+        printer: Box::new(|line| {
+            use std::io::Write;
+            let mut out = std::io::stdout().lock();
+            let _ = out.write_all(line).and_then(|()| out.write_all(b"\n"));
+        }),
         print_sep: "\n".into(),
         sync: Default::default(),
         history: Default::default(),
@@ -470,7 +558,12 @@ pub fn default_options(env: &EnvLookup<'_>) -> Options {
         listen_addr: Default::default(),
         r#unsafe: Default::default(),
         clear_on_exit: true,
-        walker_opts: WalkerOpts { file: true, dir: false, hidden: true, follow: true },
+        walker_opts: WalkerOpts {
+            file: true,
+            dir: false,
+            hidden: true,
+            follow: true,
+        },
         walker_root: vec![".".into()],
         walker_skip: vec![".git".into(), "node_modules".into()],
         version: Default::default(),

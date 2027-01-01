@@ -1,9 +1,12 @@
 use std::collections::HashMap;
 
 mod helpers;
-pub use helpers::{calculate_size, evaluate_height, key_match, make_spinner, may_trigger_preview, next_value, parse_spinner, trim_query};
-use std::borrow::Cow;
+pub use helpers::{
+    calculate_size, evaluate_height, key_match, make_spinner, may_trigger_preview, next_value,
+    parse_spinner, trim_query,
+};
 use sif_tui::tui::{Event, EventType, alt_key};
+use std::borrow::Cow;
 
 /// A terminal input event or a timer interval in milliseconds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -13,11 +16,15 @@ pub enum BindingEvent {
 }
 
 impl From<Event> for BindingEvent {
-    fn from(event: Event) -> Self { Self::Key(event) }
+    fn from(event: Event) -> Self {
+        Self::Key(event)
+    }
 }
 
 impl From<EventType> for BindingEvent {
-    fn from(event: EventType) -> Self { event.as_event().into() }
+    fn from(event: EventType) -> Self {
+        event.as_event().into()
+    }
 }
 
 impl BindingEvent {
@@ -37,7 +44,11 @@ pub struct Action {
 
 impl Action {
     pub const fn new(t: ActionType) -> Self {
-        Self { t, a: String::new(), preview2: false }
+        Self {
+            t,
+            a: String::new(),
+            preview2: false,
+        }
     }
 
     pub fn name(&self) -> Cow<'static, str> {
@@ -429,8 +440,55 @@ impl ActionType {
 
 pub fn process_execution(action: ActionType) -> bool {
     use ActionType::*;
-    matches!(action,
-Transform | TransformBorderLabel | TransformGhost | TransformHeader | TransformHeaderLines | TransformFooter | TransformHeaderLabel | TransformFooterLabel | TransformInfoCommand | TransformInputLabel | TransformListLabel | TransformNth | TransformWithNth | TransformPointer | TransformPreviewLabel | TransformPrompt | TransformQuery | TransformSearch | BgTransform | BgTransformBorderLabel | BgTransformGhost | BgTransformHeader | BgTransformHeaderLines | BgTransformFooter | BgTransformHeaderLabel | BgTransformFooterLabel | BgTransformInfoCommand | BgTransformInputLabel | BgTransformListLabel | BgTransformNth | BgTransformWithNth | BgTransformPointer | BgTransformPreviewLabel | BgTransformPrompt | BgTransformQuery | BgTransformSearch | Preview | ChangePreview | ChangeInfoCommand | RefreshPreview | Execute | ExecuteSilent | ExecuteMulti | Reload | ReloadSync | Become)
+    matches!(
+        action,
+        Transform
+            | TransformBorderLabel
+            | TransformGhost
+            | TransformHeader
+            | TransformHeaderLines
+            | TransformFooter
+            | TransformHeaderLabel
+            | TransformFooterLabel
+            | TransformInfoCommand
+            | TransformInputLabel
+            | TransformListLabel
+            | TransformNth
+            | TransformWithNth
+            | TransformPointer
+            | TransformPreviewLabel
+            | TransformPrompt
+            | TransformQuery
+            | TransformSearch
+            | BgTransform
+            | BgTransformBorderLabel
+            | BgTransformGhost
+            | BgTransformHeader
+            | BgTransformHeaderLines
+            | BgTransformFooter
+            | BgTransformHeaderLabel
+            | BgTransformFooterLabel
+            | BgTransformInfoCommand
+            | BgTransformInputLabel
+            | BgTransformListLabel
+            | BgTransformNth
+            | BgTransformWithNth
+            | BgTransformPointer
+            | BgTransformPreviewLabel
+            | BgTransformPrompt
+            | BgTransformQuery
+            | BgTransformSearch
+            | Preview
+            | ChangePreview
+            | ChangeInfoCommand
+            | RefreshPreview
+            | Execute
+            | ExecuteSilent
+            | ExecuteMulti
+            | Reload
+            | ReloadSync
+            | Become
+    )
 }
 
 pub fn to_actions(types: &[ActionType]) -> Vec<Action> {
@@ -511,16 +569,25 @@ pub fn default_keymap() -> Keymap {
     }
     keymap.insert(EventType::SScrollUp.into(), to_actions(&[Toggle, Up]));
     keymap.insert(EventType::SScrollDown.into(), to_actions(&[Toggle, Down]));
-    for (event, t) in [(EventType::Preview2ScrollUp, PreviewUp), (EventType::Preview2ScrollDown, PreviewDown)] {
-        keymap.insert(event.into(), vec![Action { preview2: true, ..Action::new(t) }]);
+    for (event, t) in [
+        (EventType::Preview2ScrollUp, PreviewUp),
+        (EventType::Preview2ScrollDown, PreviewDown),
+    ] {
+        keymap.insert(
+            event.into(),
+            vec![Action {
+                preview2: true,
+                ..Action::new(t)
+            }],
+        );
     }
     keymap
 }
 
+use crate::options::{PreviewOpts, go_lower, parse_float, parse_preview_window};
 use regex::Regex;
+use sif_tui::tui::{ctrl_alt_key, key};
 use std::sync::LazyLock;
-use sif_tui::tui::{key, ctrl_alt_key};
-use crate::options::{PreviewOpts, parse_preview_window, parse_float};
 
 const ESCAPED_COLON: char = '\0';
 const ESCAPED_COMMA: char = '\x01';
@@ -528,17 +595,27 @@ const ESCAPED_PLUS: char = '\x02';
 
 pub type KeyChords = HashMap<BindingEvent, String>;
 
-pub fn parse_key_chords(input: &str, message: &str) -> Result<(KeyChords, Vec<BindingEvent>), String> {
+pub fn parse_key_chords(
+    input: &str,
+    message: &str,
+) -> Result<(KeyChords, Vec<BindingEvent>), String> {
     use EventType::*;
-    if input.is_empty() { return Err(message.into()); }
+    if input.is_empty() {
+        return Err(message.into());
+    }
     static ALT_COMMA: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i-u)(alt-),").unwrap());
     let input = ALT_COMMA.replace_all(input, "$1\x01");
-    let extra_comma = input == "," || input.starts_with(",,") || input.ends_with(",,") || input.contains(",,,");
+    let extra_comma =
+        input == "," || input.starts_with(",,") || input.ends_with(",,") || input.contains(",,,");
     let mut chords = KeyChords::new();
     let mut list = Vec::new();
-    for token in input.split(',').chain(extra_comma.then_some(",")).filter(|s| !s.is_empty()) {
+    for token in input
+        .split(',')
+        .chain(extra_comma.then_some(","))
+        .filter(|s| !s.is_empty())
+    {
         let name = token.replace(ESCAPED_COMMA, ",");
-        let lower = name.to_lowercase();
+        let lower = go_lower(&name);
         let event = match lower.as_str() {
             "up" => Up.into(),
             "down" => Down.into(),
@@ -661,20 +738,53 @@ pub fn parse_key_chords(input: &str, message: &str) -> Result<(KeyChords, Vec<Bi
             "alt-enter" | "alt-return" => ctrl_alt_key('m').into(),
             "alt-space" => alt_key(' ').into(),
             _ => {
-                const CTRL: [EventType; 26] = [CtrlA, CtrlB, CtrlC, CtrlD, CtrlE, CtrlF, CtrlG, CtrlH, Tab, CtrlJ, CtrlK, CtrlL, Enter, CtrlN, CtrlO, CtrlP, CtrlQ, CtrlR, CtrlS, CtrlT, CtrlU, CtrlV, CtrlW, CtrlX, CtrlY, CtrlZ];
-                const FUNCTION: [EventType; 9] = [F1,F2,F3,F4,F5,F6,F7,F8,F9];
+                const CTRL: [EventType; 26] = [
+                    CtrlA, CtrlB, CtrlC, CtrlD, CtrlE, CtrlF, CtrlG, CtrlH, Tab, CtrlJ, CtrlK,
+                    CtrlL, Enter, CtrlN, CtrlO, CtrlP, CtrlQ, CtrlR, CtrlS, CtrlT, CtrlU, CtrlV,
+                    CtrlW, CtrlX, CtrlY, CtrlZ,
+                ];
+                const FUNCTION: [EventType; 9] = [F1, F2, F3, F4, F5, F6, F7, F8, F9];
                 match lower.as_bytes() {
-                    [b'c',b't',b'r',b'l',b'-',b'a',b'l',b't',b'-', c @ b'a'..=b'z'] if name.len() == 10 => {
-                        if *c == b'h' && !cfg!(windows) { CtrlAltBackspace.into() } else { ctrl_alt_key(char::from(*c)).into() }
+                    [
+                        b'c',
+                        b't',
+                        b'r',
+                        b'l',
+                        b'-',
+                        b'a',
+                        b'l',
+                        b't',
+                        b'-',
+                        c @ b'a'..=b'z',
+                    ] if name.len() == 10 => {
+                        if *c == b'h' && !cfg!(windows) {
+                            CtrlAltBackspace.into()
+                        } else {
+                            ctrl_alt_key(char::from(*c)).into()
+                        }
                     }
-                    [b'c',b't',b'r',b'l',b'-', c @ b'a'..=b'z'] if name.len() == 6 => {
-                        if *c == b'h' && !cfg!(windows) { CtrlBackspace.into() } else { CTRL[usize::from(*c - b'a')].into() }
+                    [b'c', b't', b'r', b'l', b'-', c @ b'a'..=b'z'] if name.len() == 6 => {
+                        if *c == b'h' && !cfg!(windows) {
+                            CtrlBackspace.into()
+                        } else {
+                            CTRL[usize::from(*c - b'a')].into()
+                        }
                     }
-                    [b'f', d @ b'1'..=b'9'] if name.len() == 2 => FUNCTION[usize::from(*d - b'1')].into(),
-                    _ if lower.starts_with("every(") && lower.ends_with(')') => parse_every_event(&name[6..name.len()-1])?,
+                    [b'f', d @ b'1'..=b'9'] if name.len() == 2 => {
+                        FUNCTION[usize::from(*d - b'1')].into()
+                    }
+                    _ if lower.starts_with("every(") && lower.ends_with(')') => {
+                        parse_every_event(&name[6..name.len() - 1])?
+                    }
                     _ if lower.starts_with("alt-") && name.chars().count() == 5 => {
                         let c = name.chars().last().unwrap();
-                        alt_key(match c { ESCAPED_COLON => ':', ESCAPED_COMMA => ',', ESCAPED_PLUS => '+', c => c }).into()
+                        alt_key(match c {
+                            ESCAPED_COLON => ':',
+                            ESCAPED_COMMA => ',',
+                            ESCAPED_PLUS => '+',
+                            c => c,
+                        })
+                        .into()
                     }
                     _ if name.chars().count() == 1 => key(name.chars().next().unwrap()).into(),
                     _ => return Err(format!("unsupported key: {name}")),
@@ -688,14 +798,20 @@ pub fn parse_key_chords(input: &str, message: &str) -> Result<(KeyChords, Vec<Bi
 }
 
 pub fn parse_every_event(arg: &str) -> Result<BindingEvent, String> {
-    let secs = parse_float(arg.trim()).ok().filter(|&n| n.is_finite() && n > 0.0)
+    let secs = parse_float(arg.trim())
+        .ok()
+        .filter(|&n| n.is_finite() && n > 0.0)
         .ok_or("every() requires a positive number of seconds")?;
     let ms = (secs.max(0.01) * 1000.0).round();
-    if ms > f64::from(i32::MAX) { return Err("every() interval is too large".into()); }
+    if ms > f64::from(i32::MAX) {
+        return Err("every() interval is too large".into());
+    }
     Ok(BindingEvent::Every(ms as u32))
 }
 
-static ARG_ACTION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?si)[:+](become|execute(?:-multi|-silent)?|reload(?:-sync)?|preview2?|(?:change|bg-transform|transform)-(?:query|prompt|(?:border|list|preview2?|input|header|footer)-label|header-lines|header|footer|search|with-nth|nth|pointer|ghost|info-command)|bg-transform|transform|change-(?:preview2?-window|preview2?|multi)|(?:re|un|toggle-)bind|pos|put|print|search|trigger)").unwrap());
+static ARG_ACTION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?si)[:+](become|execute(?:-multi|-silent)?|reload(?:-sync)?|preview2?|(?:change|bg-transform|transform)-(?:query|prompt|(?:border|list|preview2?|input|header|footer)-label|header-lines|header|footer|search|with-nth|nth|pointer|ghost|info-command)|bg-transform|transform|change-(?:preview2?-window|preview2?|multi)|(?:re|un|toggle-)bind|pos|put|print|search|trigger)").unwrap()
+});
 static ACTION_NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i-u)^[a-z2-]+").unwrap());
 
 pub fn mask_action_contents(mut input: &str) -> String {
@@ -703,24 +819,40 @@ pub fn mask_action_contents(mut input: &str) -> String {
     while let Some(name) = ARG_ACTION.find(input) {
         masked.push_str(&input[..name.end()]);
         input = &input[name.end()..];
-        let Some(&open) = input.as_bytes().first() else { break; };
+        let Some(&open) = input.as_bytes().first() else {
+            break;
+        };
         let close = match open {
             b':' => {
                 masked.extend(std::iter::repeat_n(' ', input.len()));
                 input = "";
                 break;
             }
-            b'(' => b')', b'{' => b'}', b'[' => b']', b'<' => b'>',
-            b'~' | b'!' | b'@' | b'#' | b'$' | b'%' | b'^' | b'&' | b'*' | b';' | b'/' | b'|' => open,
+            b'(' => b')',
+            b'{' => b'}',
+            b'[' => b']',
+            b'<' => b'>',
+            b'~' | b'!' | b'@' | b'#' | b'$' | b'%' | b'^' | b'&' | b'*' | b';' | b'/' | b'|' => {
+                open
+            }
             _ => continue,
         };
         let bytes = input.as_bytes();
-        let Some(end) = (1..bytes.len()).find(|&i| bytes[i] == close && matches!(bytes.get(i+1), None | Some(b'+' | b','))) else { break; };
-        masked.extend(std::iter::repeat_n(' ', end+1));
-        input = &input[end+1..];
+        let Some(end) = (1..bytes.len())
+            .find(|&i| bytes[i] == close && matches!(bytes.get(i + 1), None | Some(b'+' | b',')))
+        else {
+            break;
+        };
+        masked.extend(std::iter::repeat_n(' ', end + 1));
+        input = &input[end + 1..];
     }
     masked.push_str(input);
-    masked.replace(",,,", ",\x01,").replace(",:,", ",\0,").replace("::", "\0:").replace(",:", "\x01:").replace("+:", "\x02:")
+    masked
+        .replace(",,,", ",\x01,")
+        .replace(",:,", ",\0,")
+        .replace("::", "\0:")
+        .replace(",:", "\x01:")
+        .replace("+:", "\x02:")
 }
 
 fn simple_action(name: &str) -> Option<ActionType> {
@@ -835,7 +967,9 @@ fn simple_action(name: &str) -> Option<ActionType> {
 
 fn argument_action(spec: &str) -> Option<ActionType> {
     use ActionType::*;
-    if &mask_action_contents(&format!(":{spec}"))[1..] == spec { return None; }
+    if &mask_action_contents(&format!(":{spec}"))[1..] == spec {
+        return None;
+    }
     Some(match ACTION_NAME.find(spec)?.as_str() {
         "become" => Become,
         "reload" => Reload,
@@ -911,7 +1045,11 @@ fn argument_action(spec: &str) -> Option<ActionType> {
     })
 }
 
-fn original_parts<'a, 'b>(masked: &'a str, original: &'b str, sep: char) -> impl Iterator<Item = (&'a str, &'b str)> {
+fn original_parts<'a, 'b>(
+    masked: &'a str,
+    original: &'b str,
+    sep: char,
+) -> impl Iterator<Item = (&'a str, &'b str)> {
     let mut offset = 0;
     masked.split(sep).map(move |part| {
         let start = offset;
@@ -925,7 +1063,12 @@ pub fn parse_single_action_list(input: &str, put_allowed: bool) -> Result<Vec<Ac
     parse_action_list(&masked[1..], input, None, put_allowed)
 }
 
-fn parse_action_list(masked: &str, original: &str, previous: Option<&[Action]>, put_allowed: bool) -> Result<Vec<Action>, String> {
+fn parse_action_list(
+    masked: &str,
+    original: &str,
+    previous: Option<&[Action]>,
+    put_allowed: bool,
+) -> Result<Vec<Action>, String> {
     use ActionType::*;
     let mut parts = original_parts(masked, original, '+').peekable();
     let mut actions = Vec::new();
@@ -933,18 +1076,24 @@ fn parse_action_list(masked: &str, original: &str, previous: Option<&[Action]>, 
     let mut first = true;
     while let Some((_, part)) = parts.next() {
         let joined;
-        let spec = if pending.is_empty() { part } else {
+        let spec = if pending.is_empty() {
+            part
+        } else {
             pending.push_str(part);
             joined = std::mem::take(&mut pending);
             &joined
         };
-        let lower = spec.to_lowercase();
-        let secondary = ACTION_NAME.find(&lower).is_some_and(|name| name.as_str().contains("preview2"));
+        let lower = go_lower(spec);
+        let secondary = ACTION_NAME
+            .find(&lower)
+            .is_some_and(|name| name.as_str().contains("preview2"));
         let normalized;
         let lower = if secondary {
             normalized = lower.replacen("preview2", "preview", 1);
             normalized.as_str()
-        } else { &lower };
+        } else {
+            &lower
+        };
         let mut action = if let Some(t) = simple_action(lower) {
             Action::new(t)
         } else {
@@ -961,7 +1110,8 @@ fn parse_action_list(masked: &str, original: &str, previous: Option<&[Action]>, 
                     continue;
                 }
                 _ => {
-                    let t = argument_action(lower).ok_or_else(|| format!("unknown action: {spec}"))?;
+                    let t =
+                        argument_action(lower).ok_or_else(|| format!("unknown action: {spec}"))?;
                     let offset = ACTION_NAME.find(spec).unwrap().end();
                     let arg = if spec.as_bytes()[offset] == b':' {
                         if parts.peek().is_some() {
@@ -970,17 +1120,27 @@ fn parse_action_list(masked: &str, original: &str, previous: Option<&[Action]>, 
                             first = false;
                             continue;
                         }
-                        &spec[offset+1..]
-                    } else { &spec[offset+1..spec.len()-1] };
+                        &spec[offset + 1..]
+                    } else {
+                        &spec[offset + 1..spec.len() - 1]
+                    };
                     match t {
-                        Unbind | Rebind | ToggleBind => { parse_key_chords(arg, &format!("{} target required", &spec[..offset]))?; }
+                        Unbind | Rebind | ToggleBind => {
+                            parse_key_chords(arg, &format!("{} target required", &spec[..offset]))?;
+                        }
                         ChangePreviewWindow => {
                             let mut opts = PreviewOpts::default();
-                            for arg in arg.split('|') { parse_preview_window(&mut opts, arg, secondary)?; }
+                            for arg in arg.split('|') {
+                                parse_preview_window(&mut opts, arg, secondary)?;
+                            }
                         }
                         _ => {}
                     }
-                    Action { t, a: arg.into(), preview2: false }
+                    Action {
+                        t,
+                        a: arg.into(),
+                        preview2: false,
+                    }
                 }
             }
         };
@@ -995,28 +1155,50 @@ pub fn parse_keymap(keymap: &mut Keymap, input: &str) -> Result<(), String> {
     let masked = mask_action_contents(input);
     let mut keys = Vec::new();
     for (pair, original) in original_parts(&masked, input, ',') {
-        let (name, action) = pair.split_once(':').map_or((pair, None), |(key, action)| (key, Some(action)));
-        if name.is_empty() { return Err("key name required".into()); }
+        let (name, action) = pair
+            .split_once(':')
+            .map_or((pair, None), |(key, action)| (key, Some(action)));
+        if name.is_empty() {
+            return Err("key name required".into());
+        }
         keys.push(name);
-        let Some(action) = action else { continue; };
+        let Some(action) = action else {
+            continue;
+        };
         for name in keys.drain(..) {
             let event = match name {
                 "\0" => key(':').into(),
                 "\x01" => key(',').into(),
                 "\x02" => key('+').into(),
-                _ => parse_key_chords(name, "key name required")?.1.last().copied().unwrap_or(EventType::Rune.into()),
+                _ => parse_key_chords(name, "key name required")?
+                    .1
+                    .last()
+                    .copied()
+                    .unwrap_or(EventType::Rune.into()),
             };
-            let actions = parse_action_list(action, &original[pair.len() - action.len()..], keymap.get(&event).map(Vec::as_slice), event.printable())?;
+            let actions = parse_action_list(
+                action,
+                &original[pair.len() - action.len()..],
+                keymap.get(&event).map(Vec::as_slice),
+                event.printable(),
+            )?;
             keymap.insert(event, actions);
         }
     }
-    if !keys.is_empty() { return Err(format!("bind action not specified: {}", keys.join(", "))); }
+    if !keys.is_empty() {
+        return Err(format!("bind action not specified: {}", keys.join(", ")));
+    }
     Ok(())
 }
 
 pub fn parse_toggle_sort(keymap: &mut Keymap, input: &str) -> Result<(), String> {
     let (keys, _) = parse_key_chords(input, "key name required")?;
-    if keys.len() != 1 { return Err("multiple keys specified".into()); }
-    keymap.insert(*keys.keys().next().unwrap(), to_actions(&[ActionType::ToggleSort]));
+    if keys.len() != 1 {
+        return Err("multiple keys specified".into());
+    }
+    keymap.insert(
+        *keys.keys().next().unwrap(),
+        to_actions(&[ActionType::ToggleSort]),
+    );
     Ok(())
 }
