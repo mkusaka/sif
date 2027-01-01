@@ -155,7 +155,7 @@ fn rejects_bad_requests_and_times_out_when_action_queue_is_full() {
 }
 
 #[test]
-fn dispatches_cli_actions_and_disallows_put() {
+fn dispatches_cli_actions_and_disallows_bare_put() {
     use crate::actions::ActionType;
 
     let (tx, rx) = mpsc::sync_channel(1);
@@ -183,7 +183,12 @@ fn dispatches_cli_actions_and_disallows_put() {
     assert_eq!(actions[0].t, ActionType::Down);
     assert_eq!(actions[1].t, ActionType::ChangeQuery);
     assert_eq!(actions[1].a, "a+b");
-    assert!(request("put(x)").starts_with(HTTP_BAD_REQUEST));
+    assert!(request("put").starts_with(HTTP_BAD_REQUEST));
+    assert_eq!(request("put(x)"), HTTP_OK.to_owned() + CRLF);
+    let actions = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].t, ActionType::Put);
+    assert_eq!(actions[0].a, "x");
 }
 
 #[test]
