@@ -391,7 +391,23 @@ where
             abs_root: None,
             root_id: None,
             killed: &self.killed,
-            push: |path: &[u8]| self.push(event, path),
+            push: |paths: &[u8]| {
+                // NUL cannot occur in Unix pathnames, regardless of --read0.
+                let added = if let Some(batch) = &self.batch {
+                    batch(paths, 0)
+                } else {
+                    let mut added = false;
+                    let mut start = 0;
+                    for end in memchr_iter(0, paths) {
+                        added |= (self.pusher)(&paths[start..end]);
+                        start = end + 1;
+                    }
+                    added
+                };
+                if added {
+                    event.store(NEW, Ordering::Release);
+                }
+            },
         };
         roots.iter().all(|root| walker.walk(Path::new(root)))
     }
@@ -476,6 +492,38 @@ struct Walker<'a, P> {
     push: P,
 }
 
+struct PathBatch<'a, P> {
+    bytes: Vec<u8>,
+    push: &'a P,
+}
+
+impl<'a, P: Fn(&[u8])> PathBatch<'a, P> {
+    fn new(push: &'a P) -> Self {
+        Self {
+            bytes: Vec::new(),
+            push,
+        }
+    }
+
+    fn add(&mut self, path: &[u8], trailing_slash: bool) {
+        self.bytes.extend_from_slice(path);
+        if trailing_slash {
+            self.bytes.push(b'/');
+        }
+        self.bytes.push(0);
+        if self.bytes.len() >= 16 * 1024 {
+            self.flush();
+        }
+    }
+
+    fn flush(&mut self) {
+        if !self.bytes.is_empty() {
+            (self.push)(&self.bytes);
+            self.bytes.clear();
+        }
+    }
+}
+
 fn id(meta: &Metadata) -> (u64, u64) {
     (meta.dev(), meta.ino())
 }
@@ -527,7 +575,10 @@ impl<P: Fn(&[u8]) + Sync> Walker<'_, P> {
         let raw = root.as_os_str().as_bytes();
         let end = raw.iter().rposition(|&b| b != b'/').map_or(1, |i| i + 1);
         let root = Path::new(OsStr::from_bytes(&raw[..end]));
-        if !self.visit(root, meta.is_dir(), false, None) {
+        let mut output = PathBatch::new(&self.push);
+        let visit = self.visit(root, meta.is_dir(), false, None, &mut output);
+        output.flush();
+        if !visit {
             return true;
         }
         if self.killed.load(Ordering::Acquire) {
@@ -558,6 +609,7 @@ impl<P: Fn(&[u8]) + Sync> Walker<'_, P> {
     ) {
         for _ in 0..workers {
             scope.spawn(|| {
+                let mut output = PathBatch::new(&self.push);
                 loop {
                     let mut pending = wake
                         .wait_while(queue.lock().unwrap(), |(jobs, outstanding)| {
@@ -570,21 +622,23 @@ impl<P: Fn(&[u8]) + Sync> Walker<'_, P> {
                     drop(pending);
                     let _job = ActiveJob { queue, wake };
                     if !self.killed.load(Ordering::Acquire) {
-                        self.read_dir(job, |job| {
+                        self.read_dir(job, &mut output, |job| {
                             let mut pending = queue.lock().unwrap();
                             pending.0.push(job);
                             pending.1 += 1;
                             wake.notify_one();
                         });
+                        output.flush();
                     }
                 }
             });
         }
     }
 
-    fn read_dir(&self, job: Job, mut enqueue: impl FnMut(Job)) {
+    fn read_dir(&self, job: Job, output: &mut PathBatch<'_, P>, mut enqueue: impl FnMut(Job)) {
         if job.visit
-            && (!self.visit(&job.path, true, false, None) || self.killed.load(Ordering::Acquire))
+            && (!self.visit(&job.path, true, false, None, output)
+                || self.killed.load(Ordering::Acquire))
         {
             return;
         }
@@ -612,6 +666,7 @@ impl<P: Fn(&[u8]) + Sync> Walker<'_, P> {
             }
             let path = job.path.join(name);
             if kind.is_dir() {
+                output.flush();
                 enqueue(Job { path, visit: true });
                 continue;
             }
@@ -621,16 +676,24 @@ impl<P: Fn(&[u8]) + Sync> Walker<'_, P> {
                 .flatten()
                 .filter(Metadata::is_dir);
             let is_dir = target.is_some();
-            if self.visit(&path, is_dir, is_dir, target.as_ref())
+            if self.visit(&path, is_dir, is_dir, target.as_ref(), output)
                 && is_dir
                 && !self.killed.load(Ordering::Acquire)
             {
+                output.flush();
                 enqueue(Job { path, visit: false });
             }
         }
     }
 
-    fn visit(&self, path: &Path, is_dir: bool, link: bool, target: Option<&Metadata>) -> bool {
+    fn visit(
+        &self,
+        path: &Path,
+        is_dir: bool,
+        link: bool,
+        target: Option<&Metadata>,
+        output: &mut PathBatch<'_, P>,
+    ) -> bool {
         let trimmed = trim_path(path.as_os_str().as_bytes());
         if trimmed == b"." {
             return true;
@@ -650,14 +713,10 @@ impl<P: Fn(&[u8]) + Sync> Walker<'_, P> {
                 return false;
             }
             if self.opts.dir {
-                if trimmed == b"/" {
-                    (self.push)(trimmed);
-                } else {
-                    (self.push)(&[trimmed, b"/"].concat());
-                }
+                output.add(trimmed, trimmed != b"/");
             }
         } else if self.opts.file {
-            (self.push)(trimmed);
+            output.add(trimmed, false);
         }
         // The link itself is reported before fastwalk checks its ancestor inodes.
         target.is_none_or(|target| {

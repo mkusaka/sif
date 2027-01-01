@@ -207,6 +207,51 @@ fn walker_modes_keep_hidden_files_and_unfollowed_file_symlinks() {
 }
 
 #[test]
+fn batched_walker_preserves_newlines_and_non_utf8() {
+    let root = TestDir::new();
+    let names = if cfg!(target_os = "linux") {
+        [b"one\nname".as_slice(), b"two-\xff"]
+    } else {
+        [b"one\nname".as_slice(), b"two-name"]
+    };
+    let paths = names.map(|name| root.0.join(OsStr::from_bytes(name)));
+    for path in &paths {
+        fs::write(path, []).unwrap();
+    }
+    for read_zero in [false, true] {
+        let records = Mutex::new(Vec::new());
+        let reader = Reader::with_batch(
+            |_: &[u8]| panic!("walk should use the batch pusher"),
+            Arc::new(EventBox::<Event>::new()),
+            Executor::new(""),
+            read_zero,
+            false,
+            Some(|bytes: &[u8], delim| {
+                assert_eq!(delim, 0);
+                assert_eq!(bytes.last(), Some(&0));
+                records.lock().unwrap().extend(
+                    bytes[..bytes.len() - 1]
+                        .split(|&b| b == 0)
+                        .map(<[u8]>::to_vec),
+                );
+                true
+            }),
+        );
+        let state = AtomicU8::new(READY);
+        let opts = WalkerOpts {
+            file: true,
+            ..WalkerOpts::default()
+        };
+        assert!(reader.read_files(&state, &[root.0.to_str().unwrap().into()], opts, &[]));
+        assert_eq!(state.load(Ordering::Acquire), NEW);
+        assert_eq!(
+            records.into_inner().unwrap(),
+            paths.each_ref().map(|path| path.as_os_str().as_bytes())
+        );
+    }
+}
+
+#[test]
 fn feed_preserves_bytes_and_block_boundaries() {
     for (delimiter, nul) in [(b'\n', false), (0, true)] {
         let results = Mutex::new(Vec::new());
