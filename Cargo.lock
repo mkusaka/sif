@@ -89,3 +89,6 @@ dependencies = [
 [[package]]
 name = "sif-util"
 version = "0.1.0"
+dependencies = [
+ "libc",
+]

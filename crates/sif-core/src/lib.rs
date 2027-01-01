@@ -1,7 +1,9 @@
 //! Finder engine and interactive terminal.
 
+pub mod events;
 pub mod functions;
 pub mod history;
+pub mod reader;
 pub mod server;
 pub mod actions;
 pub mod constants;
