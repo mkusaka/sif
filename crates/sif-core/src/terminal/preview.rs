@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use memchr::memmem;
 use sif_tui::{
     BorderShape, ColorPair, LightRenderer, LightWindow, Palette, Renderer, Window, WindowType,
     make_border_style,
@@ -34,6 +35,7 @@ use super::render::{Decorations, TextMetrics};
 use super::{ReqEvent, ResumableState, Shared, State};
 
 pub(super) const CLEAR_CODE: &[u8] = b"\x1b[2J";
+const READ_SIZE: usize = 64 * 1024;
 const CHUNK_DELAY: Duration = Duration::from_millis(100);
 const LOADING_DELAY: Duration = Duration::from_millis(500);
 const CANCEL_WAIT: Duration = Duration::from_millis(500);
@@ -256,9 +258,10 @@ pub(super) struct Previewed {
     pub bar: Vec<bool>,
 }
 
-pub(super) struct EachLine {
-    pub line: Vec<u8>,
-    pub outcome: std::io::Result<bool>, // true at EOF (the final bytes may be nonempty)
+struct LineBatch {
+    /// Lines with their newline. The last one has none if the output ended in the middle of it.
+    lines: Vec<Vec<u8>>,
+    done: bool,
 }
 
 pub(super) struct PreviewRequest {
@@ -714,16 +717,28 @@ impl PaneShared {
             thread::scope(|scope| {
                 // Keep draining stdout and stderr together while the worker
                 // handles deadlines and publishes snapshots. Do not reap before EOF.
-                let (tx, rx) = mpsc::sync_channel(0);
+                let (tx, rx) = mpsc::sync_channel(1);
                 scope.spawn(move || {
-                    let mut reader = BufReader::new(reader);
+                    let mut reader = BufReader::with_capacity(READ_SIZE, reader);
                     loop {
-                        let mut line = Vec::new();
-                        let outcome = reader
-                            .read_until(b'\n', &mut line)
-                            .map(|n| n == 0 || line.last() != Some(&b'\n'));
-                        let done = !matches!(outcome, Ok(false));
-                        if tx.send(EachLine { line, outcome }).is_err() || done {
+                        // Hand over what has arrived at once: a thread switch for every line
+                        // delays the first frame of a long preview on a busy machine.
+                        let mut lines = Vec::new();
+                        let done = loop {
+                            let mut line = Vec::new();
+                            let more = reader.read_until(b'\n', &mut line);
+                            let complete = more.is_ok() && line.last() == Some(&b'\n');
+                            if !line.is_empty() {
+                                lines.push(line);
+                            }
+                            if !complete {
+                                break true;
+                            }
+                            if !reader.buffer().contains(&b'\n') {
+                                break false;
+                            }
+                        };
+                        if tx.send(LineBatch { lines, done }).is_err() || done {
                             break;
                         }
                     }
@@ -796,12 +811,9 @@ impl PaneShared {
                         continue;
                     }
                     match rx.recv_timeout(wake_at.saturating_duration_since(Instant::now())) {
-                        Ok(EachLine { mut line, outcome }) => {
-                            if !line.is_empty() {
-                                if let Some(index) = line
-                                    .windows(CLEAR_CODE.len())
-                                    .position(|bytes| bytes == CLEAR_CODE)
-                                {
+                        Ok(batch) => {
+                            for mut line in batch.lines {
+                                if let Some(index) = memmem::find(&line, CLEAR_CODE) {
                                     lines.clear();
                                     line.drain(..index + CLEAR_CODE.len());
                                     version += 1;
@@ -812,7 +824,7 @@ impl PaneShared {
                                     lines.push(Arc::from(line));
                                 }
                             }
-                            eof = !matches!(outcome, Ok(false));
+                            eof = batch.done;
                         }
                         Err(mpsc::RecvTimeoutError::Timeout) => continue,
                         Err(mpsc::RecvTimeoutError::Disconnected) => eof = true,
