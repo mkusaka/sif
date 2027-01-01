@@ -29,7 +29,9 @@ the normalized matcher. Chars tests model Go's per-byte replacements and
 line-cap edge cases. Width segmentation uses a separate Unicode 15.0
 implementation; wrapping uses the byte-width API as an oracle for Chars'
 separate rune-width engine. Width policies additionally check the known ASCII
-and CRLF cases and that ambiguous-wide never narrows a cluster.
+and CRLF cases and that ambiguous-wide never narrows a cluster. Regenerate
+case/category fingerprints with `go run verification/go-unicode/main.go`
+using a Go installation with Unicode 15.0 tables (the program checks this).
 
 ## Fuzzing
 

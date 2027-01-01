@@ -350,6 +350,13 @@ fn shell_words(input: &str) -> Option<Vec<String>> {
     Some(args)
 }
 
+#[cfg(test)]
+#[test]
+fn shell_words_keeps_backticks_literal_within_other_quoting() {
+    let parsed = shell_words(r#"sh 'a`b' "c`d" $(e`f)"#).unwrap();
+    assert_eq!(parsed, ["sh", "a`b", "c`d", "$(e`f)"]);
+}
+
 /// Kill the process group of a live child started with `setpgid = true`.
 pub fn kill_command(child: &Child) -> io::Result<()> {
     kill_process_group(child.id())

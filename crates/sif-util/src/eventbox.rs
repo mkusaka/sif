@@ -115,3 +115,66 @@ impl<E: Event> EventBox<E> {
         while !self.wait(|events| events.contains_key(&key)) {}
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, mpsc};
+    use std::time::Duration;
+
+    use super::*;
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct Message(u8);
+
+    impl Event for Message {
+        type Key = u8;
+        fn key(&self) -> Self::Key {
+            self.0
+        }
+    }
+
+    #[test]
+    fn empty_queue_waits_for_a_broadcast() {
+        for wait_for_key in [false, true] {
+            let queue = Arc::new(EventBox::new());
+            let (enter, entering) = mpsc::sync_channel(0);
+            let (done, completed) = mpsc::channel();
+            let consumer = Arc::clone(&queue);
+            // Do not let a broken waiter hang the test process on timeout.
+            let worker = std::thread::spawn(move || {
+                enter.send(()).unwrap();
+                let saw_key = if wait_for_key {
+                    consumer.wait_for(3);
+                    consumer.peek(3)
+                } else {
+                    consumer.wait(|pending| pending.remove(&3)) == Some(Message(3))
+                };
+                let _ = done.send(saw_key);
+            });
+            entering.recv_timeout(Duration::from_secs(3)).unwrap();
+            assert_eq!(
+                completed.recv_timeout(Duration::from_millis(100)),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            );
+            queue.set(Message(3));
+            assert!(completed.recv_timeout(Duration::from_secs(3)).unwrap());
+            worker.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn unwatch_records_without_broadcasting() {
+        let queue = EventBox::new();
+        queue.unwatch([2]);
+        queue.set(Message(2));
+        let generation = |q: &EventBox<Message>| q.state.lock().unwrap().broadcast;
+        assert_eq!(generation(&queue), 0);
+        assert!(queue.peek(2));
+        queue.set(Message(1));
+        assert_eq!(generation(&queue), 1);
+        queue.watch([2]);
+        assert_eq!(generation(&queue), 1);
+        queue.set(Message(2));
+        assert_eq!(generation(&queue), 2);
+    }
+}
