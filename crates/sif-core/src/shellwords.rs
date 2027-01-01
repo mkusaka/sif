@@ -14,7 +14,10 @@ impl fmt::Display for Error {
         match self {
             Self::Invalid => f.write_str("invalid command line string"),
             Self::Io(err) => write!(f, ": {err}"),
-            Self::Exit { status, stderr } => write!(f, "{stderr}: {status}"),
+            Self::Exit { status, stderr } => {
+                if let Some(code) = status.code() { write!(f, "{stderr}: exit status {code}") }
+                else { write!(f, "{stderr}: {status}") }
+            }
         }
     }
 }
@@ -44,6 +47,15 @@ enum ArgType { #[default] No, Single, Quoted }
 impl Parser<'_> {
     fn getenv(&self, name: &str) -> Option<String> {
         self.getenv.map_or_else(|| std::env::var(name).ok(), |lookup| lookup(name))
+    }
+
+    fn substitute(&self, command: &str, buf: &mut String, syntax_len: usize) -> Result<(), Error> {
+        let output = shell_run(command, &self.dir, &|name| std::env::var(name).ok())?;
+        let start = buf.len().checked_sub(command.len() + syntax_len).ok_or(Error::Invalid)?;
+        if !buf.is_char_boundary(start) { return Err(Error::Invalid); }
+        buf.truncate(start);
+        buf.push_str(&output);
+        Ok(())
     }
 
     fn finish_word(&self, args: &mut Vec<String>, buf: &mut String, got: ArgType) -> Result<(), Error> {
@@ -98,9 +110,7 @@ impl Parser<'_> {
             match r {
                 '`' if !single && !double && !dollar => {
                     if self.parse_backtick && back {
-                        let out = shell_run(&backtick, &self.dir, &|name| self.getenv(name))?;
-                        buf.truncate(buf.len() - backtick.len());
-                        buf.push_str(&out);
+                        self.substitute(&backtick, &mut buf, 0)?;
                     }
                     backtick.clear();
                     back = !back;
@@ -108,9 +118,7 @@ impl Parser<'_> {
                 }
                 ')' if !single && !double && !back => {
                     if self.parse_backtick && dollar {
-                        let out = shell_run(&backtick, &self.dir, &|name| self.getenv(name))?;
-                        buf.truncate(buf.len() - backtick.len() - 2);
-                        buf.push_str(&out);
+                        self.substitute(&backtick, &mut buf, 2)?;
                     }
                     backtick.clear();
                     dollar = !dollar;

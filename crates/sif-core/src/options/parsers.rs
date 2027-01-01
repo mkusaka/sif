@@ -10,7 +10,7 @@ use crate::tokenizer::{join_tokens, parse_range, strip_last_delimiter, transform
 pub(super) static SPLIT: LazyLock<Regex> = LazyLock::new(|| Regex::new("[,:]+").unwrap());
 
 pub(super) fn atoi(input: &str) -> Result<i32, String> {
-    input.parse().map_err(|_| format!("not a valid integer: {input}"))
+    input.parse::<i64>().map(|n| n.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32).map_err(|_| format!("not a valid integer: {input}"))
 }
 
 /// Parse the decimal and hexadecimal floating-point syntax accepted by Go.
@@ -58,9 +58,9 @@ pub(crate) fn parse_float(input: &str) -> Result<f64, ()> {
                 let rem = value & ((half << 1) - 1);
                 let base = value >> drop;
                 let rounded = base + u64::from(rem > half || rem == half && (sticky || base % 2 == 1));
-                (rounded as f64) * 2_f64.powi((i64::from(shift) + drop) as i32)
+                (rounded as f64) * power_of_two((i64::from(shift) + drop) as i32)
             } else {
-                (value as f64) * 2_f64.powi(shift)
+                (value as f64) * power_of_two(shift)
             }
         };
         if input.starts_with('-') { -n } else { n }
@@ -68,6 +68,14 @@ pub(crate) fn parse_float(input: &str) -> Result<f64, ()> {
         input.replace('_', "").parse::<f64>().map_err(|_| ())?
     };
     if value.is_infinite() { Err(()) } else { Ok(value) }
+}
+
+fn power_of_two(exp: i32) -> f64 {
+    if exp < -1022 {
+        f64::from_bits(1 << (exp + 1074))
+    } else {
+        f64::from_bits(((exp + 1023) as u64) << 52)
+    }
 }
 
 fn is_nth(input: &str) -> bool {
@@ -132,9 +140,10 @@ pub fn delimiter_regexp(input: &str) -> Delimiter {
 
 fn go_delimiter_regex(input: &str) -> Option<regex::bytes::Regex> {
     let mut pattern = String::new();
-    let mut chars = input.chars();
+    let mut chars = input.chars().peekable();
     let mut quoted = false;
     let mut class = false;
+    let mut class_start = false;
     while let Some(c) = chars.next() {
         if c == '\\' {
             let e = chars.next()?;
@@ -143,7 +152,7 @@ fn go_delimiter_regex(input: &str) -> Option<regex::bytes::Regex> {
                 continue;
             }
             match e {
-                'Q' => quoted = true,
+                'Q' if !class => quoted = true,
                 'd' | 'D' | 's' | 'S' | 'w' | 'W' | 'b' | 'B' => {
                     if class {
                         pattern.push_str(match e {
@@ -155,18 +164,85 @@ fn go_delimiter_regex(input: &str) -> Option<regex::bytes::Regex> {
                         match e {
                             's' => pattern.push_str(r"[\t\n\f\r ]"),
                             'S' => pattern.push_str(r"[^\t\n\f\r ]"),
+                            'D' => pattern.push_str("[^0-9]"),
+                            'W' => pattern.push_str("[^0-9A-Za-z_]"),
                             _ => { pattern.push_str("(?-u:\\"); pattern.push(e); pattern.push(')'); }
                         }
+                    }
+                }
+                'p' | 'P' | 'x' if chars.peek() == Some(&'{') => {
+                    pattern.push('\\');
+                    pattern.push(e);
+                    for c in chars.by_ref() {
+                        pattern.push(c);
+                        if c == '}' { break; }
                     }
                 }
                 'a' | 'f' | 'n' | 'r' | 't' | 'v' | 'A' | 'z' | 'p' | 'P' | 'x' | '0'..='7' => { pattern.push('\\'); pattern.push(e); }
                 _ if e.is_ascii_punctuation() => pattern.push_str(&regex::escape(&e.to_string())),
                 _ => return None,
             }
+            class_start = false;
         } else if quoted {
             pattern.push_str(&regex::escape(&c.to_string()));
+        } else if class {
+            match c {
+                ']' if class_start => pattern.push_str(r"\]"),
+                ']' => { pattern.push(']'); class = false; }
+                '[' if chars.peek() == Some(&':') => {
+                    // The one nested construct that RE2 permits is a POSIX class.
+                    let tail = chars.clone().collect::<String>();
+                    if let Some(end) = tail.find(":]") {
+                        pattern.push('[');
+                        pattern.push_str(&tail[..end+2]);
+                        for _ in tail[..end+2].chars() { chars.next(); }
+                    } else { pattern.push_str(r"\["); }
+                }
+                '[' | '&' | '~' => { pattern.push('\\'); pattern.push(c); }
+                '-' if chars.peek() == Some(&'-') => {
+                    // If these are the bounds of a range, Rust would read them as a set difference.
+                    pattern.push_str(r"-\-");
+                    chars.next();
+                }
+                _ => pattern.push(c),
+            }
+            class_start = false;
+        } else if c == '[' {
+            class = true;
+            class_start = true;
+            pattern.push(c);
+            if chars.peek() == Some(&'^') { chars.next(); pattern.push('^'); }
+        } else if c == '(' && chars.peek() == Some(&'?') {
+            chars.next();
+            let opener = chars.next()?;
+            match opener {
+                'P' | '<' => {
+                    if opener == 'P' && chars.next() != Some('<') { return None; }
+                    let mut name = false;
+                    loop {
+                        let c = chars.next()?;
+                        if c == '>' { if !name { return None; } break; }
+                        if !c.is_ascii_alphanumeric() && c != '_' { return None; }
+                        name = true;
+                    }
+                    // Only the whole match matters to the tokenizer.
+                    pattern.push_str("(?:");
+                }
+                ':' | 'i' | 'm' | 's' | 'U' | '-' => {
+                    pattern.push_str("(?");
+                    pattern.push(opener);
+                    if opener != ':' {
+                        loop {
+                            let flag = chars.next()?;
+                            pattern.push(flag);
+                            if matches!(flag, ':' | ')') { break; }
+                            if !matches!(flag, 'i' | 'm' | 's' | 'U' | '-') { return None; }
+                        }
+                    }
+                }
+                _ => return None,
+            }
         } else {
-            if c == '[' { class = true; } else if c == ']' { class = false; }
             pattern.push(c);
         }
     }
@@ -364,14 +440,6 @@ pub fn parse_marker_multi_line(input: &str) -> Result<[String; 3], String> {
         }
     }
     Ok(result)
-}
-
-pub fn parse_listen_address(address: &str) -> Result<ListenAddress, String> {
-    if address.ends_with(".sock") { return Ok(ListenAddress { host: String::new(), port: 0, sock: address.into() }); }
-    let (host, port) = address.split_once(':').unwrap_or(("localhost", address));
-    if port.contains(':') { return Err(format!("invalid listen address: {address}")); }
-    let port = port.parse::<i32>().ok().and_then(|n| u16::try_from(n).ok()).ok_or_else(|| format!("invalid listen port: {port}"))?;
-    Ok(ListenAddress { host: if host.is_empty() { "localhost" } else { host }.into(), port, sock: String::new() })
 }
 
 
