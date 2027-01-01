@@ -226,6 +226,34 @@ fn frozen_fields_keep_the_middle_tab_origin() {
 }
 
 #[test]
+fn keep_right_with_an_empty_pattern_matches_the_pass_through_list() {
+    let (term, output) = terminal(
+        Options {
+            layout: LayoutType::Reverse,
+            keep_right: true,
+            ..Options::default()
+        },
+        12,
+        5,
+    );
+    publish(&term, &[b"abcdefghijklmnop"]);
+    let merger = Arc::clone(&term.0.state.lock().unwrap().list.merger);
+    let pattern = Pattern::new("", Default::default(), Arc::new(Default::default()));
+    term.update_list(
+        MatchResult {
+            pass_merger: Some(Arc::clone(&merger)),
+            merger: Some(merger),
+            ..MatchResult::default()
+        },
+        Some(Arc::new(pattern)),
+    );
+    assert!(term.0.state.lock().unwrap().list.display_pattern.is_none());
+    let mut screen = Screen::new(12, 5);
+    screen.apply(&draw(&term, &output));
+    assert_eq!(screen.rows(), [">", "  1/1", "> ..ijklmnop", "", ""]);
+}
+
+#[test]
 fn inline_right_clears_a_shrinking_count_and_preserves_held_list() {
     let (term, output) = terminal(
         Options {
