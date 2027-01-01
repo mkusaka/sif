@@ -33,6 +33,7 @@ pub struct ItemBuilder {
     ansi: bool,
     delimiter: Delimiter,
     with_nth: Option<NthTransform>,
+    keep_original: bool,
     index: i32,
     state: Option<AnsiState>,
     previous_state: Option<AnsiState>,
@@ -43,6 +44,7 @@ impl ItemBuilder {
         Self {
             ansi,
             delimiter,
+            keep_original: with_nth.is_some(),
             with_nth,
             index: 0,
             state: None,
@@ -72,8 +74,26 @@ impl ItemBuilder {
         (to_chars(text), offsets)
     }
 
+    pub(crate) fn set_transform(&mut self, with_nth: Option<NthTransform>) {
+        self.keep_original = true;
+        self.with_nth = with_nth;
+    }
+
+    pub(crate) fn rebuild(&mut self, item: &Item) -> Item {
+        self.index = item.index();
+        if let Some(raw) = &item.orig_text {
+            self.build_with_original(raw, Some(Arc::clone(raw)))
+        } else {
+            self.build(&item.text.to_bytes())
+        }
+    }
+
     pub fn build(&mut self, bytes: &[u8]) -> Item {
-        let orig_text = self.with_nth.as_ref().map(|_| Arc::from(bytes));
+        let orig_text = self.keep_original.then(|| Arc::from(bytes));
+        self.build_with_original(bytes, orig_text)
+    }
+
+    fn build_with_original(&mut self, bytes: &[u8], orig_text: Option<Arc<[u8]>>) -> Item {
         let (mut text, offsets) = if let Some(transform) = &self.with_nth {
             let mut tokens = tokenize_decoded_fields(bytes, &self.delimiter);
             if self.ansi && tokens.len() > 1 {
