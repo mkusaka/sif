@@ -19,7 +19,7 @@ impl Revision {
 /// Owns the snapshot and exposes a single result order through shared borrows.
 #[derive(Debug)]
 pub struct Merger {
-    chunks: Chunks,
+    pub(crate) chunks: Chunks,
     ranks: Vec<RankedItem>,
     pass_start: Option<usize>,
     merge: Option<Mutex<MergeState>>,

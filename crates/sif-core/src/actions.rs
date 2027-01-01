@@ -25,7 +25,7 @@ impl BindingEvent {
 
 pub type Keymap = HashMap<BindingEvent, Vec<Action>>;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Action {
     pub t: ActionType,
     pub a: String,
