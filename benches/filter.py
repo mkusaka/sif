@@ -73,7 +73,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('binaries', nargs='*', help='two executables (reference/baseline first)')
     parser.add_argument('--corpus', choices=[*QUERIES, 'all'], default='paths')
-    parser.add_argument('--rows', type=int, help='default: 1M paths, 100K prose/CJK, 20K long')
+    parser.add_argument('--rows', type=int, help='default: 1M path records, 100K prose/CJK, 20K long')
     parser.add_argument('--query', action='append', help='override the default queries')
     parser.add_argument('--duration', default='350ms', help='duration of each --bench invocation')
     parser.add_argument('--rounds', type=int, default=4)
