@@ -3,3 +3,21 @@
 pub mod functions;
 pub mod history;
 pub mod server;
+pub mod actions;
+pub mod constants;
+pub mod options;
+pub mod ansi;
+pub mod chunklist;
+pub mod item;
+pub mod matcher;
+pub mod merger;
+pub mod result;
+pub mod tokenizer;
+
+pub use ansi::{AnsiOffset, AnsiState};
+pub use chunklist::Chunk;
+pub use item::Item;
+pub use matcher::MatchResult;
+pub use merger::{Merger, Revision};
+pub use result::{ItemRef, RankedItem};
+pub use tokenizer::{Delimiter, Range, Token, parse_range, tokenize, transform};

@@ -16,3 +16,4 @@ sif-algo.workspace = true
 sif-tui.workspace = true
 libc = "0.2"
 memchr = "2"
+regex = "1"
