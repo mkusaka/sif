@@ -201,7 +201,7 @@ pub fn constrain<T: ConstrainValue>(val: T, minimum: T, maximum: T) -> T {
 }
 
 pub fn as_uint16(val: i32) -> u16 {
-    val.clamp(0, i32::from(u16::MAX)) as u16
+    crate::kernels::score_as_u16(val)
 }
 
 pub fn is_tty(file: &impl std::io::IsTerminal) -> bool {
