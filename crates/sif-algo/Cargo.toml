@@ -13,3 +13,6 @@ workspace = true
 [dependencies]
 sif-util.workspace = true
 memchr = "2"
+
+[dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }
