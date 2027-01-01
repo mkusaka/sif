@@ -19,7 +19,7 @@ use crate::tokenizer::{get_last_delimiter, tokenize, transform};
 use crate::{Delimiter, Item, ItemRef, Range, Token};
 
 use super::layout::{LabelPrinter, WindowId, ansi_label_printer};
-use super::list::{ItemLine, LineMeasure, ListCache, ListState, OwnedItemRef};
+use super::list::{ItemLine, LineMeasure, ListCache, ListState, OwnedItemRef, item_runes};
 use super::{InputState, LockedState, State};
 
 #[derive(Clone, Copy)]
@@ -148,7 +148,7 @@ impl TextMetrics {
                 width += padding;
             } else {
                 out.extend_from_slice(cluster);
-                width += w;
+                width += cell_width(cluster, w);
             }
         }
         (out, width)
@@ -342,14 +342,26 @@ impl Decorations {
         wrap_cols: i32,
         metrics: TextMetrics,
     ) -> (Vec<Vec<char>>, bool) {
-        item.text.lines(
-            self.multi_line,
-            at_most,
+        let mut scratch = Vec::new();
+        let text = item_runes(item, &mut scratch);
+        let mut lines = Vec::new();
+        let (_, overflow) = self
+            .line_measure(wrap_cols, metrics)
+            .visit_lines(text, at_most, |r| lines.push(text[r].to_vec()));
+        (lines, overflow)
+    }
+
+    fn line_measure(&self, wrap_cols: i32, metrics: TextMetrics) -> LineMeasure {
+        LineMeasure {
+            wrap: wrap_cols > 0,
+            wrap_word: self.wrap_word,
             wrap_cols,
-            self.wrap_sign_width,
-            metrics.tabstop,
-            self.wrap_word,
-        )
+            multi_line: self.multi_line,
+            gap: self.gap,
+            wrap_sign_width: self.wrap_sign_width,
+            tabstop: metrics.tabstop,
+            ambiguous: metrics.ambiguous,
+        }
     }
 }
 
@@ -449,23 +461,23 @@ pub(super) fn match_for_display(
     pattern: Option<&Pattern>,
     nth: &[Range],
     slab: &mut Slab,
-    scratch: &mut Item,
+    _scratch: &mut Item,
 ) -> HighlightMatch {
-    let Some(pattern) = pattern else {
+    let Some(pattern) = pattern.filter(|p| !p.is_empty()) else {
         return HighlightMatch {
             offsets: Vec::new(),
             positions: None,
             nth_tokens: Vec::new(),
         };
     };
-    *scratch = item.uncached_copy();
-    let matched = pattern.match_item(scratch, true, slab);
+    // The matcher caches transformed tokens on the chunk, not on the item.
+    // Matching directly on the immutable item does not consult that cache.
+    let matched = pattern.match_item(item.item, true, slab);
     let nth_tokens = if pattern.options.nth == nth && !nth.is_empty() {
-        pattern.transform_input(scratch)
+        pattern.transform_input(item.item)
     } else {
         Vec::new()
     };
-    *scratch = Item::default();
     let (offsets, positions) = matched.map_or_else(
         || (Vec::new(), None),
         |matched| (matched.offsets, matched.positions),
@@ -570,7 +582,7 @@ impl TextBuffer {
                 if has_tabs {
                     self.expanded.extend_from_slice(cluster);
                 }
-                width += w;
+                width += cell_width(cluster, w);
             }
         }
         window.cprint(
@@ -659,6 +671,7 @@ fn print_spans<'a>(
 #[derive(Default)]
 pub(super) struct HighlightBuffer {
     item: Vec<char>,
+    lines: Vec<std::ops::Range<usize>>,
     chars: Vec<Offset>,
     nth: Vec<Offset>,
     colors: Vec<ColorOffset>,
@@ -754,7 +767,7 @@ fn draw_highlighted(
     let wrap = style.wrap_cols > 0;
     let HighlightMatch {
         offsets,
-        positions,
+        mut positions,
         mut nth_tokens,
     } = highlights.unwrap_or_else(|| HighlightMatch {
         offsets: Vec::new(),
@@ -763,18 +776,30 @@ fn draw_highlighted(
     });
     let chars = &mut buffer.chars;
     chars.clear();
-    if let Some(positions) = &positions {
-        let runes = result.text.to_runes();
-        for &pos in positions {
-            // Highlight the complete grapheme starting at a matched scalar.
+    let text = item_runes(result, &mut buffer.item);
+    if let Some(positions) = &mut positions
+        && !positions.is_empty()
+    {
+        positions.sort_unstable();
+        let bytes = if let Some(bytes) = result.text.bytes() {
+            bytes
+        } else {
             buffer.encoded.clear();
-            buffer.encoded.extend(&runes[pos..]);
-            let len = graphemes(buffer.encoded.as_bytes(), metrics.ambiguous)
+            buffer.encoded.extend(text);
+            buffer.encoded.as_bytes()
+        };
+        let (mut index, mut byte) = (0, 0);
+        for &pos in positions.iter() {
+            for ch in &text[index..pos] {
+                byte += ch.len_utf8();
+            }
+            index = pos;
+            // Highlight the complete grapheme starting at a matched scalar.
+            let len = graphemes(&bytes[byte..], metrics.ambiguous)
                 .next()
                 .map_or(1, |(cluster, _)| scalar_count(cluster));
             chars.push([pos as i32, (pos + len) as i32]);
         }
-        chars.sort_unstable();
     }
     let char_offsets = if positions.is_some() {
         chars.as_slice()
@@ -822,7 +847,7 @@ fn draw_highlighted(
             url: None,
         }));
     } else {
-        *colors = color_offsets(
+        colors.extend(color_offsets(
             result.item,
             char_offsets,
             nth,
@@ -833,7 +858,7 @@ fn draw_highlighted(
             deco.nth_attr,
             nth_overlay,
             hidden,
-        );
+        ));
     }
     let text_base = if hidden {
         base.with_fg(style.theme.nomatch)
@@ -847,38 +872,25 @@ fn draw_highlighted(
     } else {
         1
     } as usize;
-    let (wrapped_lines, single, num_lines, overflow, skip, mut wrapped) = if wrap || deco.multi_line
-    {
-        let (mut measured, overflow) = deco.item_lines(result, max_lines, style.wrap_cols, metrics);
-        let count = measured.len();
-        let mut skip = 0;
-        let mut wrapped = false;
-        if style.layout == LayoutType::Default && !current && max_lines == count && overflow {
-            measured = deco
-                .item_lines(result, usize::MAX, style.wrap_cols, metrics)
-                .0;
-            skip = measured.len() - max_lines;
-            wrapped = !measured[skip - 1].ends_with(&['\n']);
-        }
-        (measured, None, count, overflow, skip, wrapped)
-    } else {
-        let text = if let Some(runes) = result.text.runes() {
-            runes
-        } else {
-            buffer.item.clear();
-            buffer
-                .item
-                .extend(result.text.bytes().unwrap().iter().copied().map(char::from));
-            &buffer.item
-        };
-        (Vec::new(), Some(text), 1, false, 0, false)
-    };
-    let lines = wrapped_lines.iter().map(Vec::as_slice).chain(single);
-    let total_lines = wrapped_lines.len() + usize::from(single.is_some());
+    let measure = deco.line_measure(style.wrap_cols, metrics);
+    let lines = &mut buffer.lines;
+    lines.clear();
+    let (num_lines, overflow) = measure.visit_lines(text, max_lines, |range| lines.push(range));
+    let mut skip = 0;
+    let mut wrapped = false;
+    if style.layout == LayoutType::Default && !current && max_lines == num_lines && overflow {
+        lines.clear();
+        measure.visit_lines(text, usize::MAX, |range| lines.push(range));
+        skip = lines.len() - max_lines;
+        let previous = &lines[skip - 1];
+        wrapped = !text[previous.start..previous.end].ends_with(&['\n']);
+    }
+    let total_lines = lines.len();
     let mut final_line = line;
     let mut from = 0;
     let mut next = 0;
-    for (offset, text) in lines.enumerate() {
+    for (offset, range) in lines.iter().enumerate() {
+        let text = &text[range.start..range.end];
         if line > max_line && max_line != 0 {
             break;
         }

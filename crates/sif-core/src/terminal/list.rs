@@ -8,7 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use sif_tui::{EventType, Renderer, Window};
-use sif_util::util::constrain;
+use sif_util::util::{constrain, runes_width_with};
+use sif_util::width::AmbiguousWidth;
 
 use crate::constants::PROGRESS_MIN_DURATION;
 use crate::options::{LayoutType, Options, TRACK_DISABLED};
@@ -87,6 +88,7 @@ pub(super) struct ListState {
     pub match_map: HashMap<i32, RankedItem>,
     pub selected: HashMap<i32, SelectedItem>,
     pub raw: bool,
+    tac: bool,
     pub cy: i32,
     pub offset: i32,
 }
@@ -100,6 +102,7 @@ impl ListState {
             match_map: HashMap::new(),
             selected: HashMap::new(),
             raw: opts.raw,
+            tac: opts.tac,
             cy: 0,
             offset: 0,
         }
@@ -139,6 +142,7 @@ pub(super) struct ListCache {
     pub prev_lines: Vec<ItemLine>,
     pub snapshot_version: i64,
     pub num_lines: HashMap<i32, NumLinesCacheValue>,
+    measure_runes: Vec<char>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -174,6 +178,92 @@ pub(super) struct LineMeasure {
     pub gap: i32,
     pub wrap_sign_width: i32,
     pub tabstop: i32,
+    pub ambiguous: AmbiguousWidth,
+}
+
+impl LineMeasure {
+    /// Visit physical rows as ranges of the original scalars. A record's LF
+    /// belongs to the preceding row, distinguishing a hard break from a wrap.
+    pub fn visit_lines(
+        self,
+        text: &[char],
+        limit: usize,
+        mut visit: impl FnMut(std::ops::Range<usize>),
+    ) -> (usize, bool) {
+        if !self.multi_line && !self.wrap {
+            visit(0..text.len());
+            return (1, false);
+        }
+        let mut count = 0;
+        let mut start = 0;
+        loop {
+            let end = if self.multi_line {
+                text[start..]
+                    .iter()
+                    .position(|&c| c == '\n')
+                    .map_or(text.len(), |i| start + i + 1)
+            } else {
+                text.len()
+            };
+            if self.wrap {
+                let content_end = end - usize::from(end > start && text[end - 1] == '\n');
+                let mut cols = self.wrap_cols;
+                loop {
+                    if count >= limit {
+                        return (count, true);
+                    }
+                    let (_, overflow) = runes_width_with(
+                        &text[start..content_end],
+                        0,
+                        self.tabstop,
+                        cols,
+                        self.ambiguous,
+                    );
+                    let Some(overflow) = overflow else {
+                        visit(start..end);
+                        count += 1;
+                        break;
+                    };
+                    let mut next = start + overflow.max(1);
+                    if self.wrap_word
+                        && let Some(i) = text[start..next]
+                            .iter()
+                            .rposition(|&c| matches!(c, ' ' | '\t'))
+                    {
+                        next = start + i + 1;
+                    }
+                    visit(start..next);
+                    count += 1;
+                    start = next;
+                    cols = self.wrap_cols - self.wrap_sign_width;
+                }
+            } else if count < limit || limit == 0 && end > start && text[end - 1] == '\n' {
+                visit(start..end);
+                count += 1;
+            } else {
+                return (count, true);
+            }
+            if self.multi_line && end > start && text[end - 1] == '\n' {
+                if count >= limit {
+                    return (count, true);
+                }
+                start = end;
+            } else {
+                return (count, false);
+            }
+        }
+    }
+}
+
+pub(super) fn item_runes<'a>(item: ItemRef<'a>, scratch: &'a mut Vec<char>) -> &'a [char] {
+    let text = &item.item.text;
+    if let Some(runes) = text.runes() {
+        runes
+    } else {
+        scratch.clear();
+        scratch.extend(text.bytes().unwrap().iter().copied().map(char::from));
+        scratch
+    }
 }
 
 pub(super) fn get_scrollbar(per_line: i32, total: i32, height: i32, offset: i32) -> (i32, i32) {
@@ -207,15 +297,9 @@ impl ListCache {
         }
         let limit = at_most.max(0) as usize;
         let (lines, overflow) = if measure.wrap {
-            let (lines, overflow) = item.text.lines(
-                measure.multi_line,
-                limit,
-                measure.wrap_cols,
-                measure.wrap_sign_width,
-                measure.tabstop,
-                measure.wrap_word,
-            );
-            (lines.len() as i32, overflow)
+            let (lines, overflow) =
+                measure.visit_lines(item_runes(item, &mut self.measure_runes), limit, |_| {});
+            (lines as i32, overflow)
         } else {
             let (lines, overflow) = item.text.num_lines(limit);
             (if overflow { at_most } else { lines as i32 }, overflow)
@@ -259,6 +343,7 @@ impl State {
             gap: self.decorations.gap,
             wrap_sign_width: self.decorations.wrap_sign_width,
             tabstop: self.metrics.tabstop,
+            ambiguous: self.metrics.ambiguous,
         }
     }
 
@@ -720,7 +805,13 @@ impl Terminal {
             &merger
         });
         state.list.result_merger = merger;
-        state.list.display_pattern = display_pattern;
+        // Pass-through mergers have no Go pattern, even if an empty pattern
+        // drove the search. In particular, keep-right must see no match positions.
+        state.list.display_pattern = if Arc::ptr_eq(&state.list.result_merger, &pass_merger) {
+            None
+        } else {
+            display_pattern
+        };
         state.search.pass_merger = pass_merger;
         state.list.match_map.clear();
         if state.list.raw {
@@ -812,8 +903,23 @@ impl Terminal {
         } else if let Some(index) = prev_index.filter(|&index| index >= 0) {
             let pos = state.list.cy - state.list.offset;
             let count = state.list.merger.len() as i32;
-            if let Some(position) = state.list.merger.find_index(index) {
-                state.list.cy = position as i32;
+            let shown = &state.list.merger;
+            let position =
+                if Arc::ptr_eq(shown, &state.search.pass_merger) && !shown.chunks.is_empty() {
+                    // Go's pass merger computes an index even past the last row.
+                    // The normal cursor constraint still runs after tracking.
+                    let position = index.wrapping_sub(shown.min_index);
+                    let position = if state.list.tac {
+                        count - position - 1
+                    } else {
+                        position
+                    };
+                    (position >= 0).then_some(position)
+                } else {
+                    shown.find_index(index).map(|position| position as i32)
+                };
+            if let Some(position) = position {
+                state.list.cy = position;
                 state.list.offset = state.list.cy - pos;
             } else if state.tracking.track.current() {
                 state.tracking.track = TRACK_DISABLED;
