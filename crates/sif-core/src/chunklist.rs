@@ -133,8 +133,29 @@ pub struct ChunkList<B> {
     pub header_lines: usize,
 }
 
+impl ChunkList<()> {
+    pub(crate) fn new_unbuilt() -> Self {
+        Self::with_builder(())
+    }
+}
+
 impl<B: FnMut(&[u8]) -> Option<Item>> ChunkList<B> {
     pub fn new(build: B) -> Self {
+        Self::with_builder(build)
+    }
+
+    pub fn push(&mut self, data: &[u8]) -> bool {
+        self.trim_for_push();
+        let Some(item) = (self.build)(data) else {
+            return false;
+        };
+        self.push_item(item);
+        true
+    }
+}
+
+impl<B> ChunkList<B> {
+    fn with_builder(build: B) -> Self {
         Self {
             build,
             chunks: VecDeque::new(),
@@ -146,7 +167,7 @@ impl<B: FnMut(&[u8]) -> Option<Item>> ChunkList<B> {
         }
     }
 
-    pub fn push(&mut self, data: &[u8]) -> bool {
+    fn trim_for_push(&mut self) {
         if self.filling.is_empty()
             && self.tail != 0
             && let Some(first) = self.chunks.front()
@@ -154,11 +175,22 @@ impl<B: FnMut(&[u8]) -> Option<Item>> ChunkList<B> {
         {
             self.trim_front(first.items.len());
         }
-        let Some(item) = (self.build)(data) else {
-            return false;
-        };
+    }
+
+    pub(crate) fn push_built_item(&mut self, item: Item) {
+        self.trim_for_push();
         self.push_item(item);
-        true
+    }
+
+    /// Publish a new representation without mutating chunks shared by readers.
+    pub(crate) fn remap_items(&mut self, mut map: impl FnMut(&Item) -> Item) {
+        self.pinned = self.pinned.iter().map(&mut map).collect();
+        for chunk in &mut self.chunks {
+            let items = chunk.items().iter().map(&mut map).collect();
+            chunk.retire();
+            *chunk = Arc::new(Chunk::new(items));
+        }
+        self.filling = self.filling.iter().map(map).collect();
     }
 
     fn push_item(&mut self, item: Item) {

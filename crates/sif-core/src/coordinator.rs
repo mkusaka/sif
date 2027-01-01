@@ -1,47 +1,287 @@
 //! Interactive half of Go's `Run`: reader, matcher, and terminal coordination.
-#![allow(dead_code, unused_variables)]
 
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io;
-use std::sync::{Arc, Mutex};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread;
+
+use sif_algo::Scheme;
+use sif_util::util_unix::Executor;
 
 use crate::cache::ChunkCache;
-use crate::chunklist::{ChunkList, ChunkSnapshot, Chunks};
-use crate::events::{Event, ReloadCommand};
+use crate::chunklist::{Chunk, ChunkList, ChunkSnapshot, Chunks};
+use crate::constants::{
+    COORDINATOR_DELAY_MAX, COORDINATOR_DELAY_STEP, EXIT_BECOME, EXIT_ERROR, EXIT_NO_MATCH, EXIT_OK,
+};
+use crate::events::{Event, EventType, QuitSignal, ReloadCommand};
 use crate::filter::ItemBuilder;
-use crate::matcher::{MatchResult, Matcher};
-use crate::options::Options;
+use crate::functions::remove_files;
+use crate::matcher::{MatchRequest, MatchResult, Matcher};
+use crate::options::{NthTransform, Options, Printer};
 use crate::pattern::{Pattern, PatternCache, PatternOptions};
 use crate::proxy::NativePaneEnv;
 use crate::reader::Reader;
 use crate::terminal::{CoordinatorEvents, Exclusions, SearchRequest, Terminal, WithNthSpec};
+use crate::tokenizer::{strip_last_delimiter, tokenize_decoded_fields};
 use crate::{Item, Revision};
 
 /// Run an interactive session after option postprocessing and proxy routing.
 /// `native_pane` is captured by the entry point before spawning any threads.
-pub fn run_interactive(opts: Options, native_pane: &NativePaneEnv) -> io::Result<i32> {
-    todo!("Run/interactive")
+pub fn run_interactive(mut opts: Options, native_pane: &NativePaneEnv) -> io::Result<i32> {
+    let scheme = Scheme::new(&opts.scheme)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid scoring scheme"))?;
+    let printer = match opts.output.take() {
+        Some(output) => Box::new(move |bytes: &[u8]| {
+            let _ = output.send(bytes.into());
+        }) as Printer,
+        None => std::mem::replace(&mut opts.printer, Box::new(|_| {})),
+    };
+    let events = Arc::new(CoordinatorEvents::new());
+    let initial = opts.extract_reload_on_start();
+    let terminal = Terminal::new(
+        &opts,
+        Arc::clone(&events),
+        Arc::new(Executor::new(&opts.with_shell)),
+        printer,
+        native_pane,
+    )?;
+    let (command, env, current_files) = if initial.is_empty() {
+        (String::new(), None, Vec::new())
+    } else {
+        let expanded = terminal.replace_placeholder_in_initial_command(&initial)?;
+        let env = terminal
+            .environ()
+            .into_iter()
+            .map(|entry| entry.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        (
+            expanded.command.to_string_lossy().into_owned(),
+            Some(env),
+            expanded.temp_files,
+        )
+    };
+
+    let tail = opts.tail.max(0) as usize;
+    let header_lines = opts.header_lines.max(0) as usize;
+    let mut chunks = ChunkList::new_unbuilt();
+    chunks.tail = tail;
+    chunks.header_lines = header_lines;
+    let ingestion = Arc::new(Mutex::new(Ingestion {
+        builder: item_builder(&opts, None),
+        chunks,
+    }));
+    let pusher = {
+        let ingestion = Arc::clone(&ingestion);
+        Box::new(move |bytes: &[u8]| {
+            let mut ingestion = ingestion.lock().unwrap();
+            let item = ingestion.builder.build(bytes);
+            ingestion.chunks.push_built_item(item);
+            true
+        }) as Pusher
+    };
+    let reader = Arc::new(Reader::new(
+        pusher,
+        Arc::clone(&events),
+        Executor::new(&opts.with_shell),
+        opts.read_zero,
+        true,
+    ));
+    let (ready, started) = mpsc::sync_channel(0);
+    let input = opts.input.take();
+    let roots = opts.walker_root.clone();
+    let walker_opts = opts.walker_opts;
+    let ignores = opts.walker_skip.clone();
+    let source = Arc::clone(&reader);
+    thread::spawn(move || {
+        source.read_source(
+            input,
+            &roots,
+            walker_opts,
+            &ignores,
+            &command,
+            env.as_deref(),
+            Some(ready),
+        )
+    });
+    if started.recv().is_err() {
+        remove_files(&current_files);
+        return Err(io::Error::other("reader exited before startup"));
+    }
+    if opts.sync {
+        events.unwatch([EventType::ReadNew]);
+        while !events.wait(|batch| {
+            batch.remove(&EventType::ReadNew);
+            batch.contains_key(&EventType::ReadFin)
+        }) {}
+        events.watch([EventType::ReadNew]);
+    }
+
+    let mut pattern_opts = PatternOptions {
+        fuzzy: opts.fuzzy,
+        fuzzy_algo: opts.fuzzy_algo,
+        extended: opts.extended,
+        case: opts.case,
+        normalize: opts.normalize,
+        nth: opts.nth.clone(),
+        delimiter: opts.delimiter.clone(),
+        scheme,
+        start_index: if tail > 0 { 0 } else { header_lines },
+        ..PatternOptions::default()
+    };
+    pattern_opts.set_criteria(opts.criteria.clone());
+    let matcher = Matcher::new(opts.tac, opts.threads.max(1) as usize, Arc::clone(&events));
+    let height_unknown = opts.height.auto;
+    let max_fit = if height_unknown {
+        terminal.max_fit_and_pad().0.max(0) as usize
+    } else {
+        0
+    };
+    let deferred = opts.select1 || opts.exit0 || opts.sync;
+    let terminal_thread = {
+        let terminal = terminal.clone();
+        let events = Arc::clone(&events);
+        thread::spawn(move || {
+            let result =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| terminal.run_loop()));
+            let error = match result {
+                Ok(result) => result.err(),
+                Err(_) => Some(io::Error::other("terminal thread panicked")),
+            };
+            if let Some(err) = error {
+                events.set(Event::Quit(QuitSignal {
+                    code: EXIT_ERROR,
+                    err: Some(err),
+                }));
+            }
+        })
+    };
+    if !deferred && !height_unknown {
+        let _ = terminal.start(None);
+    }
+    let mut coordinator = Coordinator {
+        opts: &opts,
+        terminal,
+        events,
+        reader,
+        matcher,
+        ingestion,
+        snapshot: ChunkSnapshot::default(),
+        input_revision: Revision::default(),
+        snapshot_revision: Revision::default(),
+        header_lines,
+        header_updated: false,
+        excluded: Exclusions::default(),
+        applied_with_nth: None,
+        pattern_cache: PatternCache::default(),
+        result_patterns: HashMap::new(),
+        chunk_cache: Arc::new(ChunkCache::new()),
+        pattern_opts,
+        reading: true,
+        use_snapshot: false,
+        next_command: None,
+        current_files,
+        query: Vec::new(),
+        sort: opts.sort > 0,
+        ticks: 0,
+        start_tick: 0,
+        max_fit,
+        height_unknown,
+        deferred,
+    };
+    let result = coordinator.run();
+    coordinator.matcher.stop();
+    if !coordinator.terminal.has_exited() {
+        coordinator.terminal.request_quit();
+    }
+    if terminal_thread.join().is_err() {
+        return Err(io::Error::other("terminal thread panicked"));
+    }
+    if coordinator.events.peek(EventType::SearchNew)
+        && let Some(Event::SearchNew(request)) = coordinator
+            .events
+            .wait(|batch| batch.remove(&EventType::SearchNew))
+        && let Some(mut command) = request.command
+    {
+        command.cleanup();
+    }
+    if matches!(result, Ok(EXIT_BECOME)) {
+        // Reap killed children before exec: SIGCHLD can interrupt the replacement shell.
+        coordinator.reader.wait_for_command();
+        coordinator.terminal.wait_for_commands();
+        coordinator.terminal.run_become()?;
+    }
+    result
 }
 
 pub(crate) fn build_item_transformer(
     opts: &Options,
 ) -> impl for<'a> Fn(&'a Item) -> Cow<'a, [u8]> + '_ {
     let accept = opts.accept_nth.as_ref().map(|make| make(&opts.delimiter));
-    move |item| match &accept {
-        Some(accept) => Cow::Owned(item.accept_nth(opts.ansi, &opts.delimiter, accept)),
-        None => item.as_bytes(opts.ansi),
+    move |item| {
+        let original = if item.orig_text.is_some() {
+            item.as_bytes(opts.ansi)
+        } else {
+            match item.text.to_str() {
+                Cow::Borrowed(text) => Cow::Borrowed(text.as_bytes()),
+                Cow::Owned(text) => Cow::Owned(text.into_bytes()),
+            }
+        };
+        if let Some(accept) = &accept {
+            let tokens = tokenize_decoded_fields(&original, &opts.delimiter);
+            let mut transformed = accept(&tokens, item.index());
+            transformed.truncate(strip_last_delimiter(&transformed, &opts.delimiter).len());
+            Cow::Owned(transformed)
+        } else {
+            original
+        }
     }
 }
 
-type Pusher = Box<dyn Fn(&[u8]) -> bool + Sync + Send>;
-type BuildItem = fn(&[u8]) -> Option<Item>;
+fn item_builder(opts: &Options, spec: Option<&Arc<WithNthSpec>>) -> ItemBuilder {
+    let mut builder = ItemBuilder::new(opts.ansi, opts.delimiter.clone(), None);
+    if let Some(spec) = spec {
+        let transform = spec.transform.as_ref().map(|_| {
+            let spec = Arc::clone(spec);
+            Box::new(move |tokens: &[crate::Token], index| {
+                spec.transform.as_ref().unwrap()(tokens, index)
+            }) as NthTransform
+        });
+        builder.set_transform(transform);
+    } else if let Some(make) = &opts.with_nth {
+        builder.set_transform(Some(make(&opts.delimiter)));
+    }
+    builder
+}
 
-/// Shared between ingestion and snapshot publication; no terminal lock is
-/// needed to take a snapshot, and the matcher only reads immutable chunks.
+fn remap_snapshot(snapshot: &mut ChunkSnapshot, builder: &mut ItemBuilder) {
+    snapshot.pinned = snapshot
+        .pinned
+        .iter()
+        .map(|item| builder.rebuild(item))
+        .collect();
+    snapshot.chunks = snapshot
+        .chunks
+        .iter()
+        .map(|chunk| {
+            Arc::new(Chunk::new(
+                chunk
+                    .items()
+                    .iter()
+                    .map(|item| builder.rebuild(item))
+                    .collect(),
+            ))
+        })
+        .collect();
+}
+
+type Pusher = Box<dyn Fn(&[u8]) -> bool + Sync + Send>;
+
+/// Shared between ingestion and snapshot publication; the matcher only reads immutable chunks.
 struct Ingestion {
     builder: ItemBuilder,
-    chunks: ChunkList<BuildItem>,
+    chunks: ChunkList<()>,
 }
 
 struct Coordinator<'a> {
@@ -60,13 +300,13 @@ struct Coordinator<'a> {
     applied_with_nth: Option<Arc<WithNthSpec>>,
     pattern_cache: PatternCache,
     // MatchResult carries query and merger revision, but not the Pattern.
-    result_patterns: HashMap<(Revision, String), Arc<Pattern>>,
+    result_patterns: HashMap<Revision, HashMap<String, Arc<Pattern>>>,
     chunk_cache: Arc<ChunkCache>,
     pattern_opts: PatternOptions,
     reading: bool,
     use_snapshot: bool,
     next_command: Option<ReloadCommand>,
-    current_command: Option<ReloadCommand>,
+    current_files: Vec<PathBuf>,
     query: Vec<char>,
     sort: bool,
     ticks: usize,
@@ -78,42 +318,406 @@ struct Coordinator<'a> {
 
 impl Coordinator<'_> {
     fn run(&mut self) -> io::Result<i32> {
-        todo!("Run/event coordination")
+        loop {
+            self.ticks += 1;
+            // Never hold the event box while waiting for a reader or taking a terminal lock.
+            let mut batch = self.events.wait(std::mem::take);
+            if let Some(Event::Quit(signal)) = batch.remove(&EventType::Quit) {
+                if let Some(Event::SearchNew(request)) = batch.remove(&EventType::SearchNew)
+                    && let Some(mut command) = request.command
+                {
+                    command.cleanup();
+                }
+                self.cleanup(signal.code);
+                return signal.err.map_or(Ok(signal.code), Err);
+            }
+            if batch.contains_key(&EventType::ReadFin) {
+                batch.remove(&EventType::ReadNew);
+            }
+            let delay = !matches!(batch.get(&EventType::SearchNew), Some(Event::SearchNew(request)) if request.changed);
+            for event in batch.into_values() {
+                if let Some(code) = self.handle_event(event)? {
+                    self.cleanup(code);
+                    return Ok(code);
+                }
+            }
+            if delay && self.reading {
+                let steps = (self.ticks - self.start_tick)
+                    .try_into()
+                    .unwrap_or(u32::MAX);
+                thread::sleep(
+                    COORDINATOR_DELAY_STEP
+                        .saturating_mul(steps)
+                        .min(COORDINATOR_DELAY_MAX),
+                );
+            }
+        }
+    }
+
+    fn cleanup(&mut self, code: i32) {
+        if self.reading {
+            self.reader.terminate(code != EXIT_BECOME);
+        }
+        remove_files(&std::mem::take(&mut self.current_files));
+        if let Some(mut command) = self.next_command.take() {
+            command.cleanup();
+        }
     }
 
     fn clear_exclusions(&mut self) {
-        todo!("Run.clearExclusions")
+        if !self.excluded.indices.is_empty() {
+            self.pattern_cache.clear();
+        }
+        self.excluded = Exclusions::default();
     }
 
     fn search_chunks(&self, snapshot: &ChunkSnapshot) -> Chunks {
-        todo!("Run.searchChunks")
+        if self.opts.tail > 0 {
+            snapshot.body(self.header_lines)
+        } else {
+            Arc::clone(&snapshot.chunks)
+        }
     }
 
     fn pattern_builder(&mut self, query: &[char]) -> Arc<Pattern> {
-        todo!("Run.patternBuilder")
+        let query = query.iter().collect::<String>();
+        self.pattern_cache
+            .build(&query, &self.pattern_opts, &self.chunk_cache)
     }
 
     fn determine(&mut self, final_: bool) {
-        todo!("Run.determine")
+        if self.height_unknown {
+            let items = self.snapshot.count().saturating_sub(self.header_lines);
+            if items >= self.max_fit || final_ {
+                self.deferred = false;
+                self.height_unknown = false;
+                let _ = self.terminal.start(Some(items));
+            }
+        } else if self.deferred {
+            self.deferred = false;
+            let _ = self.terminal.start(None);
+        }
     }
 
-    fn restart(&mut self, command: ReloadCommand) {
-        todo!("Run.restart")
+    fn restart(&mut self, mut command: ReloadCommand) {
+        if !self.use_snapshot {
+            self.clear_exclusions();
+        }
+        self.reading = true;
+        self.header_updated = false;
+        self.start_tick = self.ticks;
+        {
+            let mut ingestion = self.ingestion.lock().unwrap();
+            ingestion.chunks.clear();
+            ingestion.builder = item_builder(self.opts, self.applied_with_nth.as_ref());
+        }
+        self.input_revision.bump_major();
+        self.current_files = std::mem::take(&mut command.temp_files);
+        let (ready, started) = mpsc::sync_channel(0);
+        let reader = Arc::clone(&self.reader);
+        thread::spawn(move || reader.restart(&command, Some(ready)));
+        // The new source must be cancellable before the next event is handled.
+        let _ = started.recv();
     }
 
     fn reset_matcher(&mut self, cancel: bool) {
-        todo!("Run.resetMatcher")
+        let (paused, input) = self.terminal.input();
+        if !paused {
+            self.query = input;
+        }
+        if self.pattern_opts.revision != self.snapshot_revision {
+            self.pattern_opts.revision = self.snapshot_revision;
+            self.pattern_opts.start_index = if self.opts.tail > 0 {
+                0
+            } else {
+                self.header_lines
+            };
+            self.pattern_opts
+                .denylist
+                .clone_from(&self.excluded.indices);
+            self.pattern_cache.clear();
+        }
+        let query_chars = std::mem::take(&mut self.query);
+        let pattern = self.pattern_builder(&query_chars);
+        self.query = query_chars;
+        let query = self.query.iter().collect::<String>();
+        self.result_patterns
+            .entry(self.snapshot_revision)
+            .or_default()
+            .insert(query.clone(), Arc::clone(&pattern));
+        self.matcher.reset(
+            MatchRequest {
+                chunks: self.search_chunks(&self.snapshot),
+                pattern,
+                query,
+                header_lines: self.header_lines,
+                final_: !self.reading,
+                sort: self.sort,
+                revision: self.snapshot_revision,
+            },
+            cancel,
+        );
+    }
+
+    fn publish_snapshot(&mut self, snapshot: ChunkSnapshot) {
+        if !self.snapshot_revision.compatible(self.input_revision) {
+            self.query.clear();
+        }
+        self.snapshot = snapshot;
+        self.snapshot_revision = self.input_revision;
+    }
+
+    fn take_snapshot(&mut self) -> ChunkSnapshot {
+        let (snapshot, changed) = self
+            .ingestion
+            .lock()
+            .unwrap()
+            .chunks
+            .snapshot(self.opts.tail.max(0) as usize);
+        if changed {
+            self.input_revision.bump_minor();
+        }
+        snapshot
     }
 
     fn handle_event(&mut self, event: Event<SearchRequest>) -> io::Result<Option<i32>> {
-        todo!("Run/event dispatch")
+        match event {
+            Event::ReadNew | Event::ReadFin(_) => {
+                let final_ = matches!(event, Event::ReadFin(_));
+                let failed = if let Event::ReadFin(failed) = event {
+                    remove_files(&std::mem::take(&mut self.current_files));
+                    if let Some(command) = self.next_command.take() {
+                        self.restart(command);
+                        return Ok(None);
+                    }
+                    failed
+                } else {
+                    None
+                };
+                self.reading &= !final_;
+                if self.use_snapshot && final_ {
+                    self.clear_exclusions();
+                    self.use_snapshot = false;
+                }
+                if !self.use_snapshot {
+                    let snapshot = self.take_snapshot();
+                    self.publish_snapshot(snapshot);
+                }
+                let total = self.snapshot.count();
+                self.terminal.update_count(
+                    total.saturating_sub(self.header_lines),
+                    !self.reading,
+                    failed,
+                );
+                if !self.use_snapshot && self.header_lines > 0 && !self.header_updated {
+                    self.terminal
+                        .update_header(self.snapshot.header(self.header_lines));
+                    self.header_updated = total >= self.header_lines;
+                }
+                if self.height_unknown && !self.deferred {
+                    self.determine(!self.reading);
+                }
+                if !self.use_snapshot || final_ {
+                    self.reset_matcher(false);
+                }
+            }
+            Event::SearchNew(request) => self.handle_search(request),
+            Event::SearchProgress(progress) => self.terminal.update_progress(progress),
+            Event::SearchFin(result) => return Ok(self.handle_result(result)),
+            Event::Ready => (),
+            Event::Quit(signal) => return signal.err.map_or(Ok(Some(signal.code)), Err),
+        }
+        Ok(None)
     }
 
     fn handle_search(&mut self, request: SearchRequest) {
-        todo!("Run/EvtSearchNew")
+        self.sort = request.sort;
+        let revision = if self.use_snapshot {
+            self.snapshot_revision
+        } else {
+            self.input_revision
+        };
+        let mut bump = false;
+        if request.excluded.version != self.excluded.version
+            && request.revision.compatible(revision)
+        {
+            self.excluded = request.excluded;
+            bump = true;
+        }
+        if request.nth != self.pattern_opts.nth {
+            self.pattern_opts.nth = request.nth;
+            bump = true;
+        }
+        let header_changed = request.header_lines != self.header_lines;
+        if header_changed {
+            self.header_lines = request.header_lines;
+            self.header_updated = false;
+            if self.header_lines == 0 {
+                self.terminal.update_header(Vec::new());
+            }
+        }
+        let with_nth = request.with_nth.filter(|spec| {
+            !self
+                .applied_with_nth
+                .as_ref()
+                .is_some_and(|applied| Arc::ptr_eq(applied, spec))
+        });
+        let with_nth_changed = with_nth.is_some();
+        let previous = self.snapshot_revision;
+        let changed = bump || header_changed || with_nth_changed;
+        if changed {
+            self.pattern_cache.clear();
+            self.chunk_cache = Arc::new(ChunkCache::new());
+            self.ingestion.lock().unwrap().chunks.header_lines = self.header_lines;
+            self.input_revision.bump_minor();
+            self.snapshot_revision.bump_minor();
+        }
+        if let Some(spec) = with_nth {
+            self.matcher.cancel_scan();
+            let keep_snapshot = self.use_snapshot || request.command.is_some();
+            let same_input = self.snapshot_revision.compatible(self.input_revision);
+            self.terminal.with_rendering_paused(Some(previous), || {
+                let mut builder = item_builder(self.opts, Some(&spec));
+                if keep_snapshot && !same_input {
+                    remap_snapshot(&mut self.snapshot, &mut builder);
+                    builder = item_builder(self.opts, Some(&spec));
+                }
+                let mut ingestion = self.ingestion.lock().unwrap();
+                ingestion.chunks.remap_items(|item| builder.rebuild(item));
+                ingestion.builder = builder;
+                if keep_snapshot && same_input {
+                    self.snapshot = ingestion.chunks.snapshot(self.opts.tail.max(0) as usize).0;
+                }
+            });
+            self.applied_with_nth = Some(spec);
+            self.matcher.resume_scan();
+        }
+        let has_command = request.command.is_some();
+        if let Some(command) = request.command {
+            self.use_snapshot = command.sync;
+            if self.reading {
+                self.reader.terminate(true);
+                if let Some(mut discarded) = self.next_command.replace(command) {
+                    discarded.cleanup();
+                }
+            } else {
+                self.restart(command);
+            }
+        }
+        if !request.changed && !changed {
+            return;
+        }
+        if !self.use_snapshot {
+            let snapshot = self.take_snapshot();
+            // Do not flicker an empty list when the same binding reloads and edits the query.
+            if !has_command || snapshot.count() > 0 {
+                self.publish_snapshot(snapshot);
+            }
+        }
+        if header_changed {
+            if self.snapshot.pinned.len() > self.header_lines {
+                self.snapshot.pinned = self.snapshot.pinned[..self.header_lines].into();
+            }
+            self.terminal.update_count(
+                self.snapshot.count().saturating_sub(self.header_lines),
+                !self.reading,
+                None,
+            );
+        }
+        if (header_changed || with_nth_changed) && self.header_lines > 0 {
+            self.terminal
+                .update_header(self.snapshot.header(self.header_lines));
+        }
+        self.reset_matcher(true);
     }
 
     fn handle_result(&mut self, result: MatchResult) -> Option<i32> {
-        todo!("Run/EvtSearchFin")
+        let merger = result.merger.as_ref()?;
+        if self.deferred {
+            let count = merger.len();
+            if self.opts.select1 && count > 1 || self.opts.exit0 && !self.opts.select1 && count > 0
+            {
+                self.determine(merger.final_);
+            } else if merger.final_ {
+                if self.opts.exit0 && count == 0 || self.opts.select1 && count == 1 {
+                    let mut print = self.terminal.take_printer();
+                    if self.opts.print_query {
+                        print(self.opts.query.as_bytes());
+                    }
+                    if !self.opts.expect.is_empty() {
+                        print(b"");
+                    }
+                    let transform = build_item_transformer(self.opts);
+                    for item in merger.iter() {
+                        print(&transform(item.item));
+                    }
+                    return Some(if count == 0 { EXIT_NO_MATCH } else { EXIT_OK });
+                }
+                self.determine(true);
+            }
+        }
+        let revision = merger.revision;
+        let pattern = self
+            .result_patterns
+            .get(&revision)
+            .and_then(|patterns| patterns.get(&result.query))
+            .cloned();
+        self.result_patterns.retain(|r, _| *r >= revision);
+        self.terminal.update_list(result, pattern);
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::options::parse_options;
+
+    #[test]
+    fn with_nth_rebuilds_tail_without_mutating_displayed_snapshot() {
+        let opts = parse_options(false, &["--with-nth=2".into()]).unwrap();
+        let mut builder = item_builder(&opts, None);
+        let mut chunks = ChunkList::new_unbuilt();
+        chunks.tail = 2;
+        chunks.header_lines = 1;
+        for line in [
+            b"header old".as_slice(),
+            b"discard discarded",
+            b"left old1",
+            b"right old2",
+        ] {
+            chunks.push_built_item(builder.build(line));
+        }
+        let (old, _) = chunks.snapshot(2);
+        let replacement = parse_options(false, &["--with-nth=1".into()]).unwrap();
+        let spec = Arc::new(WithNthSpec {
+            transform: replacement.with_nth.unwrap()(&opts.delimiter).into(),
+        });
+        let mut builder = item_builder(&opts, Some(&spec));
+        chunks.remap_items(|item| builder.rebuild(item));
+        chunks.push_built_item(builder.build(b"latest old3"));
+        let (new, _) = chunks.snapshot(2);
+        let list = |snapshot: &ChunkSnapshot| {
+            snapshot
+                .items()
+                .map(|item| (item.index(), item.text.to_str().into_owned()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            list(&old),
+            [(0, "old".into()), (2, "old1".into()), (3, "old2".into())]
+        );
+        assert_eq!(
+            list(&new),
+            [
+                (0, "header".into()),
+                (3, "right".into()),
+                (4, "latest".into())
+            ]
+        );
+        assert_eq!(
+            new.items().last().unwrap().original_bytes(),
+            b"latest old3".as_slice()
+        );
     }
 }

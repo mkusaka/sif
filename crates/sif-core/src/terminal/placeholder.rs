@@ -2,8 +2,10 @@
 #[path = "tests/placeholder.rs"]
 mod tests;
 
-use std::ffi::OsString;
+use std::borrow::Cow;
+use std::ffi::{OsStr, OsString};
 use std::io;
+use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
 
@@ -11,6 +13,11 @@ use regex::Regex;
 use sif_util::util_unix::Executor;
 
 use crate::actions::Action;
+use crate::functions::{remove_files, write_temporary_file};
+use crate::options::split_nth;
+use crate::tokenizer::{
+    get_last_delimiter, join_tokens, parse_range, tokenize, tokenize_decoded_fields, transform,
+};
 use crate::{Delimiter, ItemRef, Merger};
 
 use super::list::OwnedItemRef;
@@ -230,12 +237,199 @@ impl State {
     }
 
     pub fn build_plus_list(&self, template: &str, force_plus: bool) -> (bool, PlusList) {
-        todo!("buildPlusList")
+        let current = self.list.current_owned_item().map(PlaceholderItem::Item);
+        let flags = has_preview_flags(template);
+        if flags.slot
+            && !flags.force_update
+            && !flags.asterisk
+            && (!(force_plus || flags.plus) || self.list.selected.is_empty())
+        {
+            return match current {
+                Some(current) => (
+                    true,
+                    PlusList {
+                        selected: vec![current.clone()],
+                        current: Some(current),
+                        matched: None,
+                    },
+                ),
+                None => (false, PlusList::default()),
+            };
+        }
+        // Query-only, all-match, or selection commands can run without a current item.
+        let current = current.unwrap_or(PlaceholderItem::Empty);
+        let selected = if self.list.selected.is_empty() {
+            vec![current.clone()]
+        } else {
+            self.list
+                .sort_selected()
+                .into_iter()
+                .map(|sel| PlaceholderItem::Item(sel.item.clone()))
+                .collect()
+        };
+        (
+            true,
+            PlusList {
+                current: Some(current),
+                selected,
+                matched: flags.asterisk.then(|| Arc::clone(&self.list.merger)),
+            },
+        )
     }
 }
 
 pub(super) fn replace_placeholder(
     params: ReplacePlaceholderParams<'_>,
 ) -> io::Result<ExpandedCommand> {
-    todo!("replacePlaceholder")
+    let mut command = OsString::new();
+    let mut temp_files = Vec::new();
+    let mut cursor = 0;
+    for found in PLACEHOLDER.find_iter(params.template) {
+        command.push(&params.template[cursor..found.start()]);
+        cursor = found.end();
+        let (escaped, slot, flags) = parse_placeholder(found.as_str());
+        if escaped {
+            command.push(slot);
+            continue;
+        }
+        match slot.as_str() {
+            "{q}" | "{fzf:query}" => command.push(params.executor.quote_entry(params.query)),
+            "{fzf:action}" => command.push(params.last_action.name().as_ref()),
+            "{fzf:prompt}" => command.push(params.executor.quote_entry(params.prompt)),
+            _ if slot.starts_with("{q:") => {
+                if let Ok(ranges) = split_nth(&slot[3..slot.len() - 1]) {
+                    let joined = join_tokens(&transform(
+                        &tokenize(params.query.as_bytes(), &Delimiter::Awk),
+                        &ranges,
+                    ));
+                    let joined = if flags.preserve_space {
+                        &joined
+                    } else {
+                        trim_space(&joined)
+                    };
+                    command.push(params.executor.quote_entry_bytes(joined));
+                } else {
+                    command.push(slot);
+                }
+            }
+            _ => {
+                let ranges = if slot == "{}" {
+                    None
+                } else {
+                    let Some(ranges) = slot[1..slot.len() - 1]
+                        .split(',')
+                        .map(parse_range)
+                        .collect::<Option<Vec<_>>>()
+                    else {
+                        command.push(slot);
+                        continue;
+                    };
+                    Some(ranges)
+                };
+                let replace = |item: Option<ItemRef<'_>>| {
+                    if ranges.is_none() && flags.number {
+                        return item.filter(|item| item.index() != i32::MIN).map_or_else(
+                            || OsString::from("''"),
+                            |item| item.index().to_string().into(),
+                        );
+                    }
+                    let mut text = item.as_ref().map_or(Cow::Borrowed(&[][..]), |item| {
+                        item.as_bytes(params.strip_ansi)
+                    });
+                    if let Some(ranges) = &ranges {
+                        let mut joined = join_tokens(&transform(
+                            &tokenize_decoded_fields(&text, params.delimiter),
+                            ranges,
+                        ));
+                        joined.truncate(
+                            joined.len() - get_last_delimiter(&joined, params.delimiter).len(),
+                        );
+                        text = Cow::Owned(joined);
+                    }
+                    let text = if ranges.is_some() && !flags.preserve_space {
+                        trim_space(&text)
+                    } else {
+                        &text
+                    };
+                    if flags.file || flags.raw {
+                        OsStr::from_bytes(text).to_owned()
+                    } else {
+                        params.executor.quote_entry_bytes(text)
+                    }
+                };
+                let mut records = Vec::new();
+                let mut first = true;
+                let mut append = |item| {
+                    let text = replace(item);
+                    if flags.file {
+                        records.push(text.into_encoded_bytes());
+                    } else {
+                        if !first {
+                            command.push(" ");
+                        }
+                        command.push(text);
+                        first = false;
+                    }
+                };
+                if flags.asterisk {
+                    if let Some(merger) = &params.all_items.matched {
+                        merger.iter().for_each(|item| append(Some(item)));
+                    }
+                } else if flags.plus || params.force_plus {
+                    params
+                        .all_items
+                        .selected
+                        .iter()
+                        .for_each(|item| append(item.as_ref()));
+                } else if let Some(current) = &params.all_items.current {
+                    append(current.as_ref());
+                }
+                if flags.file {
+                    let path = match write_temporary_file(&records, params.print_sep) {
+                        Ok(path) => path,
+                        Err(err) => {
+                            remove_files(&temp_files);
+                            return Err(err);
+                        }
+                    };
+                    if flags.raw {
+                        command.push(&path);
+                    } else {
+                        command.push(
+                            params
+                                .executor
+                                .quote_entry_bytes(path.as_os_str().as_bytes()),
+                        );
+                    }
+                    temp_files.push(path);
+                }
+            }
+        }
+    }
+    command.push(&params.template[cursor..]);
+    Ok(ExpandedCommand {
+        command,
+        temp_files,
+    })
+}
+
+fn trim_space(bytes: &[u8]) -> &[u8] {
+    let mut offset = 0;
+    let mut start = None;
+    let mut end = 0;
+    for chunk in bytes.utf8_chunks() {
+        let valid = chunk.valid();
+        let leading = valid.trim_start_matches(char::is_whitespace);
+        if !leading.is_empty() {
+            start.get_or_insert(offset + valid.len() - leading.len());
+            end = offset + valid.trim_end_matches(char::is_whitespace).len();
+        }
+        offset += valid.len();
+        if !chunk.invalid().is_empty() {
+            start.get_or_insert(offset);
+            offset += chunk.invalid().len();
+            end = offset;
+        }
+    }
+    &bytes[start.unwrap_or(0)..end]
 }

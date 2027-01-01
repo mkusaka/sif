@@ -3,6 +3,21 @@ use crate::{Chunk, RankedItem, Revision, cache::ChunkCache, pattern::PatternOpti
 use std::sync::Arc;
 
 #[test]
+fn dump_status_formats_empty_lists_and_escapes_query() {
+    let terminal = super::super::test_terminal(crate::options::Options {
+        query: "\"<&>\u{2028}\n".into(),
+        ..Default::default()
+    });
+    assert_eq!(
+        terminal.dump_status(GetParams {
+            limit: 20,
+            offset: 0
+        }),
+        r#"{"reading":true,"progress":0,"query":"\"\u003c\u0026\u003e\u2028\n","position":0,"sort":true,"totalCount":0,"matchCount":0,"current":null,"matches":[],"selected":[]}"#,
+    );
+}
+
+#[test]
 fn dump_item_during_search() {
     let chunk = Arc::new(Chunk::new(vec![Item::new(b"a b", 0)]));
     let nth = crate::options::split_nth("1").unwrap();
