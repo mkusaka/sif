@@ -81,6 +81,8 @@ impl EventLoop<'_> {
                     self.becoming = true;
                 } else {
                     let sync = action.t == ReloadSync;
+                    // The reader's reload interface still takes UTF-8 strings.
+                    // Preserve the owned byte command for every other execution path.
                     let command = decode_runes(expanded.command.as_encoded_bytes())
                         .into_iter()
                         .collect();
