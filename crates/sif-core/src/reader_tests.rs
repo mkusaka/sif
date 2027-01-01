@@ -274,6 +274,40 @@ fn read_channel_polls_for_updates_before_finish() {
 }
 
 #[test]
+fn restart_preserves_non_utf8_command_and_environment() {
+    use std::os::unix::ffi::OsStringExt;
+
+    let events = Arc::new(EventBox::<Event>::new());
+    let lines = Mutex::new(Vec::new());
+    let reader = Reader::new(
+        |line: &[u8]| {
+            lines.lock().unwrap().push(line.to_vec());
+            true
+        },
+        events.clone(),
+        Executor::new("/bin/sh -c"),
+        false,
+        true,
+    );
+    reader.restart(
+        &ReloadCommand {
+            command: OsString::from_vec(b"printf '%s\\n' '\xff' \"$RAW\"".to_vec()),
+            environ: Some(vec![OsString::from_vec(b"RAW=\xfe".to_vec())]),
+            temp_files: vec![],
+            sync: false,
+        },
+        None,
+    );
+    assert_eq!(lines.into_inner().unwrap(), [b"\xff", b"\xfe"]);
+    events.wait(|events| {
+        assert!(matches!(
+            events.get(&EventType::ReadFin),
+            Some(Event::ReadFin(None))
+        ))
+    });
+}
+
+#[test]
 fn terminate_and_restart_reaps_command_group() {
     let eb = Arc::new(EventBox::<Event>::new());
     let reader = Reader::new(

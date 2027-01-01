@@ -349,11 +349,11 @@ impl Window for LightWindow {
         }
         self.fill_text(r, text, &reset)
     }
-    fn link_begin(&mut self, r: &mut LightRenderer, uri: &str, params: &str) {
+    fn link_begin(&mut self, r: &mut LightRenderer, uri: &[u8], params: &[u8]) {
         r.queued.extend_from_slice(b"\x1b]8;");
-        r.queued.extend_from_slice(params.as_bytes());
+        r.queued.extend_from_slice(params);
         r.queued.push(b';');
-        r.queued.extend_from_slice(uri.as_bytes());
+        r.queued.extend_from_slice(uri);
         r.queued.extend_from_slice(b"\x1b\\");
     }
     fn link_end(&mut self, r: &mut LightRenderer) {

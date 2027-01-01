@@ -1,7 +1,7 @@
 //! macOS reports neither `/dev/tty` nor the end of a named pipe reliably through poll.
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::AsFd;
 use std::process::Command;
 use std::thread;
 use std::time::Duration;
@@ -30,7 +30,8 @@ fn sees_data_and_the_end_of_a_named_pipe() {
     let (mut text, mut block) = (Vec::new(), [0; 64]);
     loop {
         let ready =
-            sif_util::wait_readable(pipe.as_raw_fd(), None, Some(Duration::from_secs(10))).unwrap();
+            sif_util::wait_readable(Some(pipe.as_fd()), None, Some(Duration::from_secs(10)))
+                .unwrap();
         assert_eq!(ready, (true, false), "timed out after {text:?}");
         match pipe.read(&mut block).unwrap() {
             0 => break,

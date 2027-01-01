@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::convert::Infallible;
 use std::ffi::{CString, OsStr, OsString};
 use std::io;
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
@@ -13,6 +13,8 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 use std::{env, fs, ptr};
+
+use rustix::{event, fs as unix_fs, process};
 
 #[derive(Clone, Copy)]
 enum Quote {
@@ -151,6 +153,19 @@ impl Executor {
     }
 }
 
+/// Replace the child's environment with raw Unix `KEY=VALUE` entries.
+/// Entries without `=` are ignored; the last value for a key wins.
+pub fn command_env(command: &mut Command, environ: &[OsString]) {
+    command.env_clear().envs(environ.iter().filter_map(|entry| {
+        let bytes = entry.as_bytes();
+        let equal = bytes.iter().position(|&byte| byte == b'=')?;
+        Some((
+            OsStr::from_bytes(&bytes[..equal]),
+            OsStr::from_bytes(&bytes[equal + 1..]),
+        ))
+    }));
+}
+
 fn dedup_env(environ: &[impl AsRef<OsStr>]) -> Vec<CString> {
     let mut seen = HashSet::new();
     let mut result = Vec::with_capacity(environ.len());
@@ -239,14 +254,15 @@ fn executable(path: &Path) -> io::Result<()> {
     if metadata.is_dir() {
         return Err(io::Error::from_raw_os_error(libc::EISDIR));
     }
-    let path = CString::new(path.as_os_str().as_bytes())?;
-    // SAFETY: path is a live C string; AT_FDCWD refers to the current directory.
-    let code =
-        unsafe { libc::faccessat(libc::AT_FDCWD, path.as_ptr(), libc::X_OK, libc::AT_EACCESS) };
-    if code == 0 {
-        return Ok(());
+    match unix_fs::accessat(
+        unix_fs::CWD,
+        path,
+        unix_fs::Access::EXEC_OK,
+        unix_fs::AtFlags::EACCESS,
+    ) {
+        Ok(()) => Ok(()),
+        Err(err) => executable_fallback(err.into(), metadata.permissions().mode()),
     }
-    executable_fallback(io::Error::last_os_error(), metadata.permissions().mode())
 }
 
 fn executable_fallback(err: io::Error, mode: u32) -> io::Result<()> {
@@ -371,12 +387,28 @@ pub fn kill_command(child: &Child) -> io::Result<()> {
 /// Cancel a child by group ID without borrowing its `Child` from the thread
 /// responsible for waiting on it. Do not reuse a stale ID once the group exits.
 pub fn kill_process_group(group: u32) -> io::Result<()> {
-    let group = libc::pid_t::try_from(group)
+    let group = i32::try_from(group)
         .ok()
         .filter(|&pid| pid > 1)
+        .and_then(process::Pid::from_raw)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid process group ID"))?;
-    // SAFETY: Negating the validated ID selects exactly this process group.
-    syscall_result(unsafe { libc::kill(-group, libc::SIGKILL) })
+    Ok(process::kill_process_group(group, process::Signal::KILL)?)
+}
+
+/// Wait for a child to exit without reaping it. The caller still owns the PID
+/// and must reap the child (for example, with `Child::wait`).
+pub fn observe_exit(pid: u32) -> io::Result<()> {
+    let pid = i32::try_from(pid)
+        .ok()
+        .and_then(process::Pid::from_raw)
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    let options = process::WaitIdOptions::EXITED | process::WaitIdOptions::NOWAIT;
+    loop {
+        match process::waitid(process::WaitId::Pid(pid), options) {
+            Err(rustix::io::Errno::INTR) => continue,
+            result => return result.map(|_| ()).map_err(Into::into),
+        }
+    }
 }
 
 pub const fn is_windows() -> bool {
@@ -386,112 +418,71 @@ pub const fn is_windows() -> bool {
 /// Wait until the input or the cancellation descriptor is readable, and report which.
 ///
 /// This is select rather than poll because poll on macOS returns POLLNVAL for `/dev/tty` and can miss
-/// the end of a named pipe. Descriptors beyond the reach of select still go to poll.
+/// the end of a named pipe. On macOS the extended select ABI also handles high descriptors.
 pub fn wait_readable(
-    fd: RawFd,
-    cancel: Option<RawFd>,
+    fd: Option<BorrowedFd<'_>>,
+    cancel: Option<BorrowedFd<'_>>,
     timeout: Option<Duration>,
 ) -> io::Result<(bool, bool)> {
     let deadline = timeout.map(|t| Instant::now() + t);
-    let cancel = cancel.unwrap_or(-1);
-    let selectable = fd.max(cancel) < libc::FD_SETSIZE as RawFd;
+    let [input, cancel_raw] = [fd, cancel].map(|fd| fd.map(|fd| fd.as_raw_fd()));
+    let nfds = input.max(cancel_raw).unwrap_or(-1) + 1;
+    let elements = event::fd_set_num_elements(2, nfds);
+    let mut stack = [event::FdSetElement::default(); 1024 / (8 * size_of::<event::FdSetElement>())];
+    let mut heap;
+    let set = if elements <= stack.len() {
+        &mut stack[..elements]
+    } else {
+        heap = vec![event::FdSetElement::default(); elements];
+        &mut heap
+    };
     loop {
-        let left = deadline.map(|d| d.saturating_duration_since(Instant::now()));
-        let result = if selectable {
-            select_once(fd, cancel, left)
-        } else {
-            poll_once(fd, cancel, left)
-        };
-        match result {
-            Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
-            other => return other,
+        set.fill(event::FdSetElement::default());
+        for fd in [input, cancel_raw].into_iter().flatten() {
+            event::fd_set_insert(set, fd);
+        }
+        let left = deadline.map(|d| {
+            let left = d.saturating_duration_since(Instant::now());
+            event::Timespec {
+                tv_sec: left.as_secs().min(i32::MAX as u64) as _,
+                tv_nsec: left.subsec_nanos().into(),
+            }
+        });
+        // SAFETY: set has room for all nfds bits, and only contains live
+        // descriptors borrowed for this call.
+        match unsafe { event::select(nfds, Some(set), None, None, left.as_ref()) } {
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(err) => return Err(err.into()),
+            Ok(0) => return Ok((false, false)),
+            Ok(_) => {
+                let mut ready = (false, false);
+                for fd in event::FdSetIter::new(set) {
+                    ready.0 |= input == Some(fd);
+                    ready.1 |= cancel_raw == Some(fd);
+                }
+                return Ok(ready);
+            }
         }
     }
-}
-
-fn select_once(fd: RawFd, cancel: RawFd, left: Option<Duration>) -> io::Result<(bool, bool)> {
-    let mut timeval = left.map(|left| libc::timeval {
-        tv_sec: left.as_secs().min(i32::MAX as u64) as libc::time_t,
-        tv_usec: left.subsec_micros() as libc::suseconds_t,
-    });
-    let timeout = timeval
-        .as_mut()
-        .map_or(std::ptr::null_mut(), std::ptr::from_mut);
-    // SAFETY: an all-zero fd_set is a valid empty set. Every descriptor added to it is non-negative
-    // and below FD_SETSIZE, as the caller checked. The set and the timeout outlive the call.
-    unsafe {
-        let mut set: libc::fd_set = std::mem::zeroed();
-        for fd in [fd, cancel].into_iter().filter(|fd| *fd >= 0) {
-            libc::FD_SET(fd, &mut set);
-        }
-        let none = std::ptr::null_mut();
-        if libc::select(fd.max(cancel) + 1, &mut set, none, none, timeout) < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok((
-            fd >= 0 && libc::FD_ISSET(fd, &set),
-            cancel >= 0 && libc::FD_ISSET(cancel, &set),
-        ))
-    }
-}
-
-fn poll_once(fd: RawFd, cancel: RawFd, left: Option<Duration>) -> io::Result<(bool, bool)> {
-    let mut fds = [fd, cancel].map(|fd| libc::pollfd {
-        fd,
-        events: libc::POLLIN,
-        revents: 0,
-    });
-    let millis = left.map_or(-1, |left| {
-        left.as_micros().div_ceil(1000).min(i32::MAX as u128) as i32
-    });
-    // SAFETY: fds points to two initialized pollfd entries writable for the duration of poll.
-    if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, millis) } < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    if fds[0].revents & libc::POLLNVAL != 0 {
-        return Err(io::ErrorKind::Unsupported.into());
-    }
-    Ok((fds[0].revents != 0, fds[1].revents != 0))
 }
 
 pub fn set_nonblock(file: &impl AsFd, nonblock: bool) -> io::Result<()> {
-    let fd = file.as_fd().as_raw_fd();
-    // SAFETY: fd is borrowed and F_GETFL takes no additional argument.
-    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-    syscall_result(flags)?;
-    let new_flags = if nonblock {
-        flags | libc::O_NONBLOCK
-    } else {
-        flags & !libc::O_NONBLOCK
-    };
-    if flags == new_flags {
-        return Ok(());
+    let fd = file.as_fd();
+    let flags = unix_fs::fcntl_getfl(fd)?;
+    let mut new_flags = flags;
+    new_flags.set(unix_fs::OFlags::NONBLOCK, nonblock);
+    if flags != new_flags {
+        unix_fs::fcntl_setfl(fd, new_flags)?;
     }
-    // SAFETY: fd is borrowed and F_SETFL takes an integer status flag mask.
-    syscall_result(unsafe { libc::fcntl(fd, libc::F_SETFL, new_flags) })
+    Ok(())
 }
 
 /// Perform a single read syscall (do not restart on EINTR).
 pub fn read(fd: BorrowedFd<'_>, buffer: &mut [u8]) -> io::Result<usize> {
-    // SAFETY: fd is borrowed and buffer is writable for buffer.len() bytes.
-    let count = unsafe { libc::read(fd.as_raw_fd(), buffer.as_mut_ptr().cast(), buffer.len()) };
-    if count < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(count as usize)
+    Ok(rustix::io::read(fd, buffer)?)
 }
 
 /// Replace the process-wide standard input file descriptor.
 pub fn set_stdin(file: &impl AsFd) -> io::Result<()> {
-    // SAFETY: the source fd is borrowed. dup2 atomically replaces the open file
-    // at STDIN_FILENO, a process-wide effect intentionally requested here.
-    syscall_result(unsafe { libc::dup2(file.as_fd().as_raw_fd(), libc::STDIN_FILENO) })
-}
-
-fn syscall_result(code: libc::c_int) -> io::Result<()> {
-    if code < 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
+    Ok(rustix::stdio::dup2_stdin(file)?)
 }

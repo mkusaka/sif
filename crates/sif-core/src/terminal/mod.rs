@@ -170,7 +170,7 @@ struct InfoState {
     progress: i32,
     reading: bool,
     reading_sync: bool,
-    failed: Option<String>,
+    failed: Option<std::ffi::OsString>,
 }
 
 struct Sections {

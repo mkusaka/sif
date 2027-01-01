@@ -12,6 +12,7 @@ workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+rustix = { version = "1.1", features = ["event", "fs", "process", "stdio"] }
 
 [dev-dependencies]
 proptest = { version = "1", default-features = false, features = ["std"] }

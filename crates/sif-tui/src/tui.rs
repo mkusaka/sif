@@ -492,7 +492,7 @@ pub trait Window {
         attr: Attr,
         text: &[u8],
     ) -> FillReturn;
-    fn link_begin(&mut self, renderer: &mut Self::Renderer, uri: &str, params: &str);
+    fn link_begin(&mut self, renderer: &mut Self::Renderer, uri: &[u8], params: &[u8]);
     fn link_end(&mut self, renderer: &mut Self::Renderer);
     fn erase(&mut self, renderer: &mut Self::Renderer);
     fn erase_maybe(&mut self, renderer: &mut Self::Renderer) -> bool;

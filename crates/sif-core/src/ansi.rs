@@ -66,18 +66,18 @@ pub struct AnsiOffset {
     pub color: AnsiState,
 }
 
-impl fmt::Display for AnsiState {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl AnsiState {
+    /// Append the ANSI representation, keeping OSC 8 parameters and URI byte-exact.
+    pub fn write_ansi(&self, out: &mut Vec<u8>) {
         if !self.colored() {
-            return Ok(());
+            return;
         }
         if let Some(url) = &self.url {
-            write!(
-                f,
-                "\x1b]8;{};{}\x1b\\",
-                String::from_utf8_lossy(&url.params),
-                String::from_utf8_lossy(&url.uri)
-            )?;
+            out.extend_from_slice(b"\x1b]8;");
+            out.extend_from_slice(&url.params);
+            out.push(b';');
+            out.extend_from_slice(&url.uri);
+            out.extend_from_slice(b"\x1b\\");
         }
         let mut codes = Vec::new();
         let underline = match self.attr.underline_style() {
@@ -123,11 +123,20 @@ impl fmt::Display for AnsiState {
         } else if self.ul.0 >= 0 {
             codes.push(format!("58;5;{}", self.ul.0));
         }
-        write!(f, "\x1b[{}m", codes.join(";"))?;
+        out.extend_from_slice(b"\x1b[");
+        out.extend_from_slice(codes.join(";").as_bytes());
+        out.push(b'm');
         if self.url.is_some() {
-            f.write_str("\x1b]8;;\x1b")?;
+            out.extend_from_slice(b"\x1b]8;;\x1b");
         }
-        Ok(())
+    }
+}
+
+impl fmt::Display for AnsiState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut bytes = Vec::new();
+        self.write_ansi(&mut bytes);
+        f.write_str(&String::from_utf8_lossy(&bytes))
     }
 }
 

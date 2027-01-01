@@ -681,7 +681,7 @@ pub(super) trait PreviewSurface {
     fn cfill(&mut self, color: ColorPair, text: &[u8]) -> FillReturn;
     fn pass_through(&mut self, bytes: &[u8]);
     fn redraw_spinner(&mut self);
-    fn link_begin(&mut self, uri: &str, params: &str);
+    fn link_begin(&mut self, uri: &[u8], params: &[u8]);
     fn link_end(&mut self);
 }
 
@@ -773,7 +773,7 @@ impl PreviewSurface for Surface<'_> {
     fn redraw_spinner(&mut self) {
         self.spinner.draw(self.window, self.renderer, self.context);
     }
-    fn link_begin(&mut self, uri: &str, params: &str) {
+    fn link_begin(&mut self, uri: &[u8], params: &[u8]) {
         self.window.link_begin(self.renderer, uri, params);
     }
     fn link_end(&mut self) {
@@ -912,10 +912,7 @@ pub(super) fn render_preview_text(
                     };
                     if let Some(url) = ansi.and_then(|ansi| ansi.url.as_deref()) {
                         if !link {
-                            surface.link_begin(
-                                &String::from_utf8_lossy(&url.uri),
-                                &String::from_utf8_lossy(&url.params),
-                            );
+                            surface.link_begin(&url.uri, &url.params);
                             link = true;
                         }
                     } else if link {

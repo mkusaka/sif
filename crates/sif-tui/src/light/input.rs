@@ -2,13 +2,11 @@
 
 use super::*;
 use EventType::*;
-use std::os::unix::net::UnixStream;
-use std::thread;
+use std::os::{fd::AsFd, unix::net::UnixStream};
 use std::time::{Duration, Instant};
 use std::{io::Read, result::Result};
 
 pub(super) const DEFAULT_ESC_DELAY: i32 = 100;
-const ESC_POLL_INTERVAL: i32 = 5;
 const QUERY_TIMEOUT: Duration = Duration::from_millis(500);
 const OFFSET_POLL_TRIES: usize = 10;
 const MAX_INPUT_BUFFER: usize = 1024 * 1024;
@@ -17,13 +15,25 @@ const DOUBLE_CLICK_DURATION: Duration = Duration::from_millis(500);
 const ESC: u8 = b'\x1b';
 
 #[derive(Clone, Default)]
-pub struct CancelHandle(Arc<Mutex<Option<UnixStream>>>);
+pub struct CancelHandle(Arc<Mutex<ReadCancellation>>);
+
+#[derive(Default)]
+struct ReadCancellation {
+    stopped: bool,
+    wake: Option<UnixStream>,
+}
+
 impl CancelHandle {
     /// Wake a cancellable read if one is currently waiting.
     pub fn cancel(&self) {
-        if let Some(mut writer) = self.0.lock().unwrap().take() {
-            let _ = writer.write_all(&[0]);
-        }
+        self.0.lock().unwrap().wake.take();
+    }
+
+    /// Wake the current read and prevent future cancellable reads from blocking.
+    pub fn stop(&self) {
+        let mut state = self.0.lock().unwrap();
+        state.stopped = true;
+        state.wake.take();
     }
 }
 
@@ -60,12 +70,12 @@ impl LightInput {
     }
 
     fn wait_readable(&self, timeout: Duration) -> bool {
-        sif_util::wait_readable(self.shared.tty.as_raw_fd(), None, Some(timeout))
+        sif_util::wait_readable(Some(self.shared.tty.as_fd()), None, Some(timeout))
             .is_ok_and(|(ready, _)| ready)
     }
 
     fn getch(&self, cancellable: bool, nonblock: bool) -> Result<u8, ReadError> {
-        let fd = self.shared.tty.as_raw_fd();
+        let fd = self.shared.tty.as_fd();
         let read = || {
             let mut byte = [0];
             loop {
@@ -80,10 +90,16 @@ impl LightInput {
             if !self.wait_readable(Duration::ZERO) {
                 return Err(ReadError::Error);
             }
-        } else if cancellable && let Ok((reader, writer)) = UnixStream::pair() {
-            *self.cancel.0.lock().unwrap() = Some(writer);
-            let result = sif_util::wait_readable(fd, Some(reader.as_raw_fd()), None);
-            self.cancel.0.lock().unwrap().take();
+        } else if cancellable {
+            let (reader, writer) = UnixStream::pair().map_err(|_| ReadError::Error)?;
+            let mut state = self.cancel.0.lock().unwrap();
+            if state.stopped {
+                return Err(ReadError::Cancelled);
+            }
+            state.wake = Some(writer);
+            drop(state);
+            let result = sif_util::wait_readable(Some(fd), Some(reader.as_fd()), None);
+            self.cancel.0.lock().unwrap().wake.take();
             match result {
                 Ok((_, true)) => return Err(ReadError::Cancelled),
                 Ok((true, false)) => {}
@@ -121,10 +137,9 @@ impl LightInput {
                 let left = deadline.map_or(Duration::ZERO, |at| {
                     at.saturating_duration_since(Instant::now())
                 });
-                if left.is_zero() {
+                if left.is_zero() || !self.wait_readable(left) {
                     break;
                 }
-                thread::sleep(left.min(Duration::from_millis(ESC_POLL_INTERVAL as u64)));
                 continue;
             };
             deadline = if c == ESC && prev != c {
@@ -380,8 +395,7 @@ impl LightInput {
             }
             let n = self.read_available(&mut chunk);
             if n == 0 {
-                thread::sleep(Duration::from_millis(ESC_POLL_INTERVAL as u64));
-                continue;
+                break;
             }
             buffer.extend_from_slice(&chunk[..n]);
             if let Some(reply) = find_reply(&buffer, Query::FirstColumn) {

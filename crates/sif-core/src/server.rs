@@ -1,12 +1,13 @@
 use std::fs;
 use std::hint::black_box;
 use std::io::{self, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{Shutdown, TcpListener, TcpStream};
+use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::mpsc::{SyncSender, TrySendError};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -157,7 +158,7 @@ fn start_http_server_with_key<A: Send + 'static>(
         }
         let handle = serve(
             listener,
-            Some(path),
+            Some(path.clone()),
             |l| {
                 let (stream, _) = l.accept()?;
                 stream.set_nonblocking(false)?;
@@ -165,7 +166,10 @@ fn start_http_server_with_key<A: Send + 'static>(
             },
             server,
         );
-        Ok((handle, 0))
+        if handle.is_err() {
+            let _ = fs::remove_file(path);
+        }
+        Ok((handle?, 0))
     } else {
         // Go's localhost listener prefers the IPv4 loopback.
         let host = if address.host == "localhost" {
@@ -190,12 +194,12 @@ fn start_http_server_with_key<A: Send + 'static>(
                 Ok(stream)
             },
             server,
-        );
+        )?;
         Ok((handle, port))
     }
 }
 
-fn serve<A: Send + 'static, L: Send + 'static, C: Connection>(
+fn serve<A: Send + 'static, L: AsFd + Send + 'static, C: Connection>(
     listener: L,
     sock: Option<PathBuf>,
     accept: impl Fn(&L) -> io::Result<C> + Send + 'static,
@@ -204,35 +208,62 @@ fn serve<A: Send + 'static, L: Send + 'static, C: Connection>(
         impl Fn(GetParams) -> String + Send + 'static,
         impl Fn(&[u8]) -> Result<Vec<A>, String> + Send + 'static,
     >,
-) -> HttpListener {
-    let state = Arc::new((Mutex::new(Some(listener)), Condvar::new()));
+) -> io::Result<HttpListener> {
+    let (wake, cancelled) = UnixStream::pair()?;
+    let state = Arc::new(Mutex::new(Some(listener)));
     let worker = state.clone();
     thread::spawn(move || {
-        let (listener, wake) = &*worker;
         loop {
-            let guard = listener.lock().unwrap();
+            let guard = worker.lock().unwrap();
             let Some(listener) = guard.as_ref() else {
                 break;
             };
-            match accept(listener) {
+            let cancel = Some(cancelled.as_fd());
+            if !matches!(
+                sif_util::wait_readable(Some(listener.as_fd()), cancel, None),
+                Ok((true, false))
+            ) {
+                break;
+            }
+            let accepted = accept(listener);
+            // Drop may close the listening socket even while a client is connected.
+            drop(guard);
+            match accepted {
                 Ok(mut conn) => {
-                    drop(guard);
                     let response = server.handle_http_request(&mut conn);
                     let _ = conn.write_all(response.as_bytes());
                 }
-                Err(_) => {
-                    drop(wake.wait_timeout(guard, Duration::from_millis(10)).unwrap());
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        io::ErrorKind::Interrupted
+                            | io::ErrorKind::WouldBlock
+                            | io::ErrorKind::ConnectionAborted
+                    ) =>
+                {
+                    ()
                 }
+                // Do not spin if a persistent accept failure (e.g. EMFILE)
+                // leaves the listening socket readable.
+                Err(_) if !wait_retry(cancel) => break,
+                Err(_) => (),
             }
         }
     });
-    HttpListener {
+    Ok(HttpListener {
         sock,
         close: Some(Box::new(move || {
-            drop(state.0.lock().unwrap().take());
-            state.1.notify_one();
+            let _ = wake.shutdown(Shutdown::Both);
+            drop(state.lock().unwrap().take());
         })),
-    }
+    })
+}
+
+fn wait_retry(cancel: Option<BorrowedFd<'_>>) -> bool {
+    matches!(
+        sif_util::wait_readable(None, cancel, Some(Duration::from_millis(10))),
+        Ok((false, false))
+    )
 }
 
 trait Connection: Read + Write {

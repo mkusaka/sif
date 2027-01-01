@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use sif_tui::{Renderer, Window, tty_in, tty_out};
 use sif_util::util::is_tty;
-use sif_util::util_unix::{Executor, kill_process_group};
+use sif_util::util_unix::{Executor, command_env, kill_process_group};
 
 use crate::actions::Action;
 use crate::ansi::strip_ansi;
@@ -463,19 +463,6 @@ fn push_env(env: &mut Environment, key: &str, value: impl AsRef<OsStr>) {
     env.push(entry);
 }
 
-pub(super) fn command_env(command: &mut Command, env: &Environment) {
-    command.env_clear();
-    for entry in env {
-        let bytes = entry.as_bytes();
-        if let Some(eq) = bytes.iter().position(|&byte| byte == b'=') {
-            command.env(
-                OsStr::from_bytes(&bytes[..eq]),
-                OsStr::from_bytes(&bytes[eq + 1..]),
-            );
-        }
-    }
-}
-
 /// The child owns the write end. A cloned read endpoint can interrupt a drain
 /// on shutdown even when a descendant has inherited the write end.
 fn capture_pipe(command: &mut Command) -> io::Result<UnixStream> {
@@ -490,7 +477,13 @@ pub(super) fn start_capture(mut command: Command) -> io::Result<(Child, UnixStre
     Ok((child, out))
 }
 
-pub(super) fn finish_capture(mut child: Child, out: UnixStream, first_line_only: bool) -> Vec<u8> {
+fn finish_capture(mut child: Child, out: UnixStream, first_line_only: bool) -> Vec<u8> {
+    drain_capture(out, first_line_only, || {
+        let _ = child.wait();
+    })
+}
+
+fn drain_capture(out: UnixStream, first_line_only: bool, reap: impl FnOnce()) -> Vec<u8> {
     let mut reader = BufReader::new(&out);
     let mut bytes = Vec::new();
     if first_line_only {
@@ -501,18 +494,18 @@ pub(super) fn finish_capture(mut child: Child, out: UnixStream, first_line_only:
                 scope.spawn(move || {
                     let _ = io::copy(&mut reader, &mut io::sink());
                 });
-                let _ = child.wait();
+                reap();
                 let _ = out.shutdown(Shutdown::Read);
             });
         } else {
-            let _ = child.wait();
+            reap();
         }
         while matches!(bytes.last(), Some(b'\r' | b'\n')) {
             bytes.pop();
         }
     } else {
         let _ = reader.read_to_end(&mut bytes);
-        let _ = child.wait();
+        reap();
     }
     bytes
 }
@@ -597,7 +590,7 @@ impl Background {
             let cancel_out = out.try_clone()?;
             Ok::<_, io::Error>((cmd.spawn()?, out, cancel_out))
         })();
-        let Ok((child, out, cancel_out)) = started else {
+        let Ok((mut child, out, cancel_out)) = started else {
             remove_files(&expanded.temp_files);
             return Vec::new();
         };
@@ -612,14 +605,20 @@ impl Background {
             },
         );
         drop(state);
-        let output = finish_capture(child, out, first_line_only);
-        let mut state = self.state.lock().unwrap();
-        if let Some(done) = state.running.remove(&pid) {
-            remove_files(&done.temp_files);
-        }
-        state.active -= 1;
-        self.slot_available.notify_one();
-        output
+        drain_capture(out, first_line_only, || {
+            let exited = sif_util::observe_exit(pid);
+            let mut state = self.state.lock().unwrap();
+            if let Some(mut done) = state.running.remove(&pid) {
+                if exited.is_err() {
+                    done.kill(true);
+                }
+                // Reaping releases the PID. Cancellation must not signal it afterwards.
+                let _ = child.wait();
+                remove_files(&done.temp_files);
+            }
+            state.active -= 1;
+            self.slot_available.notify_one();
+        })
     }
 }
 

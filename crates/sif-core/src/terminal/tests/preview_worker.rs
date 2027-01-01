@@ -46,8 +46,8 @@ impl Worker {
         }
     }
 
-    fn enqueue(&self, generation: u64, command: &str) -> Arc<AtomicBool> {
-        let canceled = Arc::new(AtomicBool::new(false));
+    fn enqueue(&self, generation: u64, command: &str) -> Arc<PreviewCancel> {
+        let canceled = Arc::new(PreviewCancel::default());
         let request = PreviewRequest {
             canceled: Arc::clone(&canceled),
             generation,
@@ -134,7 +134,7 @@ fn preview_worker_cancels_and_coalesces_pending_commands() {
 
     worker.enqueue(2, "printf discarded");
     worker.enqueue(3, "printf latest");
-    canceled.store(true, Ordering::Release);
+    canceled.cancel();
     let event =
         worker.next_display(|event| event.generation == 3 && event.result.spinner.is_empty());
     assert_eq!(event.result.version, 2);

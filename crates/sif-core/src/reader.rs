@@ -1,8 +1,7 @@
-#![allow(unsafe_code)]
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, Metadata};
 use std::io::{self, IsTerminal, Read};
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
+use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
@@ -56,8 +55,8 @@ impl Drop for Poller {
 
 #[derive(Default)]
 struct CommandState {
-    command: Option<String>,
-    pid: Option<libc::pid_t>,
+    command: Option<OsString>,
+    pid: Option<u32>,
     wake: Option<UnixStream>,
     close_stdin: bool,
 }
@@ -147,10 +146,7 @@ where
                 let _ = wake.shutdown(std::net::Shutdown::Both);
             }
             if let Some(pid) = command.pid {
-                // SAFETY: A negative PID targets the process group created for this command.
-                unsafe {
-                    libc::kill(-pid, libc::SIGKILL);
-                }
+                let _ = sif_util::kill_process_group(pid);
             }
         }
     }
@@ -181,12 +177,13 @@ where
         roots: &[String],
         opts: WalkerOpts,
         ignores: &[String],
-        init_cmd: &str,
-        init_env: Option<&[String]>,
+        init_cmd: impl AsRef<OsStr>,
+        init_env: Option<&[OsString]>,
         ready: Option<SyncSender<()>>,
     ) {
         let poller = self.start_event_poller();
         let signal = || signal_ready(ready);
+        let init_cmd = init_cmd.as_ref();
         let success = if let Some(input) = input {
             signal();
             for item in input {
@@ -276,22 +273,21 @@ where
         &self,
         event: &AtomicU8,
         command: impl AsRef<OsStr>,
-        environ: Option<&[String]>,
+        environ: Option<&[OsString]>,
         ready: impl FnOnce(),
     ) -> bool {
         let command = command.as_ref();
         let mut state = self.command.lock().unwrap();
         assert!(state.pid.is_none(), "a reader source is already active");
         self.killed.store(false, Ordering::Release);
-        state.command = Some(command.to_string_lossy().into_owned());
+        state.command = Some(command.to_owned());
         state.wake = None;
         let Ok(mut cmd) = self.executor.exec_command(command, true) else {
             ready();
             return false;
         };
         if let Some(environ) = environ {
-            cmd.env_clear()
-                .envs(environ.iter().filter_map(|pair| pair.split_once('=')));
+            sif_util::command_env(&mut cmd, environ);
         }
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -304,7 +300,7 @@ where
             ready();
             return false;
         };
-        state.pid = Some(child.id() as libc::pid_t);
+        state.pid = Some(child.id());
         state.wake = Some(wake);
         ready();
         drop(state);
@@ -315,8 +311,12 @@ where
                 cancelled,
             },
         );
-        let status = child.wait();
+        let exited = sif_util::observe_exit(child.id());
         let mut state = self.command.lock().unwrap();
+        if exited.is_err() {
+            let _ = sif_util::kill_process_group(child.id());
+        }
+        let status = child.wait();
         state.pid = None;
         state.wake = None;
         self.cmd_wait.notify_all();
@@ -364,8 +364,7 @@ pub(crate) fn read_cancellable(
     cancelled: BorrowedFd<'_>,
     buf: &mut [u8],
 ) -> io::Result<usize> {
-    let (_, cancelled) =
-        sif_util::wait_readable(src.as_raw_fd(), Some(cancelled.as_raw_fd()), None)?;
+    let (_, cancelled) = sif_util::wait_readable(Some(src), Some(cancelled), None)?;
     if cancelled {
         return Ok(0);
     }

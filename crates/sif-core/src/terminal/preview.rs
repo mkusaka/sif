@@ -2,10 +2,8 @@
 #[path = "tests/preview_worker.rs"]
 mod tests;
 
-use std::ffi::OsStr;
 use std::io::{self, BufRead, BufReader};
 use std::os::fd::OwnedFd;
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -39,9 +37,26 @@ const READ_SIZE: usize = 64 * 1024;
 const CHUNK_DELAY: Duration = Duration::from_millis(100);
 const LOADING_DELAY: Duration = Duration::from_millis(500);
 const CANCEL_WAIT: Duration = Duration::from_millis(500);
-// Cancellation is a request-scoped atomic, not a channel. Check it even while
-// a command is silent, including when its stdout closed before it exits.
-const CANCEL_POLL: Duration = Duration::from_millis(10);
+
+#[derive(Default)]
+pub(super) struct PreviewCancel {
+    canceled: AtomicBool,
+    worker: Mutex<Option<thread::Thread>>,
+}
+
+impl PreviewCancel {
+    fn cancel(&self) {
+        let worker = self.worker.lock().unwrap();
+        self.canceled.store(true, Ordering::Release);
+        if let Some(worker) = worker.as_ref() {
+            worker.unpark();
+        }
+    }
+
+    fn canceled(&self) -> bool {
+        self.canceled.load(Ordering::Acquire)
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub(super) enum PaneId {
@@ -224,7 +239,7 @@ pub(super) struct PreviewPane {
     pub rendered: Previewed,
     pub window: Option<LightWindow>,
     pub border: Option<LightWindow>,
-    pub cancel: Option<Arc<AtomicBool>>,
+    pub cancel: Option<Arc<PreviewCancel>>,
 }
 
 pub(super) struct PaneShared {
@@ -265,7 +280,7 @@ struct LineBatch {
 }
 
 pub(super) struct PreviewRequest {
-    pub canceled: Arc<AtomicBool>,
+    pub canceled: Arc<PreviewCancel>,
     pub generation: u64,
     pub command: PlaceholderJob,
     pub env: Environment,
@@ -416,7 +431,7 @@ impl PreviewPane {
 
     pub fn cancel_preview(&mut self) {
         if let Some(cancel) = self.cancel.take() {
-            cancel.store(true, Ordering::Release);
+            cancel.cancel();
         }
     }
 
@@ -599,7 +614,8 @@ impl PaneShared {
                 }
             });
             let Some(request) = request else { return };
-            if request.canceled.load(Ordering::Acquire) {
+            *request.canceled.worker.lock().unwrap() = Some(thread::current());
+            if request.canceled.canceled() {
                 continue;
             }
             let send = |delayed, result| {
@@ -638,14 +654,7 @@ impl PaneShared {
                         .command
                         .executor
                         .exec_command(&expanded.command, true)?;
-                    cmd.env_clear().envs(request.env.iter().filter_map(|entry| {
-                        let bytes = entry.as_bytes();
-                        let equal = bytes.iter().position(|&b| b == b'=')?;
-                        Some((
-                            OsStr::from_bytes(&bytes[..equal]),
-                            OsStr::from_bytes(&bytes[equal + 1..]),
-                        ))
-                    }));
+                    sif_util::command_env(&mut cmd, &request.env);
                     let (reader, writer) = UnixStream::pair()?;
                     let interrupt = reader.try_clone()?;
                     cmd.stdout(OwnedFd::from(writer.try_clone()?))
@@ -718,6 +727,9 @@ impl PaneShared {
                 // Keep draining stdout and stderr together while the worker
                 // handles deadlines and publishes snapshots. Do not reap before EOF.
                 let (tx, rx) = mpsc::sync_channel(1);
+                let (notify_exit, exited) = mpsc::channel();
+                let worker = thread::current();
+                let pid = child.id();
                 scope.spawn(move || {
                     let mut reader = BufReader::with_capacity(READ_SIZE, reader);
                     loop {
@@ -738,7 +750,15 @@ impl PaneShared {
                                 break false;
                             }
                         };
-                        if tx.send(LineBatch { lines, done }).is_err() || done {
+                        if tx.send(LineBatch { lines, done }).is_err() {
+                            break;
+                        }
+                        worker.unpark();
+                        if done {
+                            // EOF can precede process exit. Wait without reaping so the
+                            // PID remains reserved while cancellation can still signal it.
+                            let _ = notify_exit.send(sif_util::observe_exit(pid));
+                            worker.unpark();
                             break;
                         }
                     }
@@ -747,7 +767,7 @@ impl PaneShared {
                 let mut eof = false;
                 loop {
                     let now = Instant::now();
-                    if !canceled && request.canceled.load(Ordering::Acquire) {
+                    if !canceled && request.canceled.canceled() {
                         canceled = true;
                         delayed_at = None;
                         kill_at = Some(if rendered { now } else { now + CANCEL_WAIT });
@@ -781,73 +801,74 @@ impl PaneShared {
                             }
                         }
                     }
-                    let mut wake_at = now + CANCEL_POLL;
-                    for at in [delayed_at, kill_at, (!eof).then_some(tick_at)]
-                        .into_iter()
-                        .flatten()
-                    {
-                        wake_at = wake_at.min(at);
-                    }
                     if eof {
-                        // Reaping releases the PID. Retire the kill handle under
-                        // the same lock so shutdown cannot signal a reused PID.
-                        let status = {
-                            let mut running = self.command.lock().unwrap();
-                            let status = child.try_wait();
-                            if matches!(status, Ok(Some(_)))
-                                && let Some(cmd) = running.as_mut()
-                            {
-                                cmd.process_group = None;
+                        match exited.try_recv() {
+                            Ok(Ok(())) => break,
+                            Err(mpsc::TryRecvError::Empty) => (),
+                            // If observation fails, stop the job before joining it.
+                            _ => {
+                                self.kill_command(false);
+                                break;
                             }
-                            status
-                        };
-                        match status {
-                            Ok(Some(_)) => break,
-                            Ok(None) => (),
-                            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-                            Err(_) => break,
                         }
-                        thread::sleep(wake_at.saturating_duration_since(Instant::now()));
-                        continue;
-                    }
-                    match rx.recv_timeout(wake_at.saturating_duration_since(Instant::now())) {
-                        Ok(batch) => {
-                            for mut line in batch.lines {
-                                if let Some(index) = memmem::find(&line, CLEAR_CODE) {
-                                    lines.clear();
-                                    line.drain(..index + CLEAR_CODE.len());
-                                    version += 1;
+                    } else {
+                        match rx.try_recv() {
+                            Ok(batch) => {
+                                for mut line in batch.lines {
+                                    if let Some(index) = memmem::find(&line, CLEAR_CODE) {
+                                        lines.clear();
+                                        line.drain(..index + CLEAR_CODE.len());
+                                        version += 1;
+                                    }
+                                    if let Some(rows) = split_on_ind(&line, config.metrics) {
+                                        lines.extend(rows.into_iter().map(Arc::from));
+                                    } else {
+                                        lines.push(Arc::from(line));
+                                    }
                                 }
-                                if let Some(rows) = split_on_ind(&line, config.metrics) {
-                                    lines.extend(rows.into_iter().map(Arc::from));
-                                } else {
-                                    lines.push(Arc::from(line));
+                                eof = batch.done;
+                                if eof {
+                                    display(version, Arc::from(std::mem::take(&mut lines)), "");
+                                    rendered = true;
                                 }
+                                continue;
                             }
-                            eof = batch.done;
+                            Err(mpsc::TryRecvError::Empty) => (),
+                            Err(mpsc::TryRecvError::Disconnected) => {
+                                self.kill_command(false);
+                                break;
+                            }
                         }
-                        Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                        Err(mpsc::RecvTimeoutError::Disconnected) => eof = true,
                     }
-                    if eof {
-                        display(version, Arc::from(std::mem::take(&mut lines)), "");
-                        rendered = true;
+                    let wake_at = [
+                        delayed_at,
+                        kill_at,
+                        (!eof && !lines.is_empty()).then_some(tick_at),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .min();
+                    // Output, exit, and cancellation leave a wake token even if
+                    // notified just before parking here.
+                    if let Some(at) = wake_at {
+                        thread::park_timeout(at.saturating_duration_since(Instant::now()));
+                    } else {
+                        thread::park();
                     }
                 }
             });
-            self.finish_command();
+            // Reaping releases the PID; retire the kill handle under the same lock.
+            let mut running = self.command.lock().unwrap();
+            let _ = child.wait();
+            if let Some(cmd) = running.take() {
+                crate::functions::remove_files(&cmd.temp_files);
+            }
         }
     }
 
     pub fn kill_command(&self, exiting: bool) {
         if let Some(cmd) = self.command.lock().unwrap().as_mut() {
             cmd.kill(exiting);
-        }
-    }
-
-    pub fn finish_command(&self) {
-        if let Some(cmd) = self.command.lock().unwrap().take() {
-            crate::functions::remove_files(&cmd.temp_files);
         }
     }
 
@@ -954,7 +975,7 @@ impl State {
             }
         }
         pane.cancel_preview();
-        let canceled = Arc::new(AtomicBool::new(false));
+        let canceled = Arc::new(PreviewCancel::default());
         pane.cancel = Some(Arc::clone(&canceled));
         let generation = pane.generation;
         let request = PreviewRequest {

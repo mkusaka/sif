@@ -67,7 +67,7 @@ impl PreviewSurface for PreviewTextWindow {
         self.sequences.push(bytes.to_vec());
     }
     fn redraw_spinner(&mut self) {}
-    fn link_begin(&mut self, _: &str, _: &str) {}
+    fn link_begin(&mut self, _: &[u8], _: &[u8]) {}
     fn link_end(&mut self) {}
 }
 
