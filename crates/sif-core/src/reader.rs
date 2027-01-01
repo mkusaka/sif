@@ -10,7 +10,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::{Receiver, SyncSender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle, Scope};
 
@@ -165,7 +165,7 @@ where
         );
     }
 
-    pub fn restart(&self, command: &ReloadCommand, ready: Option<Sender<()>>) {
+    pub fn restart(&self, command: &ReloadCommand, ready: Option<SyncSender<()>>) {
         let poller = self.start_event_poller();
         let success = self.read_from_command(
             &poller.state,
@@ -184,7 +184,7 @@ where
         ignores: &[String],
         init_cmd: &str,
         init_env: Option<&[String]>,
-        ready: Option<Sender<()>>,
+        ready: Option<SyncSender<()>>,
     ) {
         let poller = self.start_event_poller();
         let signal = || signal_ready(ready);
@@ -343,7 +343,7 @@ where
     }
 }
 
-fn signal_ready(sender: Option<Sender<()>>) {
+fn signal_ready(sender: Option<SyncSender<()>>) {
     if let Some(sender) = sender {
         let _ = sender.send(());
     }
@@ -384,13 +384,7 @@ pub(crate) fn read_cancellable(
     if fds[1].revents != 0 {
         return Ok(0);
     }
-    // SAFETY: The descriptor is borrowed and buf is writable for its length.
-    let n = unsafe { libc::read(src.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
-    if n < 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(n as usize)
-    }
+    sif_util::read(src, buf)
 }
 
 pub fn trim_path(mut path: &[u8]) -> &[u8] {
