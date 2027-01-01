@@ -83,7 +83,8 @@ dependencies = [
 name = "sif-tui"
 version = "0.1.0"
 dependencies = [
- "sif-util",
+ "libc",
+ "memchr",
 ]
 
 [[package]]
