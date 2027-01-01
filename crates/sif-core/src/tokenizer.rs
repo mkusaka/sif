@@ -27,14 +27,18 @@ impl Range {
 }
 
 pub fn ranges_to_string(ranges: &[Range]) -> String {
-    ranges.iter().map(|r| {
-        let bound = |n: i64| if n == 0 { String::new() } else { n.to_string() };
-        if r.begin == -1 || (r.begin == r.end && r.begin != 0) {
-            r.begin.to_string()
-        } else {
-            format!("{}..{}", bound(r.begin), bound(r.end))
-        }
-    }).collect::<Vec<_>>().join(",")
+    ranges
+        .iter()
+        .map(|r| {
+            let bound = |n: i64| if n == 0 { String::new() } else { n.to_string() };
+            if r.begin == -1 || (r.begin == r.end && r.begin != 0) {
+                r.begin.to_string()
+            } else {
+                format!("{}..{}", bound(r.begin), bound(r.end))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 pub fn parse_range(expression: &str) -> Option<Range> {
@@ -42,7 +46,9 @@ pub fn parse_range(expression: &str) -> Option<Range> {
     if let Some((begin, end)) = expression.split_once("..") {
         let begin = if begin.is_empty() { 0 } else { number(begin)? };
         let end = if end.is_empty() { 0 } else { number(end)? };
-        if begin < 0 && end > 0 { return None; }
+        if begin < 0 && end > 0 {
+            return None;
+        }
         Some(Range::new(begin, end))
     } else {
         let n = number(expression)?;
@@ -80,11 +86,11 @@ fn regex_matches<'a>(re: &'a Regex, raw: &'a [u8]) -> impl Iterator<Item = (usiz
         for chunk in raw.utf8_chunks() {
             let valid = chunk.valid().as_bytes();
             decoded.extend_from_slice(valid);
-            origins.extend(offset..offset+valid.len());
+            origins.extend(offset..offset + valid.len());
             offset += valid.len();
             for _ in chunk.invalid() {
                 decoded.extend_from_slice("\u{fffd}".as_bytes());
-                origins.extend([offset;3]);
+                origins.extend([offset; 3]);
                 offset += 1;
             }
         }
@@ -99,14 +105,23 @@ fn regex_matches<'a>(re: &'a Regex, raw: &'a [u8]) -> impl Iterator<Item = (usiz
         while at <= text.len() {
             let m = re.find_at(text, at)?;
             if m.is_empty() {
-                let valid = text[m.end()..text.len().min(m.end()+4)].utf8_chunks().next().and_then(|c| c.valid().chars().next());
+                let valid = text[m.end()..text.len().min(m.end() + 4)]
+                    .utf8_chunks()
+                    .next()
+                    .and_then(|c| c.valid().chars().next());
                 at = m.end() + valid.map_or(1, char::len_utf8);
-                if previous_end == Some(m.end()) { continue; }
+                if previous_end == Some(m.end()) {
+                    continue;
+                }
             } else {
                 at = m.end();
             }
             previous_end = Some(m.end());
-            return Some(if origins.is_empty() { (m.start(),m.end()) } else { (origins[m.start()],origins[m.end()]) });
+            return Some(if origins.is_empty() {
+                (m.start(), m.end())
+            } else {
+                (origins[m.start()], origins[m.end()])
+            });
         }
         None
     })
@@ -119,7 +134,10 @@ pub fn tokenize(text: &[u8], delimiter: &Delimiter) -> Vec<Token> {
         let text = Arc::new(to_chars(part));
         let prefix_length = *prefix;
         *prefix = prefix.wrapping_add(text.len() as i32);
-        tokens.push(Token { prefix_length, text });
+        tokens.push(Token {
+            prefix_length,
+            text,
+        });
     };
     match delimiter {
         Delimiter::Awk => {
@@ -135,7 +153,9 @@ pub fn tokenize(text: &[u8], delimiter: &Delimiter) -> Vec<Token> {
                 }
                 was_white = is_white;
             }
-            if start < text.len() { push(&text[start..], &mut prefix_length); }
+            if start < text.len() {
+                push(&text[start..], &mut prefix_length);
+            }
         }
         Delimiter::Literal(sep) if sep.is_empty() => {
             for chunk in text.utf8_chunks() {
@@ -163,7 +183,9 @@ pub fn tokenize(text: &[u8], delimiter: &Delimiter) -> Vec<Token> {
                 push(&text[start..end], &mut prefix_length);
                 start = end;
             }
-            if start < text.len() { push(&text[start..], &mut prefix_length); }
+            if start < text.len() {
+                push(&text[start..], &mut prefix_length);
+            }
         }
     }
     tokens
@@ -171,8 +193,11 @@ pub fn tokenize(text: &[u8], delimiter: &Delimiter) -> Vec<Token> {
 
 pub fn get_last_delimiter<'a>(text: &'a [u8], delimiter: &Delimiter) -> &'a [u8] {
     match delimiter {
-        Delimiter::Literal(sep) if text.ends_with(sep) => &text[text.len()-sep.len()..],
-        Delimiter::Regex(re) => regex_matches(re, text).last().filter(|&(_, end)| end == text.len()).map_or(&[], |(start, _)| &text[start..]),
+        Delimiter::Literal(sep) if text.ends_with(sep) => &text[text.len() - sep.len()..],
+        Delimiter::Regex(re) => regex_matches(re, text)
+            .last()
+            .filter(|&(_, end)| end == text.len())
+            .map_or(&[], |(start, _)| &text[start..]),
         _ => &[],
     }
 }
@@ -185,9 +210,13 @@ pub fn strip_last_delimiter<'a>(text: &'a [u8], delimiter: &Delimiter) -> &'a [u
         for chunk in text.utf8_chunks() {
             let valid = chunk.valid();
             let trimmed = valid.trim_end_matches(char::is_whitespace);
-            if !trimmed.is_empty() { end = start + trimmed.len(); }
+            if !trimmed.is_empty() {
+                end = start + trimmed.len();
+            }
             start += valid.len() + chunk.invalid().len();
-            if !chunk.invalid().is_empty() { end = start; }
+            if !chunk.invalid().is_empty() {
+                end = start;
+            }
         }
         &text[..end]
     } else {
@@ -206,24 +235,36 @@ pub fn join_tokens(tokens: &[Token]) -> Vec<u8> {
 pub fn transform(tokens: &[Token], with_nth: &[Range]) -> Vec<Token> {
     let n = tokens.len() as i64;
     let ordinal = |i| if i < 0 { i + n + 1 } else { i };
-    with_nth.iter().map(|r| {
-        let (start, end, prefix_index) = if r.is_full() {
-            (1, n, 0)
-        } else if r.begin == r.end {
-            let i = ordinal(r.begin);
-            (i, i, if (1..=n).contains(&i) { i - 1 } else { 0 })
-        } else {
-            let start = if r.begin == 0 { 1 } else { ordinal(r.begin) };
-            let end = if r.end == 0 { n } else { ordinal(r.end) };
-            (start, end, start.saturating_sub(1).max(0))
-        };
-        let begin = start.max(1) - 1;
-        let end = end.min(n);
-        let parts = if begin < end { &tokens[begin as usize..end as usize] } else { &[] };
-        let text = match parts {
-            [part] if !r.is_full() => Arc::clone(&part.text),
-            _ => Arc::new(to_chars(join_tokens(parts))),
-        };
-        Token { text, prefix_length: tokens.get(prefix_index as usize).map_or(0, |t| t.prefix_length) }
-    }).collect()
+    with_nth
+        .iter()
+        .map(|r| {
+            let (start, end, prefix_index) = if r.is_full() {
+                (1, n, 0)
+            } else if r.begin == r.end {
+                let i = ordinal(r.begin);
+                (i, i, if (1..=n).contains(&i) { i - 1 } else { 0 })
+            } else {
+                let start = if r.begin == 0 { 1 } else { ordinal(r.begin) };
+                let end = if r.end == 0 { n } else { ordinal(r.end) };
+                (start, end, start.saturating_sub(1).max(0))
+            };
+            let begin = start.max(1) - 1;
+            let end = end.min(n);
+            let parts = if begin < end {
+                &tokens[begin as usize..end as usize]
+            } else {
+                &[]
+            };
+            let text = match parts {
+                [part] if !r.is_full() => Arc::clone(&part.text),
+                _ => Arc::new(to_chars(join_tokens(parts))),
+            };
+            Token {
+                text,
+                prefix_length: tokens
+                    .get(prefix_index as usize)
+                    .map_or(0, |t| t.prefix_length),
+            }
+        })
+        .collect()
 }

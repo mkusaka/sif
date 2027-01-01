@@ -19,7 +19,11 @@ pub(crate) type TokenSlots = Arc<[OnceLock<Vec<Token>>]>;
 impl Chunk {
     pub(crate) fn token_slots(&self, revision: Revision) -> TokenSlots {
         let mut current = self.tokens.get_or_init(|| Mutex::new(None)).lock().unwrap();
-        if let Some((r, slots)) = &*current && *r == revision { return Arc::clone(slots); }
+        if let Some((r, slots)) = &*current
+            && *r == revision
+        {
+            return Arc::clone(slots);
+        }
         let slots: TokenSlots = (0..self.items.len()).map(|_| OnceLock::new()).collect();
         *current = Some((revision, Arc::clone(&slots)));
         slots
@@ -27,19 +31,32 @@ impl Chunk {
 
     pub fn new(items: Vec<Item>) -> Self {
         assert!(items.len() <= CHUNK_SIZE);
-        Self { items, ..Self::default() }
+        Self {
+            items,
+            ..Self::default()
+        }
     }
 
-    pub fn items(&self) -> &[Item] { &self.items }
+    pub fn items(&self) -> &[Item] {
+        &self.items
+    }
 
-    pub fn is_full(&self) -> bool { self.items.len() == CHUNK_SIZE }
+    pub fn is_full(&self) -> bool {
+        self.items.len() == CHUNK_SIZE
+    }
 
-    pub(crate) fn retire(&self) { self.retired.store(true, Ordering::Relaxed); }
+    pub(crate) fn retire(&self) {
+        self.retired.store(true, Ordering::Relaxed);
+    }
 
-    pub(crate) fn is_retired(&self) -> bool { self.retired.load(Ordering::Relaxed) }
+    pub(crate) fn is_retired(&self) -> bool {
+        self.retired.load(Ordering::Relaxed)
+    }
 
     pub fn last_index(&self, fallback: i32) -> i32 {
-        self.items.last().map_or(fallback, |item| item.index().wrapping_add(1))
+        self.items
+            .last()
+            .map_or(fallback, |item| item.index().wrapping_add(1))
     }
 }
 
@@ -48,19 +65,30 @@ pub fn count_items(chunks: &[Arc<Chunk>]) -> usize {
 }
 
 pub fn get_items(chunks: &[Arc<Chunk>], n: usize) -> Vec<Item> {
-    chunks.iter().flat_map(|c| c.items()).take(n).map(Item::uncached_copy).collect()
+    chunks
+        .iter()
+        .flat_map(|c| c.items())
+        .take(n)
+        .map(Item::uncached_copy)
+        .collect()
 }
 
 pub fn skip_items(chunks: &[Arc<Chunk>], mut n: usize) -> Chunks {
     let mut chunks = chunks;
     while let Some((c, rest)) = chunks.split_first() {
-        if n < c.items.len() { break; }
+        if n < c.items.len() {
+            break;
+        }
         n -= c.items.len();
         chunks = rest;
     }
-    if n > 0 && let Some((first, rest)) = chunks.split_first() {
+    if n > 0
+        && let Some((first, rest)) = chunks.split_first()
+    {
         let tail = first.items[n..].iter().map(Item::uncached_copy).collect();
-        std::iter::once(Arc::new(Chunk::new(tail))).chain(rest.iter().cloned()).collect()
+        std::iter::once(Arc::new(Chunk::new(tail)))
+            .chain(rest.iter().cloned())
+            .collect()
     } else {
         chunks.into()
     }
@@ -73,14 +101,24 @@ pub struct ChunkSnapshot {
 }
 
 impl ChunkSnapshot {
-    pub fn items(&self) -> impl Iterator<Item=&Item> {
-        self.pinned.iter().chain(self.chunks.iter().flat_map(|c| c.items()))
+    pub fn items(&self) -> impl Iterator<Item = &Item> {
+        self.pinned
+            .iter()
+            .chain(self.chunks.iter().flat_map(|c| c.items()))
     }
-    pub fn count(&self) -> usize { self.pinned.len() + count_items(&self.chunks) }
-    pub fn header(&self, n: usize) -> Vec<Item> { self.items().take(n).map(Item::uncached_copy).collect() }
+    pub fn count(&self) -> usize {
+        self.pinned.len() + count_items(&self.chunks)
+    }
+    pub fn header(&self, n: usize) -> Vec<Item> {
+        self.items().take(n).map(Item::uncached_copy).collect()
+    }
     pub fn body(&self, n: usize) -> Chunks {
         let skip = n.saturating_sub(self.pinned.len());
-        if skip == 0 { Arc::clone(&self.chunks) } else { skip_items(&self.chunks, skip) }
+        if skip == 0 {
+            Arc::clone(&self.chunks)
+        } else {
+            skip_items(&self.chunks, skip)
+        }
     }
 }
 
@@ -97,16 +135,28 @@ pub struct ChunkList<B> {
 
 impl<B: FnMut(&[u8]) -> Option<Item>> ChunkList<B> {
     pub fn new(build: B) -> Self {
-        Self { build, chunks: VecDeque::new(), filling: Vec::new(), pinned: Vec::new(), count: 0, tail: 0, header_lines: 0 }
+        Self {
+            build,
+            chunks: VecDeque::new(),
+            filling: Vec::new(),
+            pinned: Vec::new(),
+            count: 0,
+            tail: 0,
+            header_lines: 0,
+        }
     }
 
     pub fn push(&mut self, data: &[u8]) -> bool {
-        if self.filling.is_empty() && self.tail != 0
-            && let Some(first) = self.chunks.front() && self.count.saturating_sub(self.tail) >= first.items.len()
+        if self.filling.is_empty()
+            && self.tail != 0
+            && let Some(first) = self.chunks.front()
+            && self.count.saturating_sub(self.tail) >= first.items.len()
         {
             self.trim_front(first.items.len());
         }
-        let Some(item) = (self.build)(data) else { return false; };
+        let Some(item) = (self.build)(data) else {
+            return false;
+        };
         self.push_item(item);
         true
     }
@@ -115,15 +165,22 @@ impl<B: FnMut(&[u8]) -> Option<Item>> ChunkList<B> {
         self.count += 1;
         self.filling.push(item);
         if self.filling.len() == CHUNK_SIZE {
-            self.chunks.push_back(Arc::new(Chunk::new(std::mem::take(&mut self.filling))));
+            self.chunks
+                .push_back(Arc::new(Chunk::new(std::mem::take(&mut self.filling))));
         }
     }
 
-    pub fn len(&self) -> usize { self.count }
-    pub fn is_empty(&self) -> bool { self.count == 0 }
+    pub fn len(&self) -> usize {
+        self.count
+    }
+    pub fn is_empty(&self) -> bool {
+        self.count == 0
+    }
 
     pub fn clear(&mut self) {
-        for c in &self.chunks { c.retire(); }
+        for c in &self.chunks {
+            c.retire();
+        }
         self.chunks.clear();
         self.filling.clear();
         self.pinned.clear();
@@ -133,12 +190,24 @@ impl<B: FnMut(&[u8]) -> Option<Item>> ChunkList<B> {
     fn trim_front(&mut self, mut n: usize) {
         self.count -= n;
         let remaining_headers = self.header_lines.saturating_sub(self.pinned.len());
-        self.pinned.extend(self.chunks.iter().flat_map(|c| c.items()).chain(&self.filling).take(n.min(remaining_headers)).map(Item::uncached_copy));
+        self.pinned.extend(
+            self.chunks
+                .iter()
+                .flat_map(|c| c.items())
+                .chain(&self.filling)
+                .take(n.min(remaining_headers))
+                .map(Item::uncached_copy),
+        );
         while n != 0 {
-            let Some(first) = self.chunks.pop_front() else { self.filling.drain(..n); break; };
+            let Some(first) = self.chunks.pop_front() else {
+                self.filling.drain(..n);
+                break;
+            };
             first.retire();
             if n < first.items.len() {
-                self.chunks.push_front(Arc::new(Chunk::new(first.items[n..].iter().map(Item::uncached_copy).collect())));
+                self.chunks.push_front(Arc::new(Chunk::new(
+                    first.items[n..].iter().map(Item::uncached_copy).collect(),
+                )));
                 break;
             }
             n -= first.items.len();
@@ -147,14 +216,28 @@ impl<B: FnMut(&[u8]) -> Option<Item>> ChunkList<B> {
 
     pub fn snapshot(&mut self, tail: usize) -> (ChunkSnapshot, bool) {
         self.pinned.truncate(self.header_lines);
-        let drop = if tail == 0 { 0 } else { self.count.saturating_sub(tail) };
+        let drop = if tail == 0 {
+            0
+        } else {
+            self.count.saturating_sub(tail)
+        };
         self.trim_front(drop);
-        let partial = (!self.filling.is_empty()).then(|| Arc::new(Chunk::new(self.filling.clone())));
+        let partial =
+            (!self.filling.is_empty()).then(|| Arc::new(Chunk::new(self.filling.clone())));
         let chunks = self.chunks.iter().cloned().chain(partial).collect();
-        (ChunkSnapshot { chunks, pinned: self.pinned.clone().into() }, drop != 0)
+        (
+            ChunkSnapshot {
+                chunks,
+                pinned: self.pinned.clone().into(),
+            },
+            drop != 0,
+        )
     }
 
-    pub fn items(&self) -> impl Iterator<Item=&Item> {
-        self.pinned.iter().chain(self.chunks.iter().flat_map(|c| c.items())).chain(&self.filling)
+    pub fn items(&self) -> impl Iterator<Item = &Item> {
+        self.pinned
+            .iter()
+            .chain(self.chunks.iter().flat_map(|c| c.items()))
+            .chain(&self.filling)
     }
 }

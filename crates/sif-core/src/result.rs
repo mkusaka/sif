@@ -2,7 +2,12 @@ use std::{cmp::Ordering, ops::Deref, sync::Arc};
 
 use sif_tui::{Attr, Color, ColorPair, ColorTheme};
 
-use crate::{ansi::{AnsiOffset, Url}, chunklist::Chunk, item::Item, options::Criterion};
+use crate::{
+    ansi::{AnsiOffset, Url},
+    chunklist::Chunk,
+    item::Item,
+    options::Criterion,
+};
 
 pub type Offset = [i32; 2];
 
@@ -18,7 +23,10 @@ const _: () = assert!(size_of::<RankedItem>() == 16);
 
 impl RankedItem {
     pub fn resolve(self, chunks: &[std::sync::Arc<Chunk>]) -> ItemRef<'_> {
-        ItemRef { item: &chunks[self.chunk as usize].items()[self.item as usize], rank: self }
+        ItemRef {
+            item: &chunks[self.chunk as usize].items()[self.item as usize],
+            rank: self,
+        }
     }
 }
 
@@ -36,7 +44,7 @@ impl RankedItem {
 
     /// Go's rank predicate treats equal keys and indices as preceding in normal order.
     pub fn precedes(self, other: Self, tac: bool) -> bool {
-        match self.compare(other,tac) {
+        match self.compare(other, tac) {
             Ordering::Less => true,
             Ordering::Equal => !tac,
             Ordering::Greater => false,
@@ -46,7 +54,9 @@ impl RankedItem {
     pub fn compare(self, other: Self, tac: bool) -> Ordering {
         let a = (self.chunk, self.item);
         let b = (other.chunk, other.item);
-        self.sort_key().cmp(&other.sort_key()).then_with(|| if tac { b.cmp(&a) } else { a.cmp(&b) })
+        self.sort_key()
+            .cmp(&other.sort_key())
+            .then_with(|| if tac { b.cmp(&a) } else { a.cmp(&b) })
     }
 }
 
@@ -73,11 +83,16 @@ impl Bounds {
     }
 
     pub(crate) fn direct(begin: usize, end: usize) -> Self {
-        Self { valid: true, min_begin: begin, min_end: end, max_end: end }
+        Self {
+            valid: true,
+            min_begin: begin,
+            min_end: end,
+            max_end: end,
+        }
     }
 
-    pub(crate) fn points(&self, item: &Item, score: i32, criteria: &[Criterion]) -> [u16;4] {
-        let mut points = [0;4];
+    pub(crate) fn points(&self, item: &Item, score: i32, criteria: &[Criterion]) -> [u16; 4] {
+        let mut points = [0; 4];
         let n = item.text.len();
         let sat = |n: i64| n.clamp(0, i64::from(u16::MAX)) as u16;
         for (&criterion, point) in criteria.iter().zip(points.iter_mut().rev()) {
@@ -87,21 +102,35 @@ impl Bounds {
                 Criterion::Chunk if self.valid => {
                     let mut b = self.min_begin;
                     let mut e = self.max_end;
-                    while b > 0 && !item.text.get(b-1).is_whitespace() { b -= 1; }
-                    while e < n && !item.text.get(e).is_whitespace() { e += 1; }
-                    sat(e as i64-b as i64)
+                    while b > 0 && !item.text.get(b - 1).is_whitespace() {
+                        b -= 1;
+                    }
+                    while e < n && !item.text.get(e).is_whitespace() {
+                        e += 1;
+                    }
+                    sat(e as i64 - b as i64)
                 }
                 Criterion::Pathname if self.valid => {
-                    let last = (0..n).rfind(|&i| matches!(item.text.get(i), '/' | '\\')).map_or(-1, |i| i as i64);
-                    if last <= self.min_begin as i64 { sat(self.min_begin as i64-last) } else { u16::MAX }
+                    let last = (0..n)
+                        .rfind(|&i| matches!(item.text.get(i), '/' | '\\'))
+                        .map_or(-1, |i| i as i64);
+                    if last <= self.min_begin as i64 {
+                        sat(self.min_begin as i64 - last)
+                    } else {
+                        u16::MAX
+                    }
                 }
                 Criterion::Begin | Criterion::End if self.valid => {
-                    let white = (0..n).find(|&i| i == self.min_begin || !item.text.get(i).is_whitespace()).unwrap_or(n.saturating_sub(1)) as i64;
+                    let white = (0..n)
+                        .find(|&i| i == self.min_begin || !item.text.get(i).is_whitespace())
+                        .unwrap_or(n.saturating_sub(1)) as i64;
                     if criterion == Criterion::Begin {
-                        sat(self.min_end as i64-white)
+                        sat(self.min_end as i64 - white)
                     } else {
                         let max = i64::from(u16::MAX);
-                        sat(max-max*(self.max_end as i64-white)/(i64::from(item.trim_length())+1))
+                        sat(max
+                            - max * (self.max_end as i64 - white)
+                                / (i64::from(item.trim_length()) + 1))
                     }
                 }
                 _ => u16::MAX,
@@ -111,17 +140,24 @@ impl Bounds {
     }
 }
 
-pub fn build_points(item: &Item, offsets: &mut [Offset], score: i32, criteria: &[Criterion]) -> [u16;4] {
+pub fn build_points(
+    item: &Item,
+    offsets: &mut [Offset],
+    score: i32,
+    criteria: &[Criterion],
+) -> [u16; 4] {
     offsets.sort_unstable();
     let mut bounds = Bounds::default();
-    for &offset in offsets.iter() { bounds.add(offset); }
+    for &offset in offsets.iter() {
+        bounds.add(offset);
+    }
     bounds.points(item, score, criteria)
 }
 
 /// Stable LSD radix sort for ranks initially in input order.
 pub fn radix_sort_results(items: &mut [RankedItem], tac: bool, scratch: &mut Vec<RankedItem>) {
     if items.len() < 128 {
-        items.sort_unstable_by(|a,b| a.compare(*b,tac));
+        items.sort_unstable_by(|a, b| a.compare(*b, tac));
         return;
     }
     scratch.resize(items.len(), RankedItem::default());
@@ -129,13 +165,21 @@ pub fn radix_sort_results(items: &mut [RankedItem], tac: bool, scratch: &mut Vec
     let mut swapped = false;
     let key_or = src.iter().fold(0, |acc, r| acc | r.sort_key());
     for shift in (0..64).step_by(8) {
-        if (key_or >> shift) as u8 == 0 { continue; }
+        if (key_or >> shift) as u8 == 0 {
+            continue;
+        }
         let bucket = |r: RankedItem| (r.sort_key() >> shift) as u8 as usize;
-        let mut count = [0;256];
-        for &r in src.iter() { count[bucket(r)] += 1; }
-        if count[bucket(src[0])] == src.len() { continue; }
+        let mut count = [0; 256];
+        for &r in src.iter() {
+            count[bucket(r)] += 1;
+        }
+        if count[bucket(src[0])] == src.len() {
+            continue;
+        }
         let mut offset = 0;
-        for n in &mut count { offset += std::mem::replace(n, offset); }
+        for n in &mut count {
+            offset += std::mem::replace(n, offset);
+        }
         for &r in src.iter() {
             let index = &mut count[bucket(r)];
             dst[*index] = r;
@@ -144,9 +188,13 @@ pub fn radix_sort_results(items: &mut [RankedItem], tac: bool, scratch: &mut Vec
         std::mem::swap(&mut src, &mut dst);
         swapped = !swapped;
     }
-    if swapped { dst.copy_from_slice(src); }
+    if swapped {
+        dst.copy_from_slice(src);
+    }
     if tac {
-        for group in items.chunk_by_mut(|a,b| a.points == b.points) { group.reverse(); }
+        for group in items.chunk_by_mut(|a, b| a.points == b.points) {
+            group.reverse();
+        }
     }
 }
 
@@ -160,14 +208,33 @@ pub struct ColorOffset {
 
 impl ColorOffset {
     pub fn is_full_bg_marker(&self, at: i32) -> bool {
-        self.offset == [at,at] && self.color.attr().intersects(Attr::FULL_BG)
+        self.offset == [at, at] && self.color.attr().intersects(Attr::FULL_BG)
     }
 }
 
-pub fn color_offsets(item: &Item, matches: &[Offset], nth: &[Offset], theme: &ColorTheme, col_base: ColorPair, col_match: ColorPair, normal_attr: Attr, attr_nth: Attr, nth_overlay: Attr, hidden: bool) -> Vec<ColorOffset> {
+pub fn color_offsets(
+    item: &Item,
+    matches: &[Offset],
+    nth: &[Offset],
+    theme: &ColorTheme,
+    col_base: ColorPair,
+    col_match: ColorPair,
+    normal_attr: Attr,
+    attr_nth: Attr,
+    nth_overlay: Attr,
+    hidden: bool,
+) -> Vec<ColorOffset> {
     let ansi = item.colors();
     if ansi.is_empty() && nth.is_empty() {
-        return matches.iter().map(|&offset| ColorOffset { offset, color: col_match, matched: true, url: None }).collect();
+        return matches
+            .iter()
+            .map(|&offset| ColorOffset {
+                offset,
+                color: col_match,
+                matched: true,
+                url: None,
+            })
+            .collect();
     }
     #[derive(Clone, Copy, PartialEq, Eq)]
     struct Cell {
@@ -176,32 +243,76 @@ pub fn color_offsets(item: &Item, matches: &[Offset], nth: &[Offset], theme: &Co
         nth: bool,
         bg: Color,
     }
-    let max_col = matches.iter().chain(nth).chain(ansi.iter().map(|a| &a.offset)).map(|o| o[1]).max().unwrap_or(0).max(0) as usize;
-    let empty = Cell { ansi: None, matched: false, nth: false, bg: Color::DEFAULT };
-    let mut cols = vec![empty; max_col+1];
+    let max_col = matches
+        .iter()
+        .chain(nth)
+        .chain(ansi.iter().map(|a| &a.offset))
+        .map(|o| o[1])
+        .max()
+        .unwrap_or(0)
+        .max(0) as usize;
+    let empty = Cell {
+        ansi: None,
+        matched: false,
+        nth: false,
+        bg: Color::DEFAULT,
+    };
+    let mut cols = vec![empty; max_col + 1];
     for (i, a) in ansi.iter().enumerate() {
-        let [b,e] = a.offset.map(|i| i as usize);
-        if b == e && a.color.attr.intersects(Attr::FULL_BG) { cols[b].bg = a.color.lbg; }
-        else { for col in &mut cols[b..e] { col.ansi = Some(i); } }
+        let [b, e] = a.offset.map(|i| i as usize);
+        if b == e && a.color.attr.intersects(Attr::FULL_BG) {
+            cols[b].bg = a.color.lbg;
+        } else {
+            for col in &mut cols[b..e] {
+                col.ansi = Some(i);
+            }
+        }
     }
-    for &[b,e] in matches { for col in &mut cols[b as usize..e as usize] { col.matched = true; } }
-    for &[b,e] in nth { for col in &mut cols[b as usize..e as usize] { col.nth = true; } }
+    for &[b, e] in matches {
+        for col in &mut cols[b as usize..e as usize] {
+            col.matched = true;
+        }
+    }
+    for &[b, e] in nth {
+        for col in &mut cols[b as usize..e as usize] {
+            col.nth = true;
+        }
+    }
     let ansi_pair = |a: &AnsiOffset, base: ColorPair| {
         let s = &a.color;
-        if !theme.colored { return ColorPair::new(base.fg(), base.bg(), s.attr).merge_attr(base); }
-        if base.should_strip_colors() { return base; }
-        let fg = if s.fg.is_default() { col_base.fg() } else { s.fg };
-        let bg = if s.bg.is_default() { col_base.bg() } else { s.bg };
-        ColorPair::new(fg,bg,s.attr).with_ul(s.ul).merge_attr(base)
+        if !theme.colored {
+            return ColorPair::new(base.fg(), base.bg(), s.attr).merge_attr(base);
+        }
+        if base.should_strip_colors() {
+            return base;
+        }
+        let fg = if s.fg.is_default() {
+            col_base.fg()
+        } else {
+            s.fg
+        };
+        let bg = if s.bg.is_default() {
+            col_base.bg()
+        } else {
+            s.bg
+        };
+        ColorPair::new(fg, bg, s.attr)
+            .with_ul(s.ul)
+            .merge_attr(base)
     };
     let nth_base = col_base.with_new_attr(normal_attr.merge(attr_nth).merge(nth_overlay));
     let mut colors = Vec::new();
     let mut start = 0;
-    for group in cols.chunk_by(|a,b| a == b) {
+    for group in cols.chunk_by(|a, b| a == b) {
         let curr = group[0];
         let end = (start + group.len()).min(max_col);
         if curr.bg.0 >= 0 {
-            colors.push(ColorOffset { offset: [start as i32;2], color: ColorPair::new(Color::DEFAULT,curr.bg,Attr::FULL_BG), matched: false,url: None });
+            colors.push(ColorOffset {
+                offset: [start as i32; 2],
+                color: ColorPair::new(Color::DEFAULT, curr.bg, Attr::FULL_BG),
+                matched: false,
+                url: None,
+            });
         }
         if end > start && (curr.matched || curr.nth || curr.ansi.is_some()) {
             let mut base = if curr.nth { nth_base } else { col_base };
@@ -211,14 +322,29 @@ pub fn color_offsets(item: &Item, matches: &[Offset], nth: &[Offset], theme: &Co
                 if let Some(a) = a {
                     let orig = ansi_pair(a, col_match);
                     if base.fg().is_default() && orig.has_bg() {
-                        if curr.nth { orig.with_attr((attr_nth & !Attr::REGULAR).merge(nth_overlay)) } else { orig }
-                    } else { orig.merge_non_default(base) }
-                } else { base }
+                        if curr.nth {
+                            orig.with_attr((attr_nth & !Attr::REGULAR).merge(nth_overlay))
+                        } else {
+                            orig
+                        }
+                    } else {
+                        orig.merge_non_default(base)
+                    }
+                } else {
+                    base
+                }
             } else {
-                if hidden { base = base.with_fg(theme.nomatch); }
-                a.map_or(base, |a| ansi_pair(a,base))
+                if hidden {
+                    base = base.with_fg(theme.nomatch);
+                }
+                a.map_or(base, |a| ansi_pair(a, base))
             };
-            colors.push(ColorOffset { offset: [start as i32,end as i32], color, matched: curr.matched, url: a.and_then(|a| a.color.url.clone()) });
+            colors.push(ColorOffset {
+                offset: [start as i32, end as i32],
+                color,
+                matched: curr.matched,
+                url: a.and_then(|a| a.color.url.clone()),
+            });
         }
         start = end;
     }
@@ -228,5 +354,7 @@ pub fn color_offsets(item: &Item, matches: &[Offset], nth: &[Offset], theme: &Co
 impl Deref for ItemRef<'_> {
     type Target = Item;
 
-    fn deref(&self) -> &Self::Target { self.item }
+    fn deref(&self) -> &Self::Target {
+        self.item
+    }
 }

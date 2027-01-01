@@ -3,7 +3,10 @@ use std::sync::Arc;
 
 use sif_util::chars::{Chars, to_chars};
 
-use crate::{ansi::{AnsiOffset, strip_ansi}, tokenizer::{Delimiter, Token, strip_last_delimiter, tokenize}};
+use crate::{
+    ansi::{AnsiOffset, strip_ansi},
+    tokenizer::{Delimiter, Token, strip_last_delimiter, tokenize},
+};
 
 /// An input record and its display/search representation.
 #[derive(Clone, Debug, Default)]
@@ -17,17 +20,28 @@ impl Item {
     pub fn new(bytes: &[u8], index: i32) -> Self {
         let mut text = to_chars(bytes);
         text.index = index;
-        Self { text, ..Self::default() }
+        Self {
+            text,
+            ..Self::default()
+        }
     }
 
-    pub fn index(&self) -> i32 { self.text.index }
+    pub fn index(&self) -> i32 {
+        self.text.index
+    }
 
-    pub fn trim_length(&self) -> u16 { self.text.trim_length() }
+    pub fn trim_length(&self) -> u16 {
+        self.text.trim_length()
+    }
 
-    pub fn colors(&self) -> &[AnsiOffset] { self.colors.as_deref().unwrap_or_default() }
+    pub fn colors(&self) -> &[AnsiOffset] {
+        self.colors.as_deref().unwrap_or_default()
+    }
 
     pub fn original_bytes(&self) -> Cow<'_, [u8]> {
-        self.orig_text.as_deref().map_or_else(|| self.text.to_bytes(), Cow::Borrowed)
+        self.orig_text
+            .as_deref()
+            .map_or_else(|| self.text.to_bytes(), Cow::Borrowed)
     }
 
     /// Original bytes, optionally without the escape sequences in the original.
@@ -38,14 +52,23 @@ impl Item {
         }
     }
 
-    pub fn accept_nth(&self, strip: bool, delimiter: &Delimiter, transformer: &dyn Fn(&[Token], i32) -> Vec<u8>) -> Vec<u8> {
+    pub fn accept_nth(
+        &self,
+        strip: bool,
+        delimiter: &Delimiter,
+        transformer: &dyn Fn(&[Token], i32) -> Vec<u8>,
+    ) -> Vec<u8> {
         let tokens = tokenize(&self.as_bytes(strip), delimiter);
-        let mut bytes = transformer(&tokens,self.index());
+        let mut bytes = transformer(&tokens, self.index());
         bytes.truncate(strip_last_delimiter(&bytes, delimiter).len());
         bytes
     }
 
     pub fn uncached_copy(&self) -> Self {
-        Self { text: self.text.uncached_copy(), orig_text: self.orig_text.clone(), colors: self.colors.clone() }
+        Self {
+            text: self.text.uncached_copy(),
+            orig_text: self.orig_text.clone(),
+            colors: self.colors.clone(),
+        }
     }
 }
