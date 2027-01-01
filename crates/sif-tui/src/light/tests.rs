@@ -115,6 +115,38 @@ fn light_renderer_sgr_deduplication() {
 }
 
 #[test]
+fn clear_to_margin_only_on_the_alternate_screen_with_default_background() {
+    for (alt_screen, width, bg, use_el) in [
+        (true, 80, Color::DEFAULT, true),
+        (true, 40, Color::DEFAULT, false),
+        (true, 80, Color(21), false),
+        (false, 80, Color::DEFAULT, false),
+    ] {
+        let (mut r, _, _) = terminal(false, alt_screen);
+        r.dimensions.set((80, 24));
+        r.alt_screen = alt_screen;
+        r.theme.list_bg = ColorAttr::plain(bg);
+        let mut w = r.new_window(
+            0,
+            0,
+            width,
+            4,
+            WindowType::List,
+            make_border_style(BorderShape::None, true),
+            false,
+        );
+        r.queued.clear();
+        w.move_and_clear(&mut r, 2, 3);
+        assert_eq!((r.y, r.x), (2, 3));
+        assert_eq!(r.queued.ends_with(b"\x1b[K"), use_el);
+        assert_eq!(
+            r.queued.iter().filter(|&&b| b == b' ').count(),
+            if use_el { 0 } else { (width - 3) as usize },
+        );
+    }
+}
+
+#[test]
 fn light_renderer_zoom() {
     let (mut r, _, _) = terminal(false, false);
     r.clear_on_exit = true;
