@@ -19,6 +19,7 @@ use crate::{Chunk, Item, ItemRef, MatchResult, Merger, Range, RankedItem};
 
 use super::event_loop::{Invocation, LoopEvent};
 use super::layout::WindowId;
+use super::render::ListDrawBuffers;
 use super::{Config, Req, ReqEvent, Shared, State, Terminal};
 
 /// Keeps just the owning chunk alive, not the complete result set. Convert
@@ -142,6 +143,7 @@ pub(super) struct ListCache {
     pub prev_lines: Vec<ItemLine>,
     pub snapshot_version: i64,
     pub num_lines: HashMap<i32, NumLinesCacheValue>,
+    pub draw: ListDrawBuffers,
     measure_runes: Vec<char>,
 }
 

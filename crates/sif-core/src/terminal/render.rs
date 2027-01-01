@@ -1330,6 +1330,13 @@ pub(super) fn mark_other_line(lines: &mut [ItemLine], target: WindowId, line: i3
     }
 }
 
+#[derive(Default)]
+pub(super) struct ListDrawBuffers {
+    highlights: HighlightBuffer,
+    spaces: Vec<u8>,
+    jump_label: String,
+}
+
 pub(super) struct ListDraw<'a> {
     pub renderer: &'a mut LightRenderer,
     pub window: &'a mut LightWindow,
@@ -1349,7 +1356,7 @@ pub(super) struct ListDraw<'a> {
     buffer: &'a mut HighlightBuffer,
     query_len: usize,
     spaces: &'a [u8],
-    jump_label: String,
+    jump_label: &'a mut String,
 }
 
 impl ListDraw<'_> {
@@ -2314,8 +2321,8 @@ impl State {
             rows,
         };
         let window = self.windows.get_mut(WindowId::List);
-        let spaces = vec![b' '; window.width().max(0) as usize];
-        let mut buffer = HighlightBuffer::default();
+        let mut buffers = std::mem::take(&mut self.list_cache.draw);
+        buffers.spaces.resize(window.width().max(0) as usize, b' ');
         let mut prev_lines = std::mem::take(&mut self.list_cache.prev_lines);
         if prev_lines.len() < window.height().max(0) as usize {
             prev_lines.resize_with(window.height() as usize, ItemLine::default);
@@ -2336,10 +2343,10 @@ impl State {
             jumping: self.binding.jumping,
             measure,
             cache: &mut self.list_cache,
-            buffer: &mut buffer,
+            buffer: &mut buffers.highlights,
             query_len: self.input.text.len(),
-            spaces: &spaces,
-            jump_label: String::new(),
+            spaces: &buffers.spaces,
+            jump_label: &mut buffers.jump_label,
         };
         let mut index = 0;
         let mut line = start;
@@ -2361,6 +2368,7 @@ impl State {
             index += 1;
         }
         self.list_cache.prev_lines = prev_lines;
+        self.list_cache.draw = buffers;
         if held {
             std::mem::swap(self.last_list.as_mut().unwrap(), &mut self.list);
             self.clear_num_lines_cache();
