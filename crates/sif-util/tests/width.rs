@@ -46,6 +46,25 @@ fn unicode_width_and_segmentation() {
 }
 
 #[test]
+fn hangul_lv_and_lvt_have_distinct_grapheme_boundaries() {
+    use unicode_segmentation::UnicodeSegmentation;
+
+    let mut text = String::new();
+    for codepoint in 0xac00..=0xd7a3 {
+        text.clear();
+        text.push(char::from_u32(codepoint).unwrap());
+        // GB7 joins a following V after an LV syllable, but not after LVT.
+        text.push('ᅡ');
+        assert!(
+            graphemes(text.as_bytes(), Narrow)
+                .map(|(g, _)| g)
+                .eq(text.graphemes(true).map(str::as_bytes)),
+            "Hangul syllable U+{codepoint:04X}"
+        );
+    }
+}
+
+#[test]
 fn step_preserves_invalid_bytes() {
     let input = b"a\xf0\x9f\xcc\x81";
     let (a, rest, width) = step(input, Narrow).unwrap();
