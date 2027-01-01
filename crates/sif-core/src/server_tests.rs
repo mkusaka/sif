@@ -201,6 +201,12 @@ fn owns_unix_socket_and_replaces_stale_socket() {
         .join("http.sock");
     let address = parse_listen_address(path.to_str().unwrap()).unwrap();
     drop(UnixListener::bind(&path).unwrap());
+    // On Unix a concurrent fork can transiently retain a listener until exec.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while UnixStream::connect(&path).is_ok() {
+        assert!(Instant::now() < deadline, "test socket never became stale");
+        thread::sleep(Duration::from_millis(10));
+    }
     let (listener, port, _rx) = make_listener(address.clone(), b"");
     assert_eq!(port, 0);
     assert_eq!(
