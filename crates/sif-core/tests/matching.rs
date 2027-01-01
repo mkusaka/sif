@@ -288,3 +288,86 @@ fn the_last_selected_field_loses_its_delimiter() {
         [("x  ".into(), 0)]
     );
 }
+
+#[test]
+fn offsets_and_positions_refer_to_the_whole_item() {
+    let item = Item::new(b"xb:cab:b", 0);
+    let second = |query, extended| {
+        let pattern = pattern(query, |options| {
+            options.extended = extended;
+            options.delimiter = Delimiter::Literal(b":".to_vec());
+            options.nth = vec![Range::new(2, 2)];
+        });
+        pattern.match_item(&item, true, &mut slab()).unwrap()
+    };
+    for extended in [true, false] {
+        let found = second("ab", extended);
+        assert_eq!(found.offsets, [[4, 6]]);
+        let mut positions = found.positions.unwrap();
+        positions.sort_unstable();
+        assert_eq!(positions, [4, 5]);
+    }
+    let found = second("'ab ^c", true);
+    assert_eq!(found.offsets, [[3, 4], [4, 6]]);
+    assert_eq!(found.positions.unwrap(), [4, 5, 3]);
+    assert!(
+        pattern("ab", |_| ())
+            .match_item(&item, false, &mut slab())
+            .unwrap()
+            .positions
+            .is_none()
+    );
+}
+
+#[test]
+fn scores_of_terms_add_up() {
+    let item = Item::new(b"foo bar", 0);
+    let score = |query| {
+        let found = pattern(query, |_| ()).match_item(&item, false, &mut slab());
+        u16::MAX - found.unwrap().points[3]
+    };
+    assert!(score("foo") > 0 && score("bar") > 0);
+    assert_eq!(score("foo bar"), score("foo") + score("bar"));
+    assert_eq!(score("foo !x"), score("foo"));
+    assert_eq!(score("!x"), 0);
+}
+
+#[test]
+fn a_scan_reads_and_writes_exact_bitmaps() {
+    let items =
+        (0..CHUNK_SIZE as i32).map(|i| Item::new(if i % 5 == 0 { b"ab" } else { b"xy" }, i));
+    let chunk = Arc::new(Chunk::new(items.collect()));
+    let scan = |query, cache: &Arc<ChunkCache>, before| {
+        let pattern = Pattern::new(query, PatternOptions::default(), Arc::clone(cache));
+        let mut out = vec![RankedItem::default(); before];
+        pattern.match_chunk(&chunk, 0, &mut slab(), &mut out, || false);
+        out[before..]
+            .iter()
+            .map(|rank| rank.item)
+            .collect::<Vec<_>>()
+    };
+    let cache = Arc::new(ChunkCache::new());
+    // Results of earlier chunks do not count as matches of this one.
+    let found = scan("a", &cache, CHUNK_SIZE);
+    let bitmap = cache.lookup(&chunk, "a").unwrap();
+    let marked = (0..CHUNK_SIZE as u32).filter(|&i| bitmap[i as usize / 64] >> (i % 64) & 1 == 1);
+    assert!(marked.eq(found.iter().copied()));
+    assert_eq!(found.len(), CHUNK_SIZE.div_ceil(5));
+
+    // A longer query only looks at the items of the shorter one.
+    let cache = Arc::new(ChunkCache::new());
+    let mut only = bitmap.map(|_| 0);
+    only[1] = 1 << 6 | 1 << 1;
+    cache.add(&chunk, "a", only, 2);
+    assert_eq!(scan("ab", &cache, 0), [65, 70]);
+
+    // Terms with operators or alternatives share the key but not the results.
+    for query in ["^a", "'a", "a | x", "!x a"] {
+        let cache = Arc::new(ChunkCache::new());
+        scan(query, &cache, 0);
+        assert!(cache.lookup(&chunk, "a").is_none(), "{query}");
+    }
+    // An inverse fuzzy term excludes what the fuzzy term finds.
+    let cache = Arc::new(ChunkCache::new());
+    assert_eq!(scan("!'xy", &cache, 0), found);
+}
