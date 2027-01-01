@@ -590,3 +590,93 @@ coalescing sleep if it arrives just after a partial render, and `ReadFin`
 still joins the unparked poller. These are plausible contributors to the
 Ubuntu arm64 spread, not an attribution from APFS measurements. Re-run on an
 idle Linux runner before drawing conclusions about the Linux tail.
+
+## Round four: typing while reading and bulk selection
+
+### Query latency while reading
+
+```sh
+SIF_TRACE=target/loading.json scripts/bench-interactive.py "$TRACE_SIF" \
+    --scenario search/loading --size 1000000 --runs 1
+```
+
+Repeat with `--threads 1` to undo the worker-count change, and build `46f4e7c`
+with `c691546` reversed to isolate the ingestion-lock change. Inspect the
+first `query_change` event and the following `snapshot`, `scan_worker`, and
+`publish` spans in order; the stock trace summary pairs search keys with
+*final* results.
+
+The fixture sends just 128 plain rows before the key and releases the other
+rows only after the 64/128 frame. The partial snapshot fits in one chunk, so
+it uses one scan worker even with the restored default. The reader is blocked
+on the pipe, not building records or holding the snapshot lock. In five
+baseline traces with default threads and five with `--threads 1`, the first
+scan took 8–23 µs, and the snapshot lock always took less than 1 µs to acquire.
+Query change to snapshot took up to 16.01 and 12.56 ms, respectively.
+Reversing the staging change also left the delay: in five traces the longest
+query-to-snapshot wait was 21.27 ms, while the snapshot itself (including lock
+acquisition) stayed below 10 µs. There were also several milliseconds of
+scheduling and PTY-write delay on some runs. Neither reducing the worker limit
+nor changing how the next block is built addresses a delay *before* the
+partial snapshot.
+
+The coordinator used to sleep after handling input while the reader was
+active. The sleep was the same whether another read notification was pending
+or a new query had arrived. It now waits on the event box until the same
+coalescing deadline, but a changed search or quit can end the wait. Read and
+matcher notifications still coalesce. This does not change the matcher, its
+worker limit, or reader publication, and there is no throttle on a loaded
+list. The old timer already existed before round three: the traces expose a
+phase-sensitive delay, not a reproduction of the idle CI median regression.
+With the wakeup, query change to snapshot took 0.018–3.32 ms in five traces;
+in one of those trials rendering and flushing still took over 51 ms after
+publish. In a separate diagnostic, the feeder stayed gated through a second
+key (`x` after the 64/128 frame for `z`). The second query reached its snapshot
+in 7.16–51.50 ms on the old binary. In five of six new traces, an in-progress
+coalescing wait ended within 0.19 ms of the query change; the other took
+9.26 ms. Both versions published the 32/128 frame while the pipe was held.
+
+In three interleaved runs each of loaded fuzzy and switch search at 100k and
+1M, median finder CPU was 0.91–0.99× the baseline. That is a check on work done,
+not key-to-screen latency. The host load was around 300 on ten CPUs, and the
+gated feeder itself was slow. Confirm partial, final, and loaded-list wall
+latencies on idle CI.
+
+### Bulk selection
+
+For a previously empty selection, selecting most or all of a contiguous
+pass-through result records the snapshot and its ordered range rather than
+inserting one entry and retaining a chunk reference per row. Membership is
+arithmetic; deselections allocate a one-bit-per-row mask on demand. Individual
+selections, or selections of ranked results, still use the sparse map.
+Reselected items append in selection order. The fast path uses the matching
+result, not the displayed raw list, and honors reverse input order, headers,
+and the `--multi` limit. Expired tail snapshots release their run when few
+selections remain; reload tracking carries only the old order to the new
+items. Output, status, and placeholders read from the same selection order.
+
+Acceptance no longer sorts a full pass-through selection just to emit it in
+order. In separate 100k-row samply captures, `write` was the CPU leaf for
+85.8% of recorded weight before and 90.6% after. The printer still writes
+line-by-line to stdout; the input-to-exit measurement is mostly output work,
+not selection ordering. The two sample percentages are not absolute times.
+
+Apple Silicon, Rust 1.101.0, 100k rows, seven interleaved trials against
+`46f4e7c`. Both builds had profiling compiled in, with tracing disabled for
+these trials. Retired instructions are from a separate seven-trial repeat
+under macOS `/usr/bin/time -l` (same wrapper for each binary).
+
+| Workload / median | Before | Ordered run |
+| --- | ---: | ---: |
+| Toggle all, finder CPU (ms) | 18.91 | 9.18 |
+| Toggle all, instructions (millions) | 130.6 | 75.7 |
+| Toggle all, peak RSS (MiB) | 30.06 | 14.45 |
+| Accept many, finder CPU (ms) | 302.52 | 294.03 |
+| Accept many, instructions (millions) | 2512.1 | 2442.8 |
+| Accept many, peak RSS (MiB) | 30.06 | 14.47 |
+
+In three separate toggle-all traces, `bulk_selection` took 8.63 ms median
+before and 2 µs after. The outside-in median toggle fell from 15.54 to
+4.25 ms on the loaded host. Accept wall times went in the opposite direction
+in that sweep (653 to 825 ms), despite fewer retired instructions. The printer
+and output destination did not change. Confirm the wall-time results on CI.
