@@ -62,6 +62,14 @@ impl<E: Event> EventBox<E> {
         self.insert(&mut self.state.lock().unwrap(), event);
     }
 
+    /// Publish a batch without allowing a waiter to take a partial batch.
+    pub fn set_many(&self, events: impl IntoIterator<Item = E>) {
+        let mut state = self.state.lock().unwrap();
+        for event in events {
+            self.insert(&mut state, event);
+        }
+    }
+
     /// Atomically replace a pending event. Ownership of the old payload passes
     /// to the callback so it can move fields into the new event without cloning.
     pub fn update(&self, key: E::Key, update: impl FnOnce(Option<E>) -> E) {
