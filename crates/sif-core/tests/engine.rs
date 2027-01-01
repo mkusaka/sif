@@ -236,3 +236,34 @@ fn only_short_results_are_cached() {
     assert!(of(0).cacheable() && of(99_999).cacheable());
     assert!(!of(100_000).cacheable() && !of(100_001).cacheable());
 }
+
+#[test]
+fn cache_keeps_no_trace_of_refused_or_retired_chunks() {
+    let mut list = ChunkList::new(|data: &[u8]| Some(Item::new(data, 0)));
+    for _ in 0..CHUNK_SIZE {
+        list.push(b"x");
+    }
+    let (snapshot, _) = list.snapshot(0);
+    let full = &snapshot.chunks[0];
+    let partial = chunk(0, 1);
+    let bitmap = [0; CHUNK_SIZE.div_ceil(64)];
+    let cache = ChunkCache::new();
+    cache.add(full, "", bitmap, 0);
+    cache.add(&partial, "a", bitmap, 0);
+    assert_eq!((Arc::weak_count(full), Arc::weak_count(&partial)), (0, 0));
+    cache.add(full, "a", bitmap, 0);
+    cache.prune();
+    assert_eq!(Arc::weak_count(full), 1);
+    // The list retires its chunks; the cache releases them on the next prune.
+    list.clear();
+    cache.prune();
+    assert_eq!(Arc::weak_count(full), 0);
+}
+
+#[test]
+fn a_map_finds_every_item_by_its_index() {
+    let pass = Merger::pass(vec![chunk(4, 3)].into(), false, Revision::default(), 1);
+    let map = pass.to_map();
+    assert_eq!(map.len(), 2);
+    assert!([5, 6].iter().all(|i| map[i].index() == *i));
+}

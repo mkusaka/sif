@@ -11,7 +11,7 @@ use sif_core::{
     cache::ChunkCache,
     chunklist::CHUNK_SIZE,
     options::{Case, Criterion, FuzzyAlgo},
-    pattern::{Pattern, PatternOptions, TermType, parse_terms},
+    pattern::{Pattern, PatternCache, PatternOptions, TermType, parse_terms},
 };
 use sif_util::slab::Slab;
 
@@ -67,6 +67,48 @@ fn term_operators() {
             "{query}"
         );
     }
+}
+
+#[test]
+fn case_handling_of_terms() {
+    for (case, query, sensitive, expected) in [
+        (Case::Smart, "ab", false, "ab"),
+        (Case::Smart, "aB", true, "aB"),
+        (Case::Ignore, "ab", false, "ab"),
+        (Case::Ignore, "aB", false, "ab"),
+        (Case::Respect, "ab", true, "ab"),
+        (Case::Respect, "aB", true, "aB"),
+    ] {
+        let term = &parse_terms(true, case, true, query)[0][0];
+        let text: String = term.text.iter().collect();
+        assert_eq!((term.case_sensitive, text.as_str()), (sensitive, expected));
+    }
+}
+
+#[test]
+fn surrounding_spaces_do_not_change_an_extended_query() {
+    let cache = Arc::new(ChunkCache::new());
+    let text = |query, extended| {
+        let options = PatternOptions {
+            extended,
+            ..PatternOptions::default()
+        };
+        Pattern::new(query, options, Arc::clone(&cache))
+            .as_str()
+            .to_owned()
+    };
+    assert_eq!(text("  a b   ", true), "a b");
+    assert_eq!(text("a\\  ", true), "a\\ ", "an escaped space stays");
+    assert_eq!(text("   ", true), "");
+    assert_eq!(text(" a ", false), " a ");
+
+    let mut patterns = PatternCache::default();
+    let options = PatternOptions::default();
+    let first = patterns.build("a ", &options, &cache);
+    assert!(Arc::ptr_eq(&first, &patterns.build(" a", &options, &cache)));
+    assert!(!Arc::ptr_eq(&first, &patterns.build("b", &options, &cache)));
+    patterns.clear();
+    assert!(!Arc::ptr_eq(&first, &patterns.build("a", &options, &cache)));
 }
 
 #[test]
@@ -188,4 +230,61 @@ proptest! {
             prop_assert_eq!(&found[1..], &expected[..]);
         }
     }
+}
+
+fn pattern(query: &str, change: impl FnOnce(&mut PatternOptions)) -> Pattern {
+    let mut options = PatternOptions::default();
+    change(&mut options);
+    Pattern::new(query, options, Arc::new(ChunkCache::new()))
+}
+
+#[test]
+fn properties_of_a_query() {
+    for (query, sortable, empty, sets) in [
+        ("", false, true, 0),
+        (" ", false, true, 0),
+        ("!a", false, false, 1),
+        ("!a b", true, false, 2),
+        ("a | !b", true, false, 1),
+    ] {
+        let found = pattern(query, |_| ());
+        assert_eq!(
+            (found.sortable(), found.is_empty(), found.term_sets().len()),
+            (sortable, empty, sets),
+            "{query}"
+        );
+    }
+    let plain = |query| pattern(query, |options| options.extended = false);
+    assert!(plain("").is_empty() && plain("").sortable());
+    assert!(!plain("a").is_empty() && !plain(" ").is_empty());
+    // Excluded items have to be filtered out even without a query.
+    assert!(!pattern("", |options| options.denylist.extend([1])).is_empty());
+}
+
+#[test]
+fn the_last_selected_field_loses_its_delimiter() {
+    let parts = |delimiter: Delimiter, nth: &[(i64, i64)], text: &str| -> Vec<(String, i32)> {
+        pattern("a", |options| {
+            options.delimiter = delimiter;
+            options.nth = nth
+                .iter()
+                .map(|&(begin, end)| Range::new(begin, end))
+                .collect();
+        })
+        .transform_input(&Item::new(text.as_bytes(), 0))
+        .iter()
+        .map(|token| (token.text.to_str().into_owned(), token.prefix_length))
+        .collect()
+    };
+    let colon = || Delimiter::Literal(b":".to_vec());
+    assert_eq!(parts(colon(), &[(2, 2)], "x:ab:y"), [("ab".into(), 2)]);
+    assert_eq!(
+        parts(colon(), &[(1, 1), (2, 2)], "x:ab:y"),
+        [("x:".into(), 0), ("ab".into(), 2)]
+    );
+    assert_eq!(parts(colon(), &[(3, 3)], "x:ab:y"), [("y".into(), 5)]);
+    assert_eq!(
+        parts(Delimiter::Awk, &[(1, 1)], "x  y"),
+        [("x  ".into(), 0)]
+    );
 }
