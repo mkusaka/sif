@@ -1,0 +1,16 @@
+[package]
+name = "sif-core"
+description = "Finder engine and interactive terminal for sif"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+sif-util.workspace = true
+sif-algo.workspace = true
+sif-tui.workspace = true

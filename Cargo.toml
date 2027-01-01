@@ -1,0 +1,40 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+license = "MIT"
+repository = "https://github.com/mkusaka/sif"
+
+[workspace.dependencies]
+sif-util = { path = "crates/sif-util" }
+sif-algo = { path = "crates/sif-algo" }
+sif-tui = { path = "crates/sif-tui" }
+sif-core = { path = "crates/sif-core" }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+too_many_arguments = "allow"
+type_complexity = "allow"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+
+[profile.bench]
+inherits = "release"
+debug = "line-tables-only"
+
+# Exhaustive scoring tests are impractically slow without optimization.
+[profile.test.package.sif-algo]
+opt-level = 2
+[profile.test.package.sif-util]
+opt-level = 2
