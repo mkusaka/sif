@@ -385,7 +385,7 @@ pub(super) fn replace_placeholder(
                     append(current.as_ref());
                 }
                 if flags.file {
-                    let path = match write_temporary_file(&records, &params.print_sep) {
+                    let path = match write_temporary_file(&records, params.print_sep) {
                         Ok(path) => path,
                         Err(err) => {
                             remove_files(&temp_files);
