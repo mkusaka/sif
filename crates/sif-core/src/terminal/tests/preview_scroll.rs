@@ -5,7 +5,7 @@ fn preview_wrap_counts_ambiguous_width() {
     let pane = new_preview_test_pane(PreviewOpts {
         wrap: true,
         wrap_word: true,
-        ..default_preview_opts()
+        ..default_preview_opts("")
     });
     let mut measure = pane.measure(context());
     measure.geometry = Some((5, 3));
