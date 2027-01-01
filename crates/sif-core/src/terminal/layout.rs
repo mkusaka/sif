@@ -2,12 +2,13 @@ use std::borrow::Borrow;
 use std::fs::File;
 use std::io;
 use std::os::fd::AsRawFd;
+use std::sync::{Arc, OnceLock};
 
 use sif_tui::{
-    BorderShape, ColorPair, HeightFn, LightRenderer, LightWindow, Palette, Renderer, Window,
-    WindowType,
+    Attr, BorderShape, ColorPair, HeightFn, LightRenderer, LightWindow, Palette, Renderer,
+    SectionEdge, Window, WindowType, make_border_style,
 };
-use sif_util::util::{constrain, string_width_with};
+use sif_util::util::{constrain, repeat_to_fill_with, string_width_with, truncate_with};
 
 use crate::ansi::extract_color;
 use crate::options::{
@@ -15,7 +16,9 @@ use crate::options::{
 };
 
 use super::preview::{PaneId, PreviewVariant};
-use super::render::TextMetrics;
+use crate::result::{ColorOffset, color_offsets};
+
+use super::render::{TextMetrics, decode_runes, print_colored_string};
 use super::{Config, State, Terminal};
 
 const MIN_WIDTH: i32 = 4;
@@ -233,7 +236,8 @@ impl BorderLabel {
 pub(super) struct LabelPrinter {
     pub text: Vec<u8>,
     pub runes: Vec<char>,
-    pub offsets: Vec<crate::AnsiOffset>,
+    offsets: Option<Arc<[crate::AnsiOffset]>>,
+    colors: OnceLock<Vec<ColorOffset>>,
     pub color: ColorPair,
     pub fill: bool,
     pub width: i32,
@@ -255,17 +259,10 @@ pub(super) fn ansi_label_printer(
         metrics.display_width_with_prefix(&text, 0)
     };
     (width > 0).then(|| LabelPrinter {
-        runes: text
-            .utf8_chunks()
-            .flat_map(|chunk| {
-                chunk
-                    .valid()
-                    .chars()
-                    .chain(std::iter::repeat_n('\u{fffd}', chunk.invalid().len()))
-            })
-            .collect(),
+        runes: decode_runes(&text),
         text: text.into_owned(),
-        offsets,
+        offsets: (!offsets.is_empty()).then(|| offsets.into()),
+        colors: OnceLock::new(),
         color,
         fill,
         width,
@@ -282,7 +279,64 @@ impl LabelPrinter {
         ellipsis: &str,
         limit: i32,
     ) {
-        todo!("ansiLabelPrinter.printFn")
+        if self.plain {
+            if self.width > limit {
+                let (ellipsis, width) = if self.fill {
+                    (Vec::new(), 0)
+                } else {
+                    truncate_with(ellipsis, limit, metrics.ambiguous)
+                };
+                let (runes, _) = metrics.trim_right(&self.runes, limit - width);
+                let text: String = runes.iter().copied().chain(ellipsis).collect();
+                window.cprint(renderer, self.color, text.as_bytes());
+            } else if self.fill {
+                let decoded;
+                let text = match std::str::from_utf8(&self.text) {
+                    Ok(text) => text,
+                    Err(_) => {
+                        decoded = self.runes.iter().collect::<String>();
+                        &decoded
+                    }
+                };
+                let text = repeat_to_fill_with(text, self.width, limit, metrics.ambiguous);
+                window.cprint(renderer, self.color, text.as_bytes());
+            } else {
+                window.cprint(renderer, self.color, &self.text);
+            }
+            return;
+        }
+
+        let offsets = self.colors.get_or_init(|| {
+            let item = crate::Item {
+                colors: self.offsets.clone(),
+                ..crate::Item::default()
+            };
+            color_offsets(
+                &item,
+                &[],
+                &[],
+                renderer.theme(),
+                self.color,
+                self.color,
+                Attr::UNDEFINED,
+                Attr::UNDEFINED,
+                Attr::UNDEFINED,
+                false,
+            )
+        });
+        let mut remaining = limit;
+        while remaining > 0 {
+            let runes = if self.width > remaining {
+                metrics.trim_right(&self.runes, remaining).0
+            } else {
+                &self.runes
+            };
+            print_colored_string(renderer, window, runes, offsets, self.color, 0, metrics);
+            if !self.fill {
+                break;
+            }
+            remaining -= self.width;
+        }
     }
 }
 
@@ -923,7 +977,66 @@ impl State {
     }
 
     fn place_inline_stack(&mut self, slots: &[InlineSlot], start_row: i32, on_top: bool) {
-        todo!("placeInlineStack")
+        let border_top = self.windows.list_border.as_ref().unwrap().top();
+        let list = self.windows.get(WindowId::List);
+        let (left, width) = (list.left(), list.width());
+        let no_border = make_border_style(BorderShape::None, self.layout.unicode);
+        let mut cursor = start_row;
+        for (index, slot) in slots.iter().enumerate() {
+            let lines = slot.content_lines;
+            let top = if on_top { cursor } else { cursor - lines + 1 };
+            // Keep a zero-height window for an inline section with no room.
+            let window = self.renderer.new_window(
+                top,
+                left,
+                width,
+                lines,
+                slot.window_type,
+                no_border,
+                true,
+            );
+            self.place_inline_section(window, slot.role);
+            if lines == 0 {
+                continue;
+            }
+            let section_top = top - border_top;
+            let edge = match (index, on_top) {
+                (0, true) => SectionEdge::Top,
+                (0, false) => SectionEdge::Bottom,
+                _ => SectionEdge::None,
+            };
+            let border = self.windows.list_border.as_mut().unwrap();
+            border.paint_section_frame(
+                &mut self.renderer,
+                section_top,
+                section_top + lines - 1,
+                slot.window_type,
+                edge,
+            );
+            let separator = if on_top {
+                section_top + lines
+            } else {
+                section_top - 1
+            };
+            // Use the glyph on the inner side so block edges bond with the list.
+            border.draw_h_separator(&mut self.renderer, separator, slot.window_type, on_top);
+            let label = match slot.role {
+                InlineRole::Header => Some(&self.labels.header),
+                InlineRole::Footer => Some(&self.labels.footer),
+                InlineRole::HeaderLines => None,
+            };
+            if let Some(label) = label {
+                print_label_at(
+                    &mut self.renderer,
+                    border,
+                    label,
+                    self.metrics,
+                    &self.decorations.ellipsis,
+                    separator,
+                );
+            }
+            cursor += if on_top { lines + 1 } else { -(lines + 1) };
+        }
     }
 
     pub fn resize_windows(
