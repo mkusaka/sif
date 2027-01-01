@@ -639,3 +639,73 @@ fn unix_commands() {
         assert_eq!(got.command.as_bytes(), want.as_bytes());
     }
 }
+
+#[test]
+fn items_of_a_command_depend_on_its_placeholders() {
+    let term = crate::terminal::test_terminal(crate::options::Options::default());
+    let mut state = term.0.state.lock().unwrap();
+    let summary = |state: &State, template: &str, force_plus| {
+        let (valid, items) = state.build_plus_list(template, force_plus);
+        let index = |item: &PlaceholderItem| item.as_ref().map(|item| item.index());
+        (
+            valid,
+            items.current.as_ref().and_then(index),
+            items.selected.iter().map(index).collect::<Vec<_>>(),
+            items.matched.map(|merger| merger.len()),
+        )
+    };
+    // Without a current item only commands that can do without one are valid.
+    for template in ["echo {}", "echo {+}", "{n}"] {
+        assert_eq!(
+            summary(&state, template, false),
+            (false, None, vec![], None)
+        );
+    }
+    assert_eq!(
+        summary(&state, "echo", false),
+        (true, None, vec![None], None)
+    );
+    assert_eq!(
+        summary(&state, "{q}", false),
+        (true, None, vec![None], None)
+    );
+    assert_eq!(
+        summary(&state, "{*}", false),
+        (true, None, vec![None], Some(0))
+    );
+
+    let items = (0..3).map(|i| Item::new(b"x", i)).collect();
+    let chunks: crate::chunklist::Chunks = vec![Arc::new(crate::Chunk::new(items))].into();
+    let merger = Arc::new(Merger::pass(chunks, false, Default::default(), 0));
+    for (order, at) in [2, 1].into_iter().enumerate() {
+        let item = OwnedItemRef::new(&merger, merger.get(at).unwrap());
+        let order = order as i64;
+        let selected = crate::terminal::list::SelectedItem { order, item };
+        state.list.selected.insert(at as i32, selected);
+    }
+    state.list.merger = merger;
+    let only_current = (true, Some(0), vec![Some(0)], None);
+    let with_selection = |matched| (true, Some(0), vec![Some(2), Some(1)], matched);
+    assert_eq!(summary(&state, "{}", false), only_current);
+    assert_eq!(summary(&state, "{}", true), with_selection(None));
+    assert_eq!(summary(&state, "{+}", false), with_selection(None));
+    assert_eq!(summary(&state, "{} {q}", false), with_selection(None));
+    assert_eq!(summary(&state, "{*}", false), with_selection(Some(3)));
+    state.list.selected.clear();
+    assert_eq!(summary(&state, "{+}", false), only_current);
+    assert_eq!(summary(&state, "{}", true), only_current);
+
+    for (template, slot, plus, asterisk, force_update) in [
+        ("{q}", true, false, false, true),
+        ("{q} {+} {*} {}", true, true, true, true),
+        ("\\{q}", false, false, false, false),
+    ] {
+        let expected = PreviewFlags {
+            slot,
+            plus,
+            asterisk,
+            force_update,
+        };
+        assert_eq!(has_preview_flags(template), expected);
+    }
+}

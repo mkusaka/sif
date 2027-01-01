@@ -432,3 +432,65 @@ fn a_scan_merges_all_chunks_for_any_number_of_threads() {
     assert!(result.merger.unwrap().is_empty());
     assert!(!sif_core::MatchResult::default().cacheable());
 }
+
+#[test]
+fn the_search_loop_never_returns_a_stale_result() {
+    use sif_core::{Revision, constants::EventType, events::Event, matcher::Matcher};
+    use sif_util::eventbox::EventBox;
+
+    let lists = [300, 500].map(|len| -> Chunks {
+        let items = (0..len).map(|i| {
+            let text: &[u8] = if i % 2 == 0 { b"xxab:b" } else { b"ab:x" };
+            Item::new(text, i)
+        });
+        vec![Arc::new(Chunk::new(items.collect()))].into()
+    });
+    let caches = [(); 2].map(|()| Arc::new(ChunkCache::new()));
+    let events = Arc::new(EventBox::<Event>::new());
+    let matcher = Matcher::new(false, 2, Arc::clone(&events));
+    let requests = (0..32).flat_map(|i| [i, i]).chain((0..32).rev());
+    for bits in requests {
+        let bit = |n: u32| bits >> n & 1 == 1;
+        // Each bit changes one thing that a kept result depends on.
+        let options = PatternOptions {
+            delimiter: Delimiter::Literal(b":".to_vec()),
+            nth: bit(0).then(|| Range::new(2, 2)).into_iter().collect(),
+            revision: Revision {
+                major: 0,
+                minor: u64::from(bit(0)),
+            },
+            ..PatternOptions::default()
+        };
+        let query = if bit(4) { "b" } else { "ab" };
+        let cache = Arc::clone(&caches[usize::from(bit(0))]);
+        let request = MatchRequest {
+            final_: bit(3),
+            ..MatchRequest::new(
+                lists[usize::from(bit(1))].clone(),
+                Arc::new(Pattern::new(query, options.clone(), cache)),
+                bit(2),
+            )
+        };
+        let fresh = MatchRequest {
+            pattern: Arc::new(Pattern::new(query, options, Arc::new(ChunkCache::new()))),
+            ..request.clone()
+        };
+        matcher.reset(request, true);
+        let found = loop {
+            let mut found = None;
+            events.wait(|pending| {
+                found = pending.remove(&EventType::SearchFin);
+                pending.clear();
+            });
+            if let Some(Event::SearchFin(result)) = found {
+                break result;
+            }
+        };
+        let expected = Scanner::new(false, 1).scan(&fresh);
+        assert_eq!(found.is_final(), bit(3), "{bits:05b}");
+        let ranks = |merger: Option<Arc<sif_core::Merger>>| -> Vec<_> {
+            merger.unwrap().iter().map(|item| item.rank).collect()
+        };
+        assert_eq!(ranks(found.merger), ranks(expected.merger), "{bits:05b}");
+    }
+}

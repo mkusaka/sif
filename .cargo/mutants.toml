@@ -22,6 +22,8 @@ exclude_re = [
     # Counters that only the profiling feature compiles.
     "pattern\\.rs:\\d+:67: replace == with != in Pattern::match_chunk",
     "pattern\\.rs:\\d+:63: replace - with . in Pattern::match_chunk",
+    # Only the fuzz targets call these.
+    "in exercise_\\w+_parser|replace exercise_\\w+_parser",
     # `add` refuses the same keys and chunks.
     "cache\\.rs:\\d+:27: replace \\|\\| with && in ChunkCache::read",
 ]
