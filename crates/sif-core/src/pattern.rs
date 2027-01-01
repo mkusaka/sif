@@ -1,3 +1,7 @@
+#[cfg(test)]
+#[path = "pattern_tests.rs"]
+mod tests;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -283,7 +287,7 @@ impl Pattern {
         let cached = self.cacheable.then(|| self.cache.lookup(chunk,key)).flatten().or_else(|| self.cache.search(chunk,key));
         let mut bitmap = ChunkBitmap::default();
         let start = out.len();
-        let tokens = (!self.options.nth.is_empty()).then(|| chunk.transformed(self.options.revision, |item| self.transform_input(item)));
+        let tokens = (!self.options.nth.is_empty()).then(|| chunk.token_slots(self.options.revision));
         let direct = if tokens.is_none() && self.options.denylist.is_empty() {
             match &self.term_sets[..] { [set] => match &set[..] { [t] if !t.inv && t.typ == TermType::Fuzzy && t.alt.is_empty() => Some(t), _ => None }, _ => None }
         } else { None };
@@ -298,7 +302,7 @@ impl Pattern {
                 (Bounds::direct(found.start,found.end),found.score)
             } else {
                 let mut bounds = Bounds::default();
-                let Some(score) = self.visit_matches(item,tokens.as_ref().map(|ts| ts[i].as_slice()), self.options.with_pos, slab, |off,_| bounds.add(off)) else { continue; };
+                let Some(score) = self.visit_matches(item,tokens.as_ref().map(|ts| ts[i].get_or_init(|| self.transform_input(item)).as_slice()), self.options.with_pos, slab, |off,_| bounds.add(off)) else { continue; };
                 (bounds,score)
             };
             bitmap[i/64] |= mask;

@@ -86,7 +86,7 @@ impl fmt::Display for AnsiState {
 }
 
 fn first_rune_len(bytes: &[u8]) -> usize {
-    bytes.utf8_chunks().next().and_then(|c| c.valid().chars().next()).map_or(1,char::len_utf8)
+    bytes[..bytes.len().min(4)].utf8_chunks().next().and_then(|c| c.valid().chars().next()).map_or(1,char::len_utf8)
 }
 
 fn last_rune_len(bytes: &[u8]) -> usize {
