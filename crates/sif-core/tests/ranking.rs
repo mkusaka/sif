@@ -423,6 +423,9 @@ fn criteria_measure_the_match() {
         assert_eq!(point(&item, offsets, Begin), begin, "{offsets:?}");
         assert_eq!(point(&item, offsets, End), end, "{offsets:?}");
     }
+    let item_without_path = Item::new(b"foo bar", 0);
+    assert_eq!(point(&item_without_path, &[], Pathname), MAX);
+    assert_eq!(point(&item_without_path, &[[4, 6]], Pathname), 5);
     // Leading white space does not count.
     let item = Item::new(b"  a\\ab ", 0);
     assert_eq!(point(&item, &[[4, 6]], Length), 4);

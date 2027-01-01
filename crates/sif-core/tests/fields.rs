@@ -93,6 +93,10 @@ fn empty_matches_advance_by_one_rune() {
             (b"b", 4),
         ])
     );
+    assert_eq!(
+        split("a\u{1f44d}b".as_bytes(), &regex("")),
+        owned(&[(b"", 0), (b"a", 0), ("\u{1f44d}".as_bytes(), 1), (b"b", 2)])
+    );
     // No empty match directly after a non-empty one.
     assert_eq!(
         split(b"baac", &regex("a*")),
