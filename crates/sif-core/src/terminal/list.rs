@@ -887,7 +887,10 @@ impl Terminal {
             state.search.pending_req_list = true;
             shared.channels.send(LoopEvent::Internal(event.as_event()));
         };
-        if state.search.trigger_load {
+        // ReadFin and a result from the preceding partial snapshot can be
+        // delivered in the same coordinator batch. Load actions must operate
+        // on the completed list, not whichever scan happened to finish first.
+        if final_ && state.search.trigger_load {
             state.search.trigger_load = false;
             send_event(EventType::Load);
         }

@@ -110,6 +110,25 @@ fn publish(term: &Terminal, revision: Revision, final_: bool, rows: &[&[u8]]) {
 }
 
 #[test]
+fn load_waits_for_the_complete_snapshot() {
+    let opts = crate::options::parse_options(false, &["--bind=load:select-all".into()]).unwrap();
+    let term = super::super::test_terminal(opts);
+    let revision = Revision::default();
+    term.update_count(3, true, None);
+    publish(&term, revision, false, &[b"one", b"two"]);
+    {
+        let state = term.0.state.lock().unwrap();
+        assert!(state.search.trigger_load);
+        assert!(!state.search.pending_req_list);
+    }
+    publish(&term, revision, true, &[b"one", b"two", b"three"]);
+    let state = term.0.state.lock().unwrap();
+    assert!(!state.search.trigger_load);
+    assert!(state.search.pending_req_list);
+    assert_eq!(state.list.merger.len(), 3);
+}
+
+#[test]
 fn wait_keeps_pending_actions_until_the_final_result() {
     use crate::actions::{Action, ActionType};
 
