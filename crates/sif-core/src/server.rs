@@ -251,6 +251,39 @@ impl Connection for UnixStream {
     }
 }
 
+/// Exercise request parsing against an in-memory connection; never listens or executes actions.
+#[cfg(feature = "fuzzing")]
+#[doc(hidden)]
+pub fn exercise_request_parser(bytes: &[u8]) -> String {
+    struct Request<'a>(&'a [u8]);
+    impl Read for Request<'_> {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            self.0.read(buffer)
+        }
+    }
+    impl Write for Request<'_> {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    impl Connection for Request<'_> {
+        fn read_timeout(&self, _: Option<Duration>) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let (action_channel, _receiver) = std::sync::mpsc::sync_channel(1);
+    HttpServer {
+        api_key: Vec::new(),
+        action_channel,
+        get_handler: |_| "{}".to_owned(),
+        parse_actions,
+    }
+    .handle_http_request(&mut Request(bytes))
+}
+
 struct HttpServer<A, G, P> {
     api_key: Vec<u8>,
     action_channel: SyncSender<Vec<A>>,

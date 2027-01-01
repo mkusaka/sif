@@ -19,6 +19,10 @@ mod exec;
 mod layout;
 mod list;
 mod placeholder;
+
+#[cfg(feature = "fuzzing")]
+#[doc(hidden)]
+pub use placeholder::exercise_placeholder_parser;
 mod preview;
 mod preview_render;
 mod render;

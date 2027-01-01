@@ -10,6 +10,9 @@ repository.workspace = true
 [lints]
 workspace = true
 
+[features]
+fuzzing = []
+
 [dev-dependencies]
 proptest = { version = "1", default-features = false, features = ["std"] }
 

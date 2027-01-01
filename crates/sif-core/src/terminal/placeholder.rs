@@ -89,6 +89,32 @@ pub(super) fn has_preview_flags(template: &str) -> PreviewFlags {
     result
 }
 
+/// Drive the template scanner and payload parser without running commands or opening files.
+#[cfg(feature = "fuzzing")]
+pub fn exercise_placeholder_parser(template: &str) {
+    let preview = has_preview_flags(template);
+    let mut flags = PreviewFlags::default();
+    for found in PLACEHOLDER.find_iter(template) {
+        let (escaped, field, slot) = parse_placeholder(found.as_str());
+        assert!(field.starts_with('{') && field.ends_with('}'));
+        if escaped {
+            assert_eq!(found.as_str().strip_prefix('\\'), Some(field.as_str()));
+            assert_eq!(slot, PlaceholderFlags::default());
+        } else {
+            flags.slot = true;
+            flags.plus |= slot.plus;
+            flags.asterisk |= slot.asterisk;
+            flags.force_update |= slot.force_update;
+            if field.starts_with("{q:") {
+                let _ = split_nth(&field[3..field.len() - 1]);
+            } else if !slot.force_update && field.len() > 2 {
+                let _ = split_nth(&field[1..field.len() - 1]);
+            }
+        }
+    }
+    assert_eq!(flags, preview);
+}
+
 #[derive(Clone)]
 pub(super) enum PlaceholderItem {
     Empty,
