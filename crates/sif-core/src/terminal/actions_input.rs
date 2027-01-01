@@ -2,15 +2,17 @@ use regex::Regex;
 
 use crate::actions::Action;
 
-use super::event_loop::EventLoop;
 use super::InputState;
+use super::event_loop::EventLoop;
 
 impl InputState {
     pub fn del_char(&mut self) -> bool {
         if self.cx < self.text.len() {
             self.text.remove(self.cx);
             true
-        } else { false }
+        } else {
+            false
+        }
     }
 
     pub fn rubout(&mut self, pattern: &str) {
@@ -24,7 +26,9 @@ impl InputState {
 
 pub(super) fn find_last_match(pattern: &str, text: &str) -> Option<usize> {
     let rx = Regex::new(pattern).ok()?;
-    rx.find_iter(text).last().map(|m| text[..m.start()].chars().count())
+    rx.find_iter(text)
+        .last()
+        .map(|m| text[..m.start()].chars().count())
 }
 
 pub(super) fn find_first_match(pattern: &str, text: &str) -> Option<usize> {

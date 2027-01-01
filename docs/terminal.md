@@ -37,6 +37,7 @@ half once, after terminal initialization. Other threads use its cancel handle.
 - The main inbox distinguishes keys, internal events, timers, server actions
   and versioned callbacks. Drain internal events only with other internal
   events, and callbacks only with other callbacks, deferring unrelated messages.
+  Timer and server messages acknowledge receipt to bound outstanding work.
   Input has a separate barrier: one read per permit, after start actions.
 - Each pane has a separate coalescing command inbox. Cancellation belongs to a
   specific request; quitting takes priority over a pending enqueue.
@@ -57,4 +58,9 @@ half once, after terminal initialization. Other threads use its cancel handle.
   `status.rs`: bounded state locking and status JSON.
 - `event_loop.rs`: startup, render worker, event batching and binding lifetime.
   `actions_*.rs`: action groups, including the loop closures local to them.
-- `../coordinator.rs`: the interactive portion of the Go `Run`.
+  An invocation carries its binding slot across `trigger`, `wait` and `rebind`
+  so cycling arguments do not mutate unrelated copies of identical actions.
+- `../coordinator.rs`: the interactive portion of the Go `Run`. Pass the
+  pattern that produced each result to `Terminal::update_list` so drawing
+  never consults a newer search's token cache. Expanded shells and environments
+  use `OsString`; the reader's current reload API is still UTF-8-only.

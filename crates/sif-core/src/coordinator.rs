@@ -2,6 +2,7 @@
 #![allow(dead_code, unused_variables)]
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::io;
 use std::sync::{Arc, Mutex};
 
@@ -23,7 +24,9 @@ pub fn run_interactive(opts: Options, native_pane: &NativePaneEnv) -> io::Result
     todo!("Run/interactive")
 }
 
-pub(crate) fn build_item_transformer(opts: &Options) -> impl for<'a> Fn(&'a Item) -> Cow<'a, [u8]> + '_ {
+pub(crate) fn build_item_transformer(
+    opts: &Options,
+) -> impl for<'a> Fn(&'a Item) -> Cow<'a, [u8]> + '_ {
     let accept = opts.accept_nth.as_ref().map(|make| make(&opts.delimiter));
     move |item| match &accept {
         Some(accept) => Cow::Owned(item.accept_nth(opts.ansi, &opts.delimiter, accept)),
@@ -56,6 +59,8 @@ struct Coordinator<'a> {
     excluded: Exclusions,
     applied_with_nth: Option<Arc<WithNthSpec>>,
     pattern_cache: PatternCache,
+    // MatchResult carries query and merger revision, but not the Pattern.
+    result_patterns: HashMap<(Revision, String), Arc<Pattern>>,
     chunk_cache: Arc<ChunkCache>,
     pattern_opts: PatternOptions,
     reading: bool,

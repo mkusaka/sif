@@ -34,11 +34,26 @@ pub struct Status {
     pub selected: Vec<StatusItem>,
 }
 
-pub(super) fn dump_item(item: Option<ItemRef<'_>>, ansi: bool, pattern: Option<&Pattern>, nth: &[Range], slab: &mut Slab, scratch: &mut Item) -> StatusItem {
-    let Some(item) = item else { return StatusItem::default(); };
-    let mut positions = match_for_display(item, pattern, nth, slab, scratch).positions.unwrap_or_default();
+pub(super) fn dump_item(
+    item: Option<ItemRef<'_>>,
+    ansi: bool,
+    pattern: Option<&Pattern>,
+    nth: &[Range],
+    slab: &mut Slab,
+    scratch: &mut Item,
+) -> StatusItem {
+    let Some(item) = item else {
+        return StatusItem::default();
+    };
+    let mut positions = match_for_display(item, pattern, nth, slab, scratch)
+        .positions
+        .unwrap_or_default();
     positions.sort_unstable();
-    StatusItem { index: item.index(), text: decode_runes(&item.as_bytes(ansi)).into_iter().collect(), positions }
+    StatusItem {
+        index: item.index(),
+        text: decode_runes(&item.as_bytes(ansi)).into_iter().collect(),
+        positions,
+    }
 }
 
 impl Terminal {
@@ -51,7 +66,9 @@ impl Terminal {
                 Err(TryLockError::WouldBlock) => (),
             }
             timeout = timeout.saturating_sub(interval);
-            if timeout.is_zero() { return None; }
+            if timeout.is_zero() {
+                return None;
+            }
             std::thread::sleep(interval);
         }
     }

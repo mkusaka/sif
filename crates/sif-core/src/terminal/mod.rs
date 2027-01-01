@@ -48,10 +48,12 @@ use crate::constants::{INITIAL_DELAY, INITIAL_DELAY_TAC, SLAB16_SIZE, SLAB32_SIZ
 use crate::events::{Event as CoreEvent, EventType as CoreEventType, ReloadCommand};
 use crate::history::History;
 use crate::options::{InfoStyle, NthTransform, Options, Printer, TrackOption};
-use crate::proxy::{NativeLabelSetter, NativePaneEnv, PaneZoomer, native_label_setter, new_pane_zoomer};
+use crate::proxy::{
+    NativeLabelSetter, NativePaneEnv, PaneZoomer, native_label_setter, new_pane_zoomer,
+};
 use crate::{Delimiter, Item, Merger, Range, Revision};
 
-use self::event_loop::{LoopChannels, LoopEvent};
+use self::event_loop::{ActionSlot, LoopChannels, LoopEvent};
 use self::exec::{Background, Become, CommandWait};
 use self::layout::{Borders, Labels, LayoutState, Windows};
 use self::list::{FocusedItem, ListCache, ListState, SelectedItem, WaitState};
@@ -80,7 +82,7 @@ struct Shared {
     executing: AtomicBool,
     become_slot: Mutex<Option<Become>>,
     cmd_wait: Arc<CommandWait>,
-    background: Background,
+    background: Arc<Background>,
 }
 
 struct Config {
@@ -123,7 +125,7 @@ struct State {
     sections: Sections,
     list: ListState,
     list_cache: ListCache,
-    last_list: ListState,
+    last_list: Option<ListState>,
     last_list_height: i32,
     selection: SelectionState,
     search: SearchState,
@@ -221,6 +223,7 @@ struct TrackingState {
 struct BindingState {
     keymap: Keymap,
     keymap_org: Keymap,
+    argument_overrides: HashMap<ActionSlot, String>,
     pressed: String,
     last_action: Action,
     last_key: String,
@@ -347,7 +350,10 @@ enum Req {
 }
 
 fn is_terminal_event(req: Req) -> bool {
-    matches!(req, Req::Close | Req::PrintQuery | Req::Become | Req::Quit | Req::Fatal)
+    matches!(
+        req,
+        Req::Close | Req::PrintQuery | Req::Become | Req::Quit | Req::Fatal
+    )
 }
 
 enum ReqEvent {
@@ -375,21 +381,31 @@ impl Shared {
 }
 
 fn trim_query(query: &str) -> Vec<char> {
-    query.chars().map(|c| if c == '\t' { ' ' } else { c }).collect()
+    query
+        .chars()
+        .map(|c| if c == '\t' { ' ' } else { c })
+        .collect()
 }
 
 fn may_trigger_preview(opts: &Options, secondary: bool) -> bool {
     use ActionType::*;
-    opts.listen_addr.is_some() || opts.keymap.values().flatten().any(|action| match action.t {
-        Preview | ChangePreview => action.preview2 == secondary,
-        ChangePreviewLabel | TransformPreviewLabel | BgTransformPreviewLabel => secondary && action.preview2,
-        Transform | BgTransform => true,
-        _ => false,
-    })
+    opts.listen_addr.is_some()
+        || opts.keymap.values().flatten().any(|action| match action.t {
+            Preview | ChangePreview => action.preview2 == secondary,
+            ChangePreviewLabel | TransformPreviewLabel | BgTransformPreviewLabel => {
+                secondary && action.preview2
+            }
+            Transform | BgTransform => true,
+            _ => false,
+        })
 }
 
 fn make_spinner(unicode: bool) -> Vec<String> {
-    let frames = if unicode { "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏" } else { "-\\|/-\\|/" };
+    let frames = if unicode {
+        "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+    } else {
+        "-\\|/-\\|/"
+    };
     frames.chars().map(|c| c.to_string()).collect()
 }
 
@@ -397,11 +413,16 @@ fn make_spinner(unicode: bool) -> Vec<String> {
 fn parse_spinner(text: &str, ambiguous: AmbiguousWidth) -> (Vec<String>, i32) {
     let frames: Vec<_> = sif_util::width::graphemes(text.as_bytes(), ambiguous).collect();
     let width = frames.iter().map(|&(_, width)| width).max().unwrap_or(0);
-    let frames = frames.into_iter().map(|(frame, frame_width)| {
-        let mut frame = std::str::from_utf8(frame).expect("grapheme in valid UTF-8").to_owned();
-        frame.extend(std::iter::repeat_n(' ', (width - frame_width) as usize));
-        frame
-    }).collect();
+    let frames = frames
+        .into_iter()
+        .map(|(frame, frame_width)| {
+            let mut frame = std::str::from_utf8(frame)
+                .expect("grapheme in valid UTF-8")
+                .to_owned();
+            frame.extend(std::iter::repeat_n(' ', (width - frame_width) as usize));
+            frame
+        })
+        .collect();
     (frames, width)
 }
 
@@ -431,25 +452,54 @@ impl Terminal {
         output: Option<Box<dyn io::Write + Send>>,
     ) -> io::Result<Self> {
         let primary = !opts.preview.command.is_empty() || may_trigger_preview(opts, false);
-        let secondary = !opts.preview2.command.is_empty() || !opts.preview2_label.label.is_empty() || may_trigger_preview(opts, true);
-        let fullscreen = !opts.height.auto && (opts.height.size == 0.0 || opts.height.percent && opts.height.size == 100.0);
+        let secondary = !opts.preview2.command.is_empty()
+            || !opts.preview2_label.label.is_empty()
+            || may_trigger_preview(opts, true);
+        let fullscreen = !opts.height.auto
+            && (opts.height.size == 0.0 || opts.height.percent && opts.height.size == 100.0);
         let metrics = TextMetrics::new(opts.tabstop, opts.ambidouble);
         let borders = Borders::new(opts, fullscreen, metrics);
         let mut theme = opts.theme.unwrap_or(sif_tui::NO_COLOR_THEME);
-        let base_theme = opts.base_theme.as_ref().unwrap_or_else(|| sif_tui::light_unix::default_theme());
+        let base_theme = opts
+            .base_theme
+            .as_ref()
+            .unwrap_or_else(|| sif_tui::light_unix::default_theme());
         let palette = sif_tui::init_theme(
-            &mut theme, base_theme, opts.bold, opts.black, opts.input_border_shape.visible(),
+            &mut theme,
+            base_theme,
+            opts.bold,
+            opts.black,
+            opts.input_border_shape.visible(),
             opts.header_border_shape.visible() || opts.header_lines_shape.visible(),
-            borders.header == sif_tui::BorderShape::Inline || borders.header_lines == sif_tui::BorderShape::Inline,
+            borders.header == sif_tui::BorderShape::Inline
+                || borders.header_lines == sif_tui::BorderShape::Inline,
             borders.footer == sif_tui::BorderShape::Inline,
         );
         let input_file = tty_in.try_clone()?;
         let height = layout::initial_height_fn(opts, primary, fullscreen);
         let (mut renderer, input) = match output {
-            Some(out) => LightRenderer::with_output(input_file, out, theme, palette.clone(), opts.mouse,
-                opts.tabstop, opts.clear_on_exit, fullscreen, height),
-            None => sif_tui::new_light_renderer(&opts.tty_default, input_file, theme, palette.clone(),
-                opts.mouse, opts.tabstop, opts.clear_on_exit, fullscreen, height),
+            Some(out) => LightRenderer::with_output(
+                input_file,
+                out,
+                theme,
+                palette.clone(),
+                opts.mouse,
+                opts.tabstop,
+                opts.clear_on_exit,
+                fullscreen,
+                height,
+            ),
+            None => sif_tui::new_light_renderer(
+                &opts.tty_default,
+                input_file,
+                theme,
+                palette.clone(),
+                opts.mouse,
+                opts.tabstop,
+                opts.clear_on_exit,
+                fullscreen,
+                height,
+            ),
         };
         if opts.inputless {
             renderer.hide_cursor();
@@ -457,32 +507,75 @@ impl Terminal {
         let has = |ty: EventType| opts.keymap.contains_key(&ty.into());
         let channels = LoopChannels::new();
         let config = Config {
-            init_delay: if opts.sync { Duration::ZERO } else if opts.tac { INITIAL_DELAY_TAC } else { INITIAL_DELAY },
+            init_delay: if opts.sync {
+                Duration::ZERO
+            } else if opts.tac {
+                INITIAL_DELAY_TAC
+            } else {
+                INITIAL_DELAY
+            },
             has_start_actions: has(EventType::Start),
             has_load_actions: has(EventType::Load),
             has_result_actions: has(EventType::Result) || has(EventType::ResultFinal),
             has_focus_actions: has(EventType::Focus),
-            has_resize_actions: opts.keymap.get(&EventType::Resize.into()).is_some_and(|keys| !keys.is_empty())
-                || opts.expect.get(&EventType::Resize.into()).is_some_and(|key| !key.is_empty()),
+            has_resize_actions: opts
+                .keymap
+                .get(&EventType::Resize.into())
+                .is_some_and(|keys| !keys.is_empty())
+                || opts
+                    .expect
+                    .get(&EventType::Resize.into())
+                    .is_some_and(|key| !key.is_empty()),
             fullscreen,
-            listen_addr: opts.listen_addr.clone(), listen_unsafe: opts.r#unsafe,
-            tty_default: opts.tty_default.clone(), tty_in, proxy_script: opts.proxy_script.clone(),
-            clean_exit: opts.clear_on_exit, print_query: opts.print_query, print_sep: opts.print_sep.clone(),
-            executor, delimiter: opts.delimiter.clone(), ansi: opts.ansi,
+            listen_addr: opts.listen_addr.clone(),
+            listen_unsafe: opts.r#unsafe,
+            tty_default: opts.tty_default.clone(),
+            tty_in,
+            proxy_script: opts.proxy_script.clone(),
+            clean_exit: opts.clear_on_exit,
+            print_query: opts.print_query,
+            print_sep: opts.print_sep.clone(),
+            executor,
+            delimiter: opts.delimiter.clone(),
+            ansi: opts.ansi,
             tmux: std::env::var_os("TMUX").is_some_and(|value| !value.is_empty()),
-            metrics, expect: opts.expect.clone(), set_native_label: native_label_setter(native_pane),
+            metrics,
+            expect: opts.expect.clone(),
+            set_native_label: native_label_setter(native_pane),
         };
         let init = config.has_start_actions;
         let cancel_input = input.cancel_handle();
         let terminal = Self(Arc::new(Shared {
-            config, ui: Mutex::new(()), req_box: Arc::new(EventBox::new()), event_box, channels,
-            input: Mutex::new(Some(input)), cancel_input, running: AtomicBool::new(true),
-            executing: AtomicBool::new(false), become_slot: Mutex::new(None),
-            cmd_wait: Arc::new(CommandWait::default()), background: Background::default(),
-            state: Mutex::new(State::new(opts, renderer, theme, palette, borders, metrics, printer, primary, secondary, new_pane_zoomer(native_pane))?),
+            config,
+            ui: Mutex::new(()),
+            req_box: Arc::new(EventBox::new()),
+            event_box,
+            channels,
+            input: Mutex::new(Some(input)),
+            cancel_input,
+            running: AtomicBool::new(true),
+            executing: AtomicBool::new(false),
+            become_slot: Mutex::new(None),
+            cmd_wait: Arc::new(CommandWait::default()),
+            background: Arc::new(Background::default()),
+            state: Mutex::new(State::new(
+                opts,
+                renderer,
+                theme,
+                palette,
+                borders,
+                metrics,
+                printer,
+                primary,
+                secondary,
+                new_pane_zoomer(native_pane),
+            )?),
         }));
         if init {
-            terminal.0.channels.send(LoopEvent::Internal(EventType::Start.as_event()));
+            terminal
+                .0
+                .channels
+                .send(LoopEvent::Internal(EventType::Start.as_event()));
         }
         Ok(terminal)
     }
@@ -515,65 +608,156 @@ impl Terminal {
 
 impl Config {
     fn defer_activation(&self) -> bool {
-        self.init_delay.is_zero() && (self.has_start_actions || self.has_load_actions || self.has_result_actions || self.has_focus_actions)
+        self.init_delay.is_zero()
+            && (self.has_start_actions
+                || self.has_load_actions
+                || self.has_result_actions
+                || self.has_focus_actions)
     }
 }
 
 impl State {
     fn new(
-        opts: &Options, renderer: LightRenderer, theme: ColorTheme, palette: Palette,
-        borders: Borders, metrics: TextMetrics, printer: Printer, primary: bool, secondary: bool, pane_zoom: Option<Box<dyn PaneZoomer>>,
+        opts: &Options,
+        renderer: LightRenderer,
+        theme: ColorTheme,
+        palette: Palette,
+        borders: Borders,
+        metrics: TextMetrics,
+        printer: Printer,
+        primary: bool,
+        secondary: bool,
+        pane_zoom: Option<Box<dyn PaneZoomer>>,
     ) -> io::Result<Self> {
         let text = trim_query(&opts.query);
         let history = opts.history.clone();
         let (spinner, spinner_width) = opts.spinner.as_ref().map_or_else(
-            || (make_spinner(opts.unicode), 1), |spinner| parse_spinner(spinner, metrics.ambiguous));
-        let (word_rubout, word_next) = if opts.file_word { (r"/[^/]", r"[^/]/|(.$)") }
-            else { (r"[^\pL\pN][\pL\pN]", r"[\pL\pN][^\pL\pN]|(.$)") };
+            || (make_spinner(opts.unicode), 1),
+            |spinner| parse_spinner(spinner, metrics.ambiguous),
+        );
+        let (word_rubout, word_next) = if opts.file_word {
+            (r"/[^/]", r"[^/]/|(.$)")
+        } else {
+            (r"[^\pL\pN][\pL\pN]", r"[\pL\pN][^\pL\pN]|(.$)")
+        };
         let merger = Arc::new(Merger::empty(Revision::default()));
         let decorations = Decorations::new(opts, metrics, &palette);
         let previews = Previews::new(opts, &palette, metrics, &decorations, primary, secondary);
         let labels = Labels::new(opts, &palette, metrics);
         let prompt = render::parse_prompt(&opts.prompt, palette.col_prompt, metrics);
         Ok(Self {
-            renderer, windows: Windows::default(), theme, palette, metrics, borders, labels,
-            layout: LayoutState::new(opts), decorations, previews,
+            renderer,
+            windows: Windows::default(),
+            theme,
+            palette,
+            metrics,
+            borders,
+            labels,
+            layout: LayoutState::new(opts),
+            decorations,
+            previews,
             input: InputState {
-                cx: text.len(), text, override_query: None, xoffset: 0, yanked: Vec::new(),
-                paused: opts.phony, inputless: opts.inputless, ghost: opts.ghost.clone(),
-                prompt_string: opts.prompt.clone(), prompt,
-                query_len: [0; 2], word_rubout, word_next,
+                cx: text.len(),
+                text,
+                override_query: None,
+                xoffset: 0,
+                yanked: Vec::new(),
+                paused: opts.phony,
+                inputless: opts.inputless,
+                ghost: opts.ghost.clone(),
+                prompt_string: opts.prompt.clone(),
+                prompt,
+                query_len: [0; 2],
+                word_rubout,
+                word_next,
                 sub_word_rubout: r"[a-z][A-Z]|[^\pL\pN][\pL\pN]",
-                sub_word_next: r"[a-z][A-Z]|[\pL\pN][^\pL\pN]|(.$)", history,
+                sub_word_next: r"[a-z][A-Z]|[\pL\pN][^\pL\pN]|(.$)",
+                history,
             },
-            info: InfoState { command: opts.info_command.clone(), style: opts.info_style,
-                prefix: opts.info_prefix.clone(), spinner, spinner_width, count: 0, progress: 0,
-                reading: true, reading_sync: false, failed: None },
-            sections: Sections { header_visible: true, header_first: opts.header_first,
-                header_lines: opts.header_lines.max(0) as usize, header: Vec::new(), header0: opts.header.clone(),
-                footer: opts.footer.clone(), click_header: None, click_footer: None },
-            list: ListState::new(Arc::clone(&merger), opts), last_list: ListState::new(Arc::clone(&merger), opts),
-            last_list_height: 0, list_cache: ListCache::default(),
-            selection: SelectionState { multi: opts.multi.max(0) as usize, target_index: None,
-                pending: HashMap::new(), version: 0 },
+            info: InfoState {
+                command: opts.info_command.clone(),
+                style: opts.info_style,
+                prefix: opts.info_prefix.clone(),
+                spinner,
+                spinner_width,
+                count: 0,
+                progress: 0,
+                reading: true,
+                reading_sync: false,
+                failed: None,
+            },
+            sections: Sections {
+                header_visible: true,
+                header_first: opts.header_first,
+                header_lines: opts.header_lines.max(0) as usize,
+                header: Vec::new(),
+                header0: opts.header.clone(),
+                footer: opts.footer.clone(),
+                click_header: None,
+                click_footer: None,
+            },
+            list: ListState::new(Arc::clone(&merger), opts),
+            last_list: None,
+            last_list_height: 0,
+            list_cache: ListCache::default(),
+            selection: SelectionState {
+                multi: opts.multi.max(0) as usize,
+                target_index: None,
+                pending: HashMap::new(),
+                version: 0,
+            },
             search: SearchState {
-                sort: opts.sort > 0, toggle_sort: opts.toggle_sort, result_query: String::new(),
-                nth: opts.nth.clone(), nth_current: opts.nth.clone(),
-                with_nth_default: opts.with_nth_expr.clone(), with_nth_expr: opts.with_nth_expr.clone(),
-                with_nth_enabled: opts.with_nth.is_some(), excluded: Exclusions::default(),
-                revision: Revision::default(), before_with_nth: None, pass_merger: merger,
-                trigger_load: false, pending_req_list: false,
-                slab: Slab::new(SLAB16_SIZE, SLAB32_SIZE), match_scratch: Item::default(),
+                sort: opts.sort > 0,
+                toggle_sort: opts.toggle_sort,
+                result_query: String::new(),
+                nth: opts.nth.clone(),
+                nth_current: opts.nth.clone(),
+                with_nth_default: opts.with_nth_expr.clone(),
+                with_nth_expr: opts.with_nth_expr.clone(),
+                with_nth_enabled: opts.with_nth.is_some(),
+                excluded: Exclusions::default(),
+                revision: Revision::default(),
+                before_with_nth: None,
+                pass_merger: merger,
+                trigger_load: false,
+                pending_req_list: false,
+                slab: Slab::new(SLAB16_SIZE, SLAB32_SIZE),
+                match_scratch: Item::default(),
             },
-            tracking: TrackingState { track: opts.track, id_nth: opts.id_nth.clone(), key: Vec::new(),
-                blocked: false, sync: false, key_cache: HashMap::new(), last_focus: FocusedItem::default() },
-            wait: WaitState { searching: true, ..WaitState::default() }, suppress: true,
-            binding: BindingState { keymap: opts.keymap.clone(), keymap_org: opts.keymap.clone(),
-                pressed: String::new(), last_action: Action::new(ActionType::Start), last_key: String::new(),
-                last_activity: Instant::now(), jumping: JumpMode::Disabled, jump_labels: opts.jump_labels.clone() },
-            output: OutputState { printer, print_queue: Vec::new(),
-                accept_nth: opts.accept_nth.as_ref().map(|make| make(&opts.delimiter)) },
-            term_size: TermSize::default(), listen_port: None, listener: None, pane_zoom,
+            tracking: TrackingState {
+                track: opts.track,
+                id_nth: opts.id_nth.clone(),
+                key: Vec::new(),
+                blocked: false,
+                sync: false,
+                key_cache: HashMap::new(),
+                last_focus: FocusedItem::default(),
+            },
+            wait: WaitState {
+                searching: true,
+                ..WaitState::default()
+            },
+            suppress: true,
+            binding: BindingState {
+                keymap: opts.keymap.clone(),
+                keymap_org: opts.keymap.clone(),
+                argument_overrides: HashMap::new(),
+                pressed: String::new(),
+                last_action: Action::new(ActionType::Start),
+                last_key: String::new(),
+                last_activity: Instant::now(),
+                jumping: JumpMode::Disabled,
+                jump_labels: opts.jump_labels.clone(),
+            },
+            output: OutputState {
+                printer,
+                print_queue: Vec::new(),
+                accept_nth: opts.accept_nth.as_ref().map(|make| make(&opts.delimiter)),
+            },
+            term_size: TermSize::default(),
+            listen_port: None,
+            listener: None,
+            pane_zoom,
         })
     }
 }
@@ -613,8 +797,16 @@ impl std::ops::Deref for LockedState<'_> {
 #[cfg(test)]
 fn test_terminal(mut opts: Options) -> Terminal {
     crate::options::post_process_options(&mut opts);
-    Terminal::with_tty(&opts, Arc::new(CoordinatorEvents::new()), Arc::new(Executor::new("sh -c")),
-        Box::new(|_| {}), &NativePaneEnv::default(), File::open("/dev/null").unwrap(), Some(Box::new(io::sink()))).unwrap()
+    Terminal::with_tty(
+        &opts,
+        Arc::new(CoordinatorEvents::new()),
+        Arc::new(Executor::new("sh -c")),
+        Box::new(|_| {}),
+        &NativePaneEnv::default(),
+        File::open("/dev/null").unwrap(),
+        Some(Box::new(io::sink())),
+    )
+    .unwrap()
 }
 
 impl std::ops::DerefMut for LockedState<'_> {

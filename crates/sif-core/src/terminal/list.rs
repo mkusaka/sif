@@ -9,13 +9,13 @@ use std::time::Instant;
 use sif_tui::{Renderer, Window};
 use sif_util::util::constrain;
 
-use crate::actions::Action;
 use crate::constants::PROGRESS_MIN_DURATION;
 use crate::options::{LayoutType, Options};
 use crate::pattern::Pattern;
 use crate::tokenizer::{join_tokens, strip_last_delimiter, tokenize, transform};
 use crate::{Chunk, Item, ItemRef, MatchResult, Merger, Range, RankedItem};
 
+use super::event_loop::Invocation;
 use super::layout::WindowId;
 use super::{Config, Req, Shared, State, Terminal};
 
@@ -30,16 +30,28 @@ pub(super) struct OwnedItemRef {
 impl OwnedItemRef {
     pub fn new(merger: &Merger, item: ItemRef<'_>) -> Self {
         let chunk = Arc::clone(&merger.chunks[item.rank.chunk as usize]);
-        debug_assert!(std::ptr::eq(item.item, &chunk.items()[item.rank.item as usize]));
-        Self { chunk, rank: item.rank }
+        debug_assert!(std::ptr::eq(
+            item.item,
+            &chunk.items()[item.rank.item as usize]
+        ));
+        Self {
+            chunk,
+            rank: item.rank,
+        }
     }
 
     pub fn single(item: Item) -> Self {
-        Self { chunk: Arc::new(Chunk::new(vec![item])), rank: RankedItem::default() }
+        Self {
+            chunk: Arc::new(Chunk::new(vec![item])),
+            rank: RankedItem::default(),
+        }
     }
 
     pub fn as_ref(&self) -> ItemRef<'_> {
-        ItemRef { item: &self.chunk.items()[self.rank.item as usize], rank: self.rank }
+        ItemRef {
+            item: &self.chunk.items()[self.rank.item as usize],
+            rank: self.rank,
+        }
     }
 }
 
@@ -59,7 +71,7 @@ pub(super) struct FocusedItem {
 pub(super) struct WaitState {
     pub blocked: bool,
     pub blocked_at: Option<Instant>,
-    pub pending: Vec<Action>,
+    pub pending: Vec<Invocation>,
     pub searching: bool,
 }
 
@@ -79,8 +91,16 @@ pub(super) struct ListState {
 
 impl ListState {
     pub fn new(merger: Arc<Merger>, opts: &Options) -> Self {
-        Self { result_merger: Arc::clone(&merger), merger, display_pattern: None,
-            match_map: HashMap::new(), selected: HashMap::new(), raw: opts.raw, cy: 0, offset: 0 }
+        Self {
+            result_merger: Arc::clone(&merger),
+            merger,
+            display_pattern: None,
+            match_map: HashMap::new(),
+            selected: HashMap::new(),
+            raw: opts.raw,
+            cy: 0,
+            offset: 0,
+        }
     }
 
     pub fn current_item(&self) -> Option<ItemRef<'_>> {
@@ -92,11 +112,13 @@ impl ListState {
     }
 
     pub fn current_owned_item(&self) -> Option<OwnedItemRef> {
-        self.current_item().map(|item| OwnedItemRef::new(&self.merger, item))
+        self.current_item()
+            .map(|item| OwnedItemRef::new(&self.merger, item))
     }
 
     pub fn is_current_item_match(&self) -> bool {
-        self.current_item().is_some_and(|item| !self.raw || self.is_item_match(item))
+        self.current_item()
+            .is_some_and(|item| !self.raw || self.is_item_match(item))
     }
 
     pub fn is_item_match(&self, item: ItemRef<'_>) -> bool {
@@ -152,33 +174,60 @@ pub(super) struct LineMeasure {
 }
 
 pub(super) fn get_scrollbar(per_line: i32, total: i32, height: i32, offset: i32) -> (i32, i32) {
-    if total == 0 || total * per_line <= height { return (0, 0); }
+    if total == 0 || total * per_line <= height {
+        return (0, 0);
+    }
     let length = (height * height / (total * per_line)).max(1);
-    let start = if total == height { 0 } else { (height - length).min((height * per_line - length) * offset / (total * per_line - height)) };
+    let start = if total == height {
+        0
+    } else {
+        (height - length).min((height * per_line - length) * offset / (total * per_line - height))
+    };
     (length, start)
 }
 
 impl ListCache {
-    pub fn num_item_lines(&mut self, item: ItemRef<'_>, at_most: i32, measure: LineMeasure) -> (i32, bool) {
+    pub fn num_item_lines(
+        &mut self,
+        item: ItemRef<'_>,
+        at_most: i32,
+        measure: LineMeasure,
+    ) -> (i32, bool) {
         todo!("numItemLines")
     }
 }
 
 impl State {
     pub fn bar_col(&self) -> i32 {
-        i32::from(!self.decorations.scrollbar.is_empty() || self.borders.list.has_right()
-            || self.borders.outer.has_right() || self.has_preview_window_on_right())
+        i32::from(
+            !self.decorations.scrollbar.is_empty()
+                || self.borders.list.has_right()
+                || self.borders.outer.has_right()
+                || self.has_preview_window_on_right(),
+        )
     }
 
     pub fn wrap_cols(&self) -> i32 {
-        if !self.decorations.wrap { return 0; }
-        (self.windows.get(WindowId::List).width() - self.decorations.pointer_len - self.decorations.marker_len - self.bar_col()).max(1)
+        if !self.decorations.wrap {
+            return 0;
+        }
+        (self.windows.get(WindowId::List).width()
+            - self.decorations.pointer_len
+            - self.decorations.marker_len
+            - self.bar_col())
+        .max(1)
     }
 
     pub fn line_measure(&self) -> LineMeasure {
-        LineMeasure { wrap: self.decorations.wrap, wrap_word: self.decorations.wrap_word,
-            wrap_cols: self.wrap_cols(), multi_line: self.decorations.multi_line, gap: self.decorations.gap,
-            wrap_sign_width: self.decorations.wrap_sign_width, tabstop: self.metrics.tabstop }
+        LineMeasure {
+            wrap: self.decorations.wrap,
+            wrap_word: self.decorations.wrap_word,
+            wrap_cols: self.wrap_cols(),
+            multi_line: self.decorations.multi_line,
+            gap: self.decorations.gap,
+            wrap_sign_width: self.decorations.wrap_sign_width,
+            tabstop: self.metrics.tabstop,
+        }
     }
 
     pub fn clear_num_lines_cache(&mut self) {
@@ -190,7 +239,12 @@ impl State {
     }
 
     pub fn get_scrollbar(&mut self) -> (i32, i32) {
-        get_scrollbar(self.avg_num_lines(), self.list.merger.len() as i32, self.max_items(), self.list.offset)
+        get_scrollbar(
+            self.avg_num_lines(),
+            self.list.merger.len() as i32,
+            self.max_items(),
+            self.list.offset,
+        )
     }
 
     pub fn search_input(&self) -> (bool, &[char]) {
@@ -222,15 +276,24 @@ impl State {
 
     pub fn filter_selected(&mut self) {
         let before = self.list.selected.len();
-        self.list.selected.retain(|index, _| self.list.match_map.contains_key(index));
+        self.list
+            .selected
+            .retain(|index, _| self.list.match_map.contains_key(index));
         self.selection.version += (before - self.list.selected.len()) as i64;
     }
 
     pub fn select_item(&mut self, item: OwnedItemRef) -> bool {
-        if self.list.selected.len() >= self.selection.multi { return false; }
-        if let std::collections::hash_map::Entry::Vacant(entry) = self.list.selected.entry(item.as_ref().index()) {
+        if self.list.selected.len() >= self.selection.multi {
+            return false;
+        }
+        if let std::collections::hash_map::Entry::Vacant(entry) =
+            self.list.selected.entry(item.as_ref().index())
+        {
             self.selection.version += 1;
-            entry.insert(SelectedItem { order: self.selection.version, item });
+            entry.insert(SelectedItem {
+                order: self.selection.version,
+                item,
+            });
         }
         true
     }
@@ -248,17 +311,24 @@ impl State {
         if self.list.selected.contains_key(&index) {
             self.deselect_item(index);
             true
-        } else { false }
+        } else {
+            false
+        }
     }
 
     pub fn toggle_item(&mut self, item: OwnedItemRef) -> bool {
         let index = item.as_ref().index();
-        if !self.deselect_item_changed(index) { return self.select_item(item); }
+        if !self.deselect_item_changed(index) {
+            return self.select_item(item);
+        }
         true
     }
 
     pub fn current_focus(&self) -> FocusedItem {
-        FocusedItem { major: self.search.revision.major, item: self.list.current_owned_item() }
+        FocusedItem {
+            major: self.search.revision.major,
+            item: self.list.current_owned_item(),
+        }
     }
 
     pub fn update_focus(&mut self, config: &Config) -> bool {
@@ -267,9 +337,14 @@ impl State {
         let current = &self.tracking.last_focus;
         match (&current.item, &last.item) {
             (None, None) => false,
-            (Some(a), Some(b)) if current.major == last.major => a.as_ref().index() != b.as_ref().index(),
-            (Some(a), Some(b)) => self.tracking.id_nth.is_empty()
-                || track_key_for(a.as_ref(), &self.tracking.id_nth, config) != track_key_for(b.as_ref(), &self.tracking.id_nth, config),
+            (Some(a), Some(b)) if current.major == last.major => {
+                a.as_ref().index() != b.as_ref().index()
+            }
+            (Some(a), Some(b)) => {
+                self.tracking.id_nth.is_empty()
+                    || track_key_for(a.as_ref(), &self.tracking.id_nth, config)
+                        != track_key_for(b.as_ref(), &self.tracking.id_nth, config)
+            }
             _ => true,
         }
     }
@@ -279,19 +354,25 @@ impl State {
             self.tracking.blocked = false;
             self.tracking.key.clear();
             self.tracking.key_cache.clear();
-            if !self.input.inputless && !self.wait_feedback() { self.renderer.show_cursor(); }
+            if !self.input.inputless && !self.wait_feedback() {
+                self.renderer.show_cursor();
+            }
         }
     }
 
     pub fn unblock_wait(&mut self) {
         self.wait.blocked = false;
-        if !self.input.inputless && !self.tracking.blocked { self.renderer.show_cursor(); }
+        if !self.input.inputless && !self.tracking.blocked {
+            self.renderer.show_cursor();
+        }
     }
 
     pub fn cancel_wait(&mut self) {
         self.unblock_wait();
         self.wait.pending.clear();
-        for pane in self.previews.iter_mut() { pane.refresh_on_wait = false; }
+        for pane in self.previews.iter_mut() {
+            pane.refresh_on_wait = false;
+        }
     }
 
     pub fn list_held(&self) -> bool {
@@ -299,7 +380,11 @@ impl State {
     }
 
     pub fn wait_feedback(&self) -> bool {
-        self.wait.blocked && self.wait.blocked_at.is_some_and(|at| at.elapsed() > PROGRESS_MIN_DURATION)
+        self.wait.blocked
+            && self
+                .wait
+                .blocked_at
+                .is_some_and(|at| at.elapsed() > PROGRESS_MIN_DURATION)
     }
 
     pub fn constrain(&mut self) {
@@ -307,12 +392,19 @@ impl State {
     }
 
     pub fn vmove(&mut self, offset: i32, allow_cycle: bool) -> bool {
-        let offset = if self.layout.kind == LayoutType::Default { offset } else { -offset };
+        let offset = if self.layout.kind == LayoutType::Default {
+            offset
+        } else {
+            -offset
+        };
         let mut destination = self.list.cy + offset;
         if self.decorations.cycle && allow_cycle {
             let last = self.list.merger.len() as i32 - 1;
-            if destination > last && self.list.cy == last { destination = 0; }
-            else if destination < 0 && self.list.cy == 0 { destination = last; }
+            if destination > last && self.list.cy == last {
+                destination = 0;
+            } else if destination < 0 && self.list.cy == 0 {
+                destination = last;
+            }
         }
         self.vset(destination)
     }
@@ -333,7 +425,15 @@ impl State {
 }
 
 fn section_lines(text: &str) -> Vec<String> {
-    if text.is_empty() { Vec::new() } else { text.strip_suffix('\n').unwrap_or(text).split('\n').map(str::to_owned).collect() }
+    if text.is_empty() {
+        Vec::new()
+    } else {
+        text.strip_suffix('\n')
+            .unwrap_or(text)
+            .split('\n')
+            .map(str::to_owned)
+            .collect()
+    }
 }
 
 pub(super) fn track_key_for(item: ItemRef<'_>, nth: &[Range], config: &Config) -> Vec<u8> {
@@ -342,7 +442,7 @@ pub(super) fn track_key_for(item: ItemRef<'_>, nth: &[Range], config: &Config) -
     strip_last_delimiter(&joined, &config.delimiter).to_vec()
 }
 
-pub(super) fn block_wait(shared: &Shared, state: &mut State, pending: &[Action]) {
+pub(super) fn block_wait(shared: &Shared, state: &mut State, pending: &[Invocation]) {
     todo!("blockWait")
 }
 
@@ -371,7 +471,9 @@ impl Terminal {
         let suppressed = state.suppress;
         drop(state);
         self.0.request(Req::Info);
-        if suppressed && final_ && !self.defer_activation() { self.0.request(Req::Activate); }
+        if suppressed && final_ && !self.defer_activation() {
+            self.0.request(Req::Activate);
+        }
     }
 
     pub fn update_header(&self, mut header: Vec<Item>) {
@@ -389,7 +491,9 @@ impl Terminal {
         let progress = (progress * 100.0) as i32;
         let changed = std::mem::replace(&mut state.info.progress, progress) != progress;
         drop(state);
-        if changed { self.0.request(Req::Info); }
+        if changed {
+            self.0.request(Req::Info);
+        }
     }
 
     /// The coordinator supplies the pattern that produced this result, not a

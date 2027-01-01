@@ -1,7 +1,7 @@
 use crate::actions::Action;
 
-use super::event_loop::EventLoop;
 use super::Req;
+use super::event_loop::EventLoop;
 
 impl EventLoop<'_> {
     /// List motion, selection, sorting, tracking and exclusions.
@@ -10,7 +10,9 @@ impl EventLoop<'_> {
     }
 
     pub fn toggle(&mut self) -> bool {
-        if let Some(current) = self.locked.list.current_owned_item() && self.locked.toggle_item(current) {
+        if let Some(current) = self.locked.list.current_owned_item()
+            && self.locked.toggle_item(current)
+        {
             self.req(&[Req::Info]);
             return true;
         }

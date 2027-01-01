@@ -21,7 +21,13 @@ fn next_value() {
         ("bad|a", "a", "a", "bad|a"),
         ("bad", "x", "bad", "bad"),
         ("b|a|c|a", "a", "b", "a|c|a|b"),
-    ] { assert_eq!(pick(expr, |v| v == current, Some(&|v| v != "bad")), (want, rotated.into()), "{expr}, {current}"); }
+    ] {
+        assert_eq!(
+            pick(expr, |v| v == current, Some(&|v| v != "bad")),
+            (want, rotated.into()),
+            "{expr}, {current}"
+        );
+    }
 }
 
 #[test]
