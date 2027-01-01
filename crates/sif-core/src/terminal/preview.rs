@@ -556,6 +556,7 @@ impl State {
             metrics: self.metrics,
             term_size: self.term_size,
             unicode: self.layout.unicode,
+            colored: self.theme.colored,
             tmux,
             scrollbar: !self.decorations.scrollbar.is_empty(),
             info_color: self.palette.col_info,
