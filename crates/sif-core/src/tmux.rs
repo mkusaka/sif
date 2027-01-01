@@ -379,7 +379,6 @@ fn run_tmux_floating_pane(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
 
     #[test]
     fn escape_tmux_format() {
