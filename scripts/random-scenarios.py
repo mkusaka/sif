@@ -104,7 +104,7 @@ def scenario(rng):
     maybe(.15, '--highlight-line')
     maybe(.25, *[f'--color={spec}' for spec in COLORS])
     maybe(.05, '--no-color', '--no-bold', '--no-unicode')
-    maybe(.2, '--height=40%', '--height=~90%', '--height=12', '--height=-3', '--height=5')
+    maybe(.3, '--height=40%', '--height=~90%', '--height=~50%', '--height=12', '--height=-3', '--height=5')
     maybe(.15, '--scrollbar=|', '--scrollbar=ab', '--no-scrollbar')
     maybe(.5, '--ansi')
     if rng.random() < .25:
@@ -145,9 +145,9 @@ def scenario(rng):
     steps = []
     for _ in range(rng.randint(8, 20)):
         kind = rng.random()
-        if kind < .06:
+        if kind < .1:
             steps.append('@' + rng.choice(['80x24', '60x15', '40x10', '99x40', '30x24', '80x12', '15x10']))
-        elif kind < .14:
+        elif kind < .18:
             # Button 0 is left, 2 right, 64 and 65 the wheel; 4 is shift, 32 a drag.
             button, x, y = rng.choice([0, 0, 0, 2, 4, 64, 65, 68]), rng.randint(1, 80), rng.randint(1, 24)
             steps.append(f'mouse:{button}:{x}:{y}:M')
