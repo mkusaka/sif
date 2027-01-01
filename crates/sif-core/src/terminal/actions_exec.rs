@@ -124,6 +124,14 @@ impl EventLoop<'_> {
         if (ActionType::BgTransform as usize..=ActionType::BgTransformSearch as usize)
             .contains(&(action.t as usize))
         {
+            // The output can contain actions such as put, which belong to the key that started the
+            // command, not to whatever the loop is handling when the output arrives.
+            let origin = self.event;
+            let callback: CaptureCallback = Box::new(move |event_loop, output| {
+                let current = std::mem::replace(&mut event_loop.event, origin);
+                callback(event_loop, output);
+                event_loop.event = current;
+            });
             self.locked.capture_async(action, first_line_only, callback);
         } else if (ActionType::Transform as usize..=ActionType::TransformSearch as usize)
             .contains(&(action.t as usize))

@@ -669,11 +669,13 @@ impl PaneShared {
             let (mut child, reader, _ticket) = match started {
                 Ok(started) => started,
                 Err(err) => {
+                    let shell = request.command.executor.shell().display();
+                    let message = format!("failed to run {shell}: {err}");
                     send(
                         false,
                         PreviewResult {
                             version,
-                            lines: Arc::from([Arc::from(err.to_string().into_bytes())]),
+                            lines: Arc::from([Arc::from(message.into_bytes())]),
                             ..PreviewResult::default()
                         },
                     );
