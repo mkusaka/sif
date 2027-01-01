@@ -138,7 +138,7 @@ pub fn run_interactive(mut opts: Options, native_pane: &NativePaneEnv) -> io::Re
         ..PatternOptions::default()
     };
     pattern_opts.set_criteria(opts.criteria.clone());
-    let matcher = Matcher::new(opts.tac, opts.threads.max(1) as usize, Arc::clone(&events));
+    let matcher = Matcher::new(opts.tac, opts.threads.max(0) as usize, Arc::clone(&events));
     let height_unknown = opts.height.auto;
     let max_fit = if height_unknown {
         terminal.max_fit_and_pad().0.max(0) as usize
