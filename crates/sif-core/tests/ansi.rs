@@ -578,3 +578,11 @@ fn colors_are_set_and_reset_one_by_one() {
         assert_eq!(colors(code), expected, "{code}");
     }
 }
+
+#[test]
+fn removing_a_sequence_can_join_invalid_bytes() {
+    // The offsets count both bytes, as in Go.
+    let (text, spans, _) = extract(b"\x1b[31ma\xc7\x0e\xbd", None, None);
+    assert_eq!(*text, *"a\u{1fd}".as_bytes());
+    assert_eq!(spans.last().unwrap().offset, [0, 3]);
+}

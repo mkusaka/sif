@@ -6,10 +6,12 @@ use sif_core::ansi::{extract_color, strip_ansi};
 fuzz_target!(|data: &[u8]| {
     let (plain, spans, _) = extract_color(data, None, None);
     assert_eq!(plain, strip_ansi(data));
-    let len = plain
-        .utf8_chunks()
-        .map(|c| c.valid().chars().count() + c.invalid().len())
-        .sum::<usize>();
+    // As in Go, runes are counted before a sequence is removed between them. Two
+    // invalid parts can then join into one rune, so only valid input has a tight bound.
+    let len = match std::str::from_utf8(data) {
+        Ok(_) => String::from_utf8_lossy(&plain).chars().count(),
+        Err(_) => plain.len(),
+    };
     assert!(
         spans
             .iter()

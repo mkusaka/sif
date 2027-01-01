@@ -270,14 +270,20 @@ proptest! {
     }
 }
 
-#[test]
-fn ansi_arbitrary_bytes_are_total() {
-    fn property(bytes: Vec<u8>) {
-        let (text, spans, _) = extract_color(&bytes, None, None);
-        assert_eq!(text, strip_ansi(&bytes));
-        assert!(spans.iter().all(|s| 0 <= s.offset[0]
-            && s.offset[0] <= s.offset[1]
-            && s.offset[1] as usize <= rune_count(&text)));
+proptest! {
+    #[test]
+    fn ansi_arbitrary_bytes_are_total(
+        bytes in prop::collection::vec(any::<u8>(), 0..200),
+        text in "[a\\x08\\x0e\\n\\[\\];:m0-9é\\x1b\\x07]{0,60}",
+    ) {
+        for (bytes, tight) in [(bytes.as_slice(), false), (text.as_bytes(), true)] {
+            let (plain, spans, _) = extract_color(bytes, None, None);
+            prop_assert_eq!(&plain, &strip_ansi(bytes));
+            // Runes are counted before a sequence is removed between them, as in Go.
+            // Two invalid parts can then join into one rune.
+            let len = if tight { rune_count(&plain) } else { plain.len() };
+            let in_bounds = spans.iter().all(|s| 0 <= s.offset[0] && s.offset[0] <= s.offset[1] && s.offset[1] as usize <= len);
+            prop_assert!(in_bounds);
+        }
     }
-    proptest::proptest!(|(bytes in prop::collection::vec(any::<u8>(), 0..200))| property(bytes));
 }
