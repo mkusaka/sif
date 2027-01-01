@@ -22,7 +22,6 @@ fn expected(text: &str) -> String {
 }
 
 #[test]
-#[ignore = "body pending"]
 fn replace_placeholder() {
     let one = items(
         Some("  foo'bar \x1b[31mbaz\x1b[m"),
@@ -510,7 +509,6 @@ fn quote_entry() {
 }
 
 #[test]
-#[ignore = "body pending"]
 fn unix_commands() {
     let executor = Executor::new("sh -c");
     let last_action = Action::new(ActionType::Start);
