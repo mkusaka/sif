@@ -9,7 +9,8 @@ use proptest::prelude::*;
 use sif_core::{
     Chunk, Delimiter, Item, Range, RankedItem,
     cache::ChunkCache,
-    chunklist::CHUNK_SIZE,
+    chunklist::{CHUNK_SIZE, Chunks},
+    matcher::{MatchRequest, Scanner},
     options::{Case, Criterion, FuzzyAlgo},
     pattern::{Pattern, PatternCache, PatternOptions, TermType, parse_terms},
 };
@@ -370,4 +371,64 @@ fn a_scan_reads_and_writes_exact_bitmaps() {
     // An inverse fuzzy term excludes what the fuzzy term finds.
     let cache = Arc::new(ChunkCache::new());
     assert_eq!(scan("!'xy", &cache, 0), found);
+}
+
+#[test]
+fn a_scan_merges_all_chunks_for_any_number_of_threads() {
+    let words: [&[u8]; 5] = [b"ab", b"a b", b"xaxb", b"xy", b"ab ab"];
+    let mut index = 0;
+    // Only the first and the last chunk of a list can be partly filled.
+    let chunks: Chunks = [700, CHUNK_SIZE, CHUNK_SIZE, CHUNK_SIZE, 300]
+        .into_iter()
+        .map(|len| {
+            let items = (0..len).map(|_| {
+                index += 1;
+                Item::new(words[index * 7 % 11 % words.len()], index as i32)
+            });
+            Arc::new(Chunk::new(items.collect()))
+        })
+        .collect();
+    for (query, sort) in [("ab", true), ("ab", false), ("!b", true), ("", true)] {
+        let pattern = Arc::new(pattern(query, |_| ()));
+        for tac in [false, true] {
+            let mut expected = Vec::new();
+            for (i, chunk) in chunks.iter().enumerate() {
+                pattern.match_chunk(chunk, i as u32, &mut slab(), &mut expected, || false);
+            }
+            if sort && pattern.sortable() {
+                expected.sort_by(|a, b| a.compare(*b, tac));
+            } else if tac {
+                expected.reverse();
+            }
+            for threads in [1, 2, 3, 16] {
+                let mut scanner = Scanner::new(tac, threads);
+                // A scanner reuses its workers.
+                for is_final in [false, true] {
+                    let request = MatchRequest {
+                        final_: is_final,
+                        ..MatchRequest::new(chunks.clone(), pattern.clone(), sort)
+                    };
+                    let result = scanner.scan(&request);
+                    assert!(!result.cancelled && result.cacheable());
+                    assert_eq!(
+                        (result.is_final(), result.query.as_str()),
+                        (is_final, query)
+                    );
+                    let merger = result.merger.as_ref().unwrap();
+                    // Without a query there are no points.
+                    let place = |rank: &RankedItem| (rank.chunk, rank.item);
+                    let found: Vec<_> = merger.iter().map(|item| place(&item.rank)).collect();
+                    assert!(
+                        found.into_iter().eq(expected.iter().map(place)),
+                        "{query} {sort} {tac} {threads}"
+                    );
+                    assert_eq!(result.pass_merger.unwrap().len(), index);
+                }
+            }
+        }
+    }
+    let empty = MatchRequest::new(Chunks::default(), Arc::new(pattern("a", |_| ())), true);
+    let result = Scanner::new(false, 2).scan(&empty);
+    assert!(result.merger.unwrap().is_empty());
+    assert!(!sif_core::MatchResult::default().cacheable());
 }
