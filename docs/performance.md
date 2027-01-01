@@ -494,6 +494,25 @@ count. The driver now tracks both witnesses together. No count or screen
 assertion was removed; the repaired driver completed 120 repetitions of the
 previously failing 10k toggle-all fixture.
 
+### Idle CI results after round three
+
+Medians of four `benchmark.yml` jobs on idle x86-64 and arm64 runners. All
+ratios below are sif/fzf. Each set had one metric above parity.
+
+| Scenario set | Metrics | Geometric mean before round three | Geometric mean after round three | Above parity |
+| --- | ---: | ---: | ---: | --- |
+| Load (1M) and search (100k) | 71 | 0.70 | 0.50 | Walker full count (addressed since) |
+| UI (100k) and search (1M) | 80 | 0.78 | 0.53 | Toggle all |
+
+| Scenario / metric | fzf (ms) | sif before round three (ms) | sif after round three (ms) |
+| --- | ---: | ---: | ---: |
+| Search while loading (1M), partial key | 20.7 | 15.0 | 20.1 |
+| Search while loading (1M), final key | — | 141 | 123 |
+| Toggle all (100k), toggle | 10.8 | — | 11.4 |
+| Accept many (100k), accept | 71 | — | 71 |
+
+Toggle-all peak RSS was 1.07× fzf.
+
 ## Directory walker
 
 ```sh
