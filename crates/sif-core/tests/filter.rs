@@ -67,6 +67,30 @@ fn filtering_keeps_the_original_with_nth_record() {
 }
 
 #[test]
+fn field_transforms_match_decoded_runes_without_changing_original_bytes() {
+    let mut opts = options(&["--filter=^���$", "-d:", "--with-nth={1}{2}"]);
+    let (send, input) = mpsc::channel();
+    let (output, recv) = mpsc::channel();
+    let bytes = b"\xe2:\x82\xac";
+    send.send(bytes.to_vec()).unwrap();
+    drop(send);
+    opts.input = Some(input);
+    opts.output = Some(output);
+    assert_eq!(run_filter(opts).unwrap(), 0);
+    assert_eq!(recv.recv().unwrap(), bytes);
+
+    let mut opts = options(&["--filter=^foo$", "-d�", "--nth=2"]);
+    let (send, input) = mpsc::channel();
+    let (output, recv) = mpsc::channel();
+    send.send(b"x\xfffoo".to_vec()).unwrap();
+    drop(send);
+    opts.input = Some(input);
+    opts.output = Some(output);
+    assert_eq!(run_filter(opts).unwrap(), 0);
+    assert_eq!(recv.recv().unwrap(), "x�foo".as_bytes());
+}
+
+#[test]
 fn ansi_builder_carries_state_and_marks_line_background() {
     let mut build = ItemBuilder::new(true, Delimiter::Awk, None);
     let first = build.build(b"\x1b[44;31mab\x1b[K");

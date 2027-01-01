@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use regex::bytes::Regex;
-use sif_util::chars::{Chars, to_chars};
+use sif_util::chars::{Chars, runes_to_chars, to_chars};
 
 /// One-based, inclusive field bounds; zero denotes an open bound.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -128,10 +128,27 @@ fn regex_matches<'a>(re: &'a Regex, raw: &'a [u8]) -> impl Iterator<Item = (usiz
 }
 
 pub fn tokenize(text: &[u8], delimiter: &Delimiter) -> Vec<Token> {
+    tokenize_impl(text, delimiter, false)
+}
+
+/// Match Go's transformation-facing rune strings without changing the raw
+/// tokenizer API. Decode before joining fields so two invalid fragments
+/// cannot combine into a valid rune when a field is omitted or reordered.
+pub(crate) fn tokenize_decoded_fields(text: &[u8], delimiter: &Delimiter) -> Vec<Token> {
+    tokenize_impl(text, delimiter, std::str::from_utf8(text).is_err())
+}
+
+fn tokenize_impl(text: &[u8], delimiter: &Delimiter, decode_fields: bool) -> Vec<Token> {
     let mut tokens = Vec::new();
     let mut prefix_length = 0;
     let mut push = |part: &[u8], prefix: &mut i32| {
-        let text = Arc::new(to_chars(part));
+        let text = to_chars(part);
+        let text = if decode_fields && std::str::from_utf8(part).is_err() {
+            runes_to_chars(text.to_runes().into_owned())
+        } else {
+            text
+        };
+        let text = Arc::new(text);
         let prefix_length = *prefix;
         *prefix = prefix.wrapping_add(text.len() as i32);
         tokens.push(Token {
