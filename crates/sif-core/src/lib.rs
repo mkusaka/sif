@@ -1,10 +1,18 @@
 //! Finder engine and interactive terminal.
 
+pub mod events;
+pub mod functions;
+pub mod filter;
+pub mod history;
+pub mod reader;
+pub mod server;
 pub mod actions;
 pub mod constants;
 pub mod options;
 pub mod shellwords;
 pub mod ansi;
+pub mod cache;
+pub mod pattern;
 pub mod chunklist;
 pub mod item;
 pub mod matcher;

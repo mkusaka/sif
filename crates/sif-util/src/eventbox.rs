@@ -1,0 +1,117 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Condvar, Mutex};
+
+/// Implemented by an enum carrying event payloads. Keys sort in the order in
+/// which events should be processed, and identify events that replace one another.
+pub trait Event {
+    type Key: Copy + Ord;
+
+    fn key(&self) -> Self::Key;
+}
+
+/// Pending events, in key order. `clear` or remove entries inside `wait`.
+pub type Events<E> = BTreeMap<<E as Event>::Key, E>;
+
+struct State<E: Event> {
+    events: Events<E>,
+    ignored: BTreeSet<E::Key>,
+    broadcast: u64,
+}
+
+/// A coalescing event queue: only the latest payload of each key is pending.
+pub struct EventBox<E: Event> {
+    state: Mutex<State<E>>,
+    ready: Condvar,
+}
+
+impl<E: Event> Default for EventBox<E> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<E: Event> EventBox<E> {
+    pub fn new() -> Self {
+        Self {
+            state: Mutex::new(State {
+                events: BTreeMap::new(),
+                ignored: BTreeSet::new(),
+                broadcast: 0,
+            }),
+            ready: Condvar::new(),
+        }
+    }
+
+    /// If empty, wait for a watched event to be set. Run the callback under the
+    /// lock. Another waiter may have cleared the events after a broadcast.
+    pub fn wait<R>(&self, callback: impl FnOnce(&mut Events<E>) -> R) -> R {
+        let mut state = self.state.lock().unwrap();
+        if state.events.is_empty() {
+            // Ignore spurious wakeups without requiring the queue to still be
+            // nonempty by the time this waiter acquires the lock again.
+            let broadcast = state.broadcast;
+            state = self
+                .ready
+                .wait_while(state, |s| s.broadcast == broadcast)
+                .unwrap();
+        }
+        callback(&mut state.events)
+    }
+
+    pub fn set(&self, event: E) {
+        self.insert(&mut self.state.lock().unwrap(), event);
+    }
+
+    /// Atomically replace a pending event. Ownership of the old payload passes
+    /// to the callback so it can move fields into the new event without cloning.
+    pub fn update(&self, key: E::Key, update: impl FnOnce(Option<E>) -> E) {
+        let mut state = self.state.lock().unwrap();
+        let event = update(state.events.remove(&key));
+        assert!(event.key() == key, "update changed the event key");
+        self.insert(&mut state, event);
+    }
+
+    /// Skip this update if the event box is busy.
+    pub fn try_set(&self, event: E) -> bool {
+        let state = self.state.try_lock();
+        match state {
+            Ok(mut state) => {
+                self.insert(&mut state, event);
+                true
+            }
+            Err(std::sync::TryLockError::WouldBlock) => false,
+            Err(std::sync::TryLockError::Poisoned(err)) => panic!("{err}"),
+        }
+    }
+
+    fn insert(&self, state: &mut State<E>, event: E) {
+        let key = event.key();
+        state.events.insert(key, event);
+        if !state.ignored.contains(&key) {
+            state.broadcast = state.broadcast.wrapping_add(1);
+            self.ready.notify_all();
+        }
+    }
+
+    pub fn peek(&self, key: E::Key) -> bool {
+        self.state.lock().unwrap().events.contains_key(&key)
+    }
+
+    /// Resume broadcasts for these keys. This does not broadcast retroactively.
+    pub fn watch(&self, keys: impl IntoIterator<Item = E::Key>) {
+        let mut state = self.state.lock().unwrap();
+        for key in keys {
+            state.ignored.remove(&key);
+        }
+    }
+
+    /// Continue recording these event keys, but do not wake waiters on set.
+    pub fn unwatch(&self, keys: impl IntoIterator<Item = E::Key>) {
+        self.state.lock().unwrap().ignored.extend(keys);
+    }
+
+    /// Wait for a key without consuming it or clearing any other events.
+    pub fn wait_for(&self, key: E::Key) {
+        while !self.wait(|events| events.contains_key(&key)) {}
+    }
+}

@@ -1,0 +1,711 @@
+use super::*;
+use sif_util::chars::to_chars;
+
+const WHITE: i16 = BONUS_BOUNDARY + 2;
+const DELIMITER: i16 = BONUS_BOUNDARY + 1;
+
+fn assert_match(
+    matcher: Algo,
+    case_sensitive: bool,
+    forward: bool,
+    input: &str,
+    pattern: &str,
+    start: isize,
+    end: isize,
+    score: i16,
+) {
+    assert_match2(
+        matcher,
+        case_sensitive,
+        false,
+        forward,
+        input,
+        pattern,
+        start,
+        end,
+        score,
+    );
+}
+
+fn assert_match2(
+    matcher: Algo,
+    case_sensitive: bool,
+    normalize: bool,
+    forward: bool,
+    input: &str,
+    pattern: &str,
+    start: isize,
+    end: isize,
+    score: i16,
+) {
+    let pat: Vec<_> = pattern
+        .chars()
+        .map(|c| if case_sensitive { c } else { to_lower(c) })
+        .collect();
+    let result = matcher(
+        &Scheme::default(),
+        case_sensitive,
+        normalize,
+        forward,
+        &to_chars(input),
+        &pat,
+        true,
+        &mut Slab::unbounded(),
+    );
+    let (s, e, actual_score) = match result {
+        None => (-1, -1, 0),
+        Some((m, Some(mut pos))) if !pos.is_empty() => {
+            pos.sort_unstable();
+            (pos[0] as isize, (pos[pos.len() - 1] + 1) as isize, m.score)
+        }
+        Some((m, _)) => (m.start as isize, m.end as isize, m.score),
+    };
+    assert_eq!(s, start, "start: {input:?} / {pattern:?}");
+    assert_eq!(e, end, "end: {input:?} / {pattern:?}");
+    assert_eq!(
+        actual_score,
+        i32::from(score),
+        "score: {input:?} / {pattern:?}"
+    );
+}
+
+#[test]
+fn test_fuzzy_match() {
+    for matcher in [fuzzy_match_v1 as Algo, fuzzy_match_v2] {
+        for forward in [true, false] {
+            assert_match(
+                matcher,
+                false,
+                forward,
+                "fooBarbaz1",
+                "oBZ",
+                2,
+                9,
+                SCORE_MATCH * 3 + BONUS_CAMEL_123 + SCORE_GAP_START + SCORE_GAP_EXTENSION * 3,
+            );
+            assert_match(
+                matcher,
+                false,
+                forward,
+                "foo bar baz",
+                "fbb",
+                0,
+                9,
+                SCORE_MATCH * 3
+                    + WHITE * BONUS_FIRST_CHAR_MULTIPLIER
+                    + WHITE * 2
+                    + 2 * SCORE_GAP_START
+                    + 4 * SCORE_GAP_EXTENSION,
+            );
+            assert_match(
+                matcher,
+                false,
+                forward,
+                "/AutomatorDocument.icns",
+                "rdoc",
+                9,
+                13,
+                SCORE_MATCH * 4 + BONUS_CAMEL_123 + BONUS_CONSECUTIVE * 2,
+            );
+            assert_match(
+                matcher,
+                false,
+                forward,
+                "/man1/zshcompctl.1",
+                "zshc",
+                6,
+                10,
+                SCORE_MATCH * 4 + DELIMITER * BONUS_FIRST_CHAR_MULTIPLIER + DELIMITER * 3,
+            );
+            assert_match(
+                matcher,
+                false,
+                forward,
+                "/.oh-my-zsh/cache",
+                "zshc",
+                8,
+                13,
+                SCORE_MATCH * 4
+                    + BONUS_BOUNDARY * BONUS_FIRST_CHAR_MULTIPLIER
+                    + BONUS_BOUNDARY * 2
+                    + SCORE_GAP_START
+                    + DELIMITER,
+            );
+            // Non-word character at start of input is treated as a strong boundary
+            assert_match(
+                matcher,
+                false,
+                forward,
+                ".vimrc",
+                ".vimrc",
+                0,
+                6,
+                SCORE_MATCH * 6 + WHITE * (BONUS_FIRST_CHAR_MULTIPLIER + 5),
+            );
+            // Non-word character right after a delimiter inherits the delimiter boundary
+            assert_match(
+                matcher,
+                false,
+                forward,
+                "/.vimrc",
+                ".vimrc",
+                1,
+                7,
+                SCORE_MATCH * 6 + DELIMITER * (BONUS_FIRST_CHAR_MULTIPLIER + 5),
+            );
+            // Non-word character in the middle of a word stays at BONUS_NON_WORD
+            assert_match(
+                matcher,
+                false,
+                forward,
+                "a.vimrc",
+                ".vimrc",
+                1,
+                7,
+                SCORE_MATCH * 6 + BONUS_BOUNDARY * (BONUS_FIRST_CHAR_MULTIPLIER + 5),
+            );
+            assert_match(
+                matcher,
+                false,
+                forward,
+                "ab0123 456",
+                "12356",
+                3,
+                10,
+                SCORE_MATCH * 5 + BONUS_CONSECUTIVE * 3 + SCORE_GAP_START + SCORE_GAP_EXTENSION,
+            );
+            assert_match(
+                matcher,
+                false,
+                forward,
+                "abc123 456",
+                "12356",
+                3,
+                10,
+                SCORE_MATCH * 5
+                    + BONUS_CAMEL_123 * BONUS_FIRST_CHAR_MULTIPLIER
+                    + BONUS_CAMEL_123 * 2
+                    + BONUS_CONSECUTIVE
+                    + SCORE_GAP_START
+                    + SCORE_GAP_EXTENSION,
+            );
+            assert_match(
+                matcher,
+                false,
+                forward,
+                "foo/bar/baz",
+                "fbb",
+                0,
+                9,
+                SCORE_MATCH * 3
+                    + WHITE * BONUS_FIRST_CHAR_MULTIPLIER
+                    + DELIMITER * 2
+                    + 2 * SCORE_GAP_START
+                    + 4 * SCORE_GAP_EXTENSION,
+            );
+            assert_match(
+                matcher,
+                false,
+                forward,
+                "fooBarBaz",
+                "fbb",
+                0,
+                7,
+                SCORE_MATCH * 3
+                    + WHITE * BONUS_FIRST_CHAR_MULTIPLIER
+                    + BONUS_CAMEL_123 * 2
+                    + 2 * SCORE_GAP_START
+                    + 2 * SCORE_GAP_EXTENSION,
+            );
+            assert_match(
+                matcher,
+                false,
+                forward,
+                "foo barbaz",
+                "fbb",
+                0,
+                8,
+                SCORE_MATCH * 3
+                    + WHITE * BONUS_FIRST_CHAR_MULTIPLIER
+                    + WHITE
+                    + SCORE_GAP_START * 2
+                    + SCORE_GAP_EXTENSION * 3,
+            );
+            assert_match(
+                matcher,
+                false,
+                forward,
+                "fooBar Baz",
+                "foob",
+                0,
+                4,
+                SCORE_MATCH * 4 + WHITE * BONUS_FIRST_CHAR_MULTIPLIER + WHITE * 3,
+            );
+            assert_match(
+                matcher,
+                false,
+                forward,
+                "xFoo-Bar Baz",
+                "foo-b",
+                1,
+                6,
+                SCORE_MATCH * 5
+                    + BONUS_CAMEL_123 * BONUS_FIRST_CHAR_MULTIPLIER
+                    + BONUS_CAMEL_123 * 2
+                    + BONUS_NON_WORD
+                    + BONUS_BOUNDARY,
+            );
+
+            assert_match(
+                matcher,
+                true,
+                forward,
+                "fooBarbaz",
+                "oBz",
+                2,
+                9,
+                SCORE_MATCH * 3 + BONUS_CAMEL_123 + SCORE_GAP_START + SCORE_GAP_EXTENSION * 3,
+            );
+            assert_match(
+                matcher,
+                true,
+                forward,
+                "Foo/Bar/Baz",
+                "FBB",
+                0,
+                9,
+                SCORE_MATCH * 3
+                    + WHITE * BONUS_FIRST_CHAR_MULTIPLIER
+                    + DELIMITER * 2
+                    + SCORE_GAP_START * 2
+                    + SCORE_GAP_EXTENSION * 4,
+            );
+            assert_match(
+                matcher,
+                true,
+                forward,
+                "FooBarBaz",
+                "FBB",
+                0,
+                7,
+                SCORE_MATCH * 3
+                    + WHITE * BONUS_FIRST_CHAR_MULTIPLIER
+                    + BONUS_CAMEL_123 * 2
+                    + SCORE_GAP_START * 2
+                    + SCORE_GAP_EXTENSION * 2,
+            );
+            assert_match(
+                matcher,
+                true,
+                forward,
+                "FooBar Baz",
+                "FooB",
+                0,
+                4,
+                SCORE_MATCH * 4
+                    + WHITE * BONUS_FIRST_CHAR_MULTIPLIER
+                    + WHITE * 2
+                    + BONUS_CAMEL_123.max(WHITE),
+            );
+
+            // Consecutive bonus updated
+            assert_match(
+                matcher,
+                true,
+                forward,
+                "foo-bar",
+                "o-ba",
+                2,
+                6,
+                SCORE_MATCH * 4 + BONUS_BOUNDARY * 3,
+            );
+
+            // Non-match
+            assert_match(matcher, true, forward, "fooBarbaz", "oBZ", -1, -1, 0);
+            assert_match(matcher, true, forward, "Foo Bar Baz", "fbb", -1, -1, 0);
+            assert_match(matcher, true, forward, "fooBarbaz", "fooBarbazz", -1, -1, 0);
+        }
+    }
+}
+
+#[test]
+fn test_fuzzy_match_backward() {
+    assert_match(
+        fuzzy_match_v1,
+        false,
+        true,
+        "foobar fb",
+        "fb",
+        0,
+        4,
+        SCORE_MATCH * 2
+            + WHITE * BONUS_FIRST_CHAR_MULTIPLIER
+            + SCORE_GAP_START
+            + SCORE_GAP_EXTENSION,
+    );
+    assert_match(
+        fuzzy_match_v1,
+        false,
+        false,
+        "foobar fb",
+        "fb",
+        7,
+        9,
+        SCORE_MATCH * 2 + WHITE * BONUS_FIRST_CHAR_MULTIPLIER + WHITE,
+    );
+}
+
+#[test]
+fn test_exact_match_naive() {
+    for dir in [true, false] {
+        assert_match(exact_match_naive, true, dir, "fooBarbaz", "oBA", -1, -1, 0);
+        assert_match(
+            exact_match_naive,
+            true,
+            dir,
+            "fooBarbaz",
+            "fooBarbazz",
+            -1,
+            -1,
+            0,
+        );
+
+        assert_match(
+            exact_match_naive,
+            false,
+            dir,
+            "fooBarbaz",
+            "oBA",
+            2,
+            5,
+            SCORE_MATCH * 3 + BONUS_CAMEL_123 + BONUS_CONSECUTIVE,
+        );
+        assert_match(
+            exact_match_naive,
+            false,
+            dir,
+            "/AutomatorDocument.icns",
+            "rdoc",
+            9,
+            13,
+            SCORE_MATCH * 4 + BONUS_CAMEL_123 + BONUS_CONSECUTIVE * 2,
+        );
+        assert_match(
+            exact_match_naive,
+            false,
+            dir,
+            "/man1/zshcompctl.1",
+            "zshc",
+            6,
+            10,
+            SCORE_MATCH * 4 + DELIMITER * (BONUS_FIRST_CHAR_MULTIPLIER + 3),
+        );
+        assert_match(
+            exact_match_naive,
+            false,
+            dir,
+            "/.oh-my-zsh/cache",
+            "zsh/c",
+            8,
+            13,
+            SCORE_MATCH * 5 + BONUS_BOUNDARY * (BONUS_FIRST_CHAR_MULTIPLIER + 3) + DELIMITER,
+        );
+    }
+}
+
+#[test]
+fn test_exact_match_naive_backward() {
+    assert_match(
+        exact_match_naive,
+        false,
+        true,
+        "foobar foob",
+        "oo",
+        1,
+        3,
+        SCORE_MATCH * 2 + BONUS_CONSECUTIVE,
+    );
+    assert_match(
+        exact_match_naive,
+        false,
+        false,
+        "foobar foob",
+        "oo",
+        8,
+        10,
+        SCORE_MATCH * 2 + BONUS_CONSECUTIVE,
+    );
+}
+
+#[test]
+fn test_prefix_match() {
+    let score = SCORE_MATCH * 3 + WHITE * BONUS_FIRST_CHAR_MULTIPLIER + WHITE * 2;
+    for dir in [true, false] {
+        assert_match(prefix_match, true, dir, "fooBarbaz", "Foo", -1, -1, 0);
+        assert_match(prefix_match, false, dir, "fooBarBaz", "baz", -1, -1, 0);
+        assert_match(prefix_match, false, dir, "fooBarbaz", "Foo", 0, 3, score);
+        assert_match(prefix_match, false, dir, "foOBarBaZ", "foo", 0, 3, score);
+        assert_match(prefix_match, false, dir, "f-oBarbaz", "f-o", 0, 3, score);
+
+        assert_match(prefix_match, false, dir, " fooBar", "foo", 1, 4, score);
+        assert_match(prefix_match, false, dir, " fooBar", " fo", 0, 3, score);
+        assert_match(prefix_match, false, dir, "     fo", "foo", -1, -1, 0);
+    }
+}
+
+#[test]
+fn test_suffix_match() {
+    for dir in [true, false] {
+        assert_match(suffix_match, true, dir, "fooBarbaz", "Baz", -1, -1, 0);
+        assert_match(suffix_match, false, dir, "fooBarbaz", "Foo", -1, -1, 0);
+
+        assert_match(
+            suffix_match,
+            false,
+            dir,
+            "fooBarbaz",
+            "baz",
+            6,
+            9,
+            SCORE_MATCH * 3 + BONUS_CONSECUTIVE * 2,
+        );
+        assert_match(
+            suffix_match,
+            false,
+            dir,
+            "fooBarBaZ",
+            "baz",
+            6,
+            9,
+            (SCORE_MATCH + BONUS_CAMEL_123) * 3
+                + BONUS_CAMEL_123 * (BONUS_FIRST_CHAR_MULTIPLIER - 1),
+        );
+
+        // Strip trailing white space from the string
+        assert_match(
+            suffix_match,
+            false,
+            dir,
+            "fooBarbaz ",
+            "baz",
+            6,
+            9,
+            SCORE_MATCH * 3 + BONUS_CONSECUTIVE * 2,
+        );
+
+        // Only when the pattern doesn't end with a space
+        assert_match(
+            suffix_match,
+            false,
+            dir,
+            "fooBarbaz ",
+            "baz ",
+            6,
+            10,
+            SCORE_MATCH * 4 + BONUS_CONSECUTIVE * 2 + WHITE,
+        );
+    }
+}
+
+#[test]
+fn test_empty_pattern() {
+    for dir in [true, false] {
+        assert_match(fuzzy_match_v1, true, dir, "foobar", "", 0, 0, 0);
+        assert_match(fuzzy_match_v2, true, dir, "foobar", "", 0, 0, 0);
+        assert_match(exact_match_naive, true, dir, "foobar", "", 0, 0, 0);
+        assert_match(prefix_match, true, dir, "foobar", "", 0, 0, 0);
+        assert_match(suffix_match, true, dir, "foobar", "", 6, 6, 0);
+    }
+}
+
+#[test]
+fn test_normalize() {
+    let test = |input, pattern, start, end, score, matchers: &[Algo]| {
+        for &matcher in matchers {
+            assert_match2(
+                matcher, false, true, true, input, pattern, start, end, score,
+            );
+        }
+    };
+    test(
+        "Só Danço Samba",
+        "So",
+        0,
+        2,
+        62,
+        &[
+            fuzzy_match_v1,
+            fuzzy_match_v2,
+            prefix_match,
+            exact_match_naive,
+        ],
+    );
+    test(
+        "Só Danço Samba",
+        "sodc",
+        0,
+        7,
+        97,
+        &[fuzzy_match_v1, fuzzy_match_v2],
+    );
+    test(
+        "Danço",
+        "danco",
+        0,
+        5,
+        140,
+        &[
+            fuzzy_match_v1,
+            fuzzy_match_v2,
+            prefix_match,
+            suffix_match,
+            exact_match_naive,
+            equal_match,
+        ],
+    );
+}
+
+#[test]
+fn test_long_string() {
+    let mut bytes = vec![b'x'; usize::from(u16::MAX) * 2];
+    bytes[usize::from(u16::MAX)] = b'z';
+    assert_match(
+        fuzzy_match_v2,
+        true,
+        true,
+        str::from_utf8(&bytes).unwrap(),
+        "zx",
+        u16::MAX as isize,
+        u16::MAX as isize + 2,
+        SCORE_MATCH * 2 + BONUS_CONSECUTIVE,
+    );
+}
+
+#[test]
+fn test_long_string_with_normalize() {
+    let input = "x".repeat(30_000) + " Minímal example";
+    assert_match2(
+        fuzzy_match_v1,
+        false,
+        true,
+        false,
+        &input,
+        "minim",
+        30_001,
+        30_006,
+        140,
+    );
+}
+
+#[test]
+fn test_result_positions_with_reused_slab() {
+    // Equal-score ties must not depend on a previous match's slab contents.
+    let pattern = ['c', 'o', '/'];
+    let scheme = Scheme::default();
+    let target = to_chars("core_color/view/server.txt");
+    let dirty = to_chars("completion/keybinding/client/handler/writer_index.txt");
+    let mut slab = Slab::default();
+    let run = |text, slab: &mut Slab| {
+        fuzzy_match_v2(&scheme, false, false, true, text, &pattern, true, slab)
+    };
+    let fresh = run(&target, &mut Slab::default()).unwrap().1.unwrap();
+    run(&dirty, &mut slab);
+    let reused = run(&target, &mut slab).unwrap().1.unwrap();
+    assert_eq!(fresh, reused);
+}
+
+#[test]
+fn test_fuzzy_match_v2_two_equivalence() {
+    let words = [
+        "src", "main", "core", "config", "parser", "render", "server", "client", "index",
+        "handler", "util", "list", "cache", "reader",
+    ];
+    let exts = [".go", ".rb", ".py", ".md", ".c", ".txt"];
+    let mut seed = 12345u32;
+    let mut next = |n| {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        (seed >> 8) as usize % n
+    };
+    let mut corpus = Vec::new();
+    for _ in 0..4000 {
+        let depth = 2 + next(4);
+        let mut s = String::new();
+        for d in 0..depth {
+            if d > 0 {
+                s.push('/');
+            }
+            s.push_str(words[next(words.len())]);
+            if next(5) == 0 {
+                s.push('_');
+                s.push_str(words[next(words.len())]);
+            }
+        }
+        s.push_str(exts[next(exts.len())]);
+        corpus.push(to_chars(s));
+    }
+    corpus.extend(
+        [
+            "", "a", "ab", "aa", "aXb", "a/b", "//", "..", "abcabc", "AaBb", "x.y.z", "a_b_c",
+            "CoreCore", "  co",
+        ]
+        .map(to_chars),
+    );
+    let pats = [
+        "co", "ab", "aa", "//", "..", "sr", "a/", "_c", "oo", "Ab", "z.", "b.", "1a", "ll", "re",
+        "er", "Co",
+    ];
+    let mut slab = Slab::default();
+    let scheme = Scheme::default();
+    for case_sensitive in [false, true] {
+        for forward in [true, false] {
+            for with_pos in [false, true] {
+                for p in pats {
+                    let pattern: Vec<_> = p.chars().collect();
+                    let query = Query {
+                        case_sensitive,
+                        forward,
+                        with_pos,
+                        pattern: &pattern,
+                        normalize: false,
+                    };
+                    for text in &corpus {
+                        let general = fuzzy_match_v2_inner(
+                            &scheme,
+                            query,
+                            text,
+                            &mut slab,
+                            Disable {
+                                two: true,
+                                ..Disable::default()
+                            },
+                        );
+                        let fast = fuzzy_match_v2_inner(
+                            &scheme,
+                            query,
+                            text,
+                            &mut slab,
+                            Disable::default(),
+                        );
+                        assert_eq!(
+                            general,
+                            fast,
+                            "cs={case_sensitive} fwd={forward} wp={with_pos} pat={p:?} item={:?}",
+                            text.to_str()
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Reproducible arbitrary inputs for the translated fuzz properties.
+pub(crate) fn random(seed: u64) -> impl FnMut(usize) -> usize {
+    let mut state = seed;
+    move |n| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % n as u64) as usize
+    }
+}

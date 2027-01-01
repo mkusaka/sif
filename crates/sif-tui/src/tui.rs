@@ -402,9 +402,9 @@ pub trait Renderer: Send + Sized {
     fn default_theme(&self) -> &'static ColorTheme;
     fn init(&mut self, input: &mut Self::Input) -> io::Result<()>;
     fn resize(&mut self, fit: HeightFn);
-    fn zoom(&mut self, zoom: bool, input: &mut Self::Input);
+    fn zoom(&mut self, zoom: bool);
     fn pause(&mut self, clear: bool);
-    fn resume(&mut self, clear: bool, sigcont: bool, input: &mut Self::Input);
+    fn resume(&mut self, clear: bool, sigcont: bool);
     fn clear(&mut self);
     fn refresh_windows(&mut self, windows: &[Self::Window]);
     fn refresh(&mut self);
@@ -1020,4 +1020,401 @@ pub fn make_border_style(shape: BorderShape, unicode: bool) -> BorderStyle {
         }
     }
     style
+}
+
+/// Resolve overrides in place and return the independent drawing palette.
+pub fn init_theme(
+    theme: &mut ColorTheme,
+    base_theme: &ColorTheme,
+    boldify: bool,
+    force_black: bool,
+    has_input_window: bool,
+    has_header_window: bool,
+    header_inline: bool,
+    footer_inline: bool,
+) -> Palette {
+    if force_black {
+        theme.bg = ColorAttr::plain(Color::BLACK);
+    }
+    if boldify {
+        for c in [
+            &mut theme.current,
+            &mut theme.current_match,
+            &mut theme.prompt,
+            &mut theme.input,
+            &mut theme.pointer,
+            &mut theme.spinner,
+        ] {
+            if !c.attr.intersects(Attr::REGULAR) {
+                c.attr |= Attr::BOLD_FORCE;
+            }
+        }
+    }
+    let o = |a: ColorAttr, b: ColorAttr| ColorAttr {
+        color: if b.is_color_defined() {
+            b.color
+        } else {
+            a.color
+        },
+        attr: if b.attr != Attr::UNDEFINED {
+            b.attr
+        } else {
+            a.attr
+        },
+    };
+    theme.input = o(base_theme.input, theme.input);
+    theme.fg = o(base_theme.fg, theme.fg);
+    theme.bg = o(base_theme.bg, theme.bg);
+    theme.dark_bg = o(base_theme.dark_bg, theme.dark_bg);
+    theme.prompt = o(base_theme.prompt, theme.prompt);
+    let mut match_color = theme.r#match;
+    if !base_theme.colored && match_color.is_undefined() {
+        match_color.attr = Attr::UNDERLINE;
+    }
+    theme.r#match = o(base_theme.r#match, match_color);
+    // These colors are not defined in the base themes.
+    // Resolve ListFg/ListBg early so Current and Selected can inherit from them.
+    theme.list_fg = o(theme.fg, theme.list_fg);
+    theme.list_bg = o(theme.bg, theme.list_bg);
+    // Inherit from 'list-fg', so that we don't have to write 'current-fg:dim'
+    // e.g. fzf --delimiter / --nth -1 --color fg:dim,nth:regular
+    let mut current = theme.current;
+    if !base_theme.colored && current.is_undefined() {
+        current.attr |= Attr::REVERSE;
+    }
+    let resolved_current = o(base_theme.current, current);
+    theme.nth_current_attr = resolved_current.attr;
+    theme.current = theme.list_fg.merge(resolved_current);
+    let mut current_match = theme.current_match;
+    if !base_theme.colored && current_match.is_undefined() {
+        current_match.attr |= Attr::REVERSE | Attr::UNDERLINE;
+    }
+    theme.current_match = o(base_theme.current_match, current_match);
+    theme.spinner = o(base_theme.spinner, theme.spinner);
+    theme.info = o(base_theme.info, theme.info);
+    theme.pointer = o(base_theme.pointer, theme.pointer);
+    theme.marker = o(base_theme.marker, theme.marker);
+    theme.header = o(base_theme.header, theme.header);
+    theme.footer = o(base_theme.footer, theme.footer);
+
+    // If border color is undefined, set it to default color with dim attribute.
+    let mut border = theme.border;
+    if base_theme.border.is_undefined() && border.is_undefined() {
+        border.attr = Attr::DIM;
+    }
+    theme.border = o(base_theme.border, border);
+    theme.border_label = o(base_theme.border_label, theme.border_label);
+
+    let undefined = ColorAttr::new();
+    let scrollbar_defined = theme.scrollbar != undefined;
+    let preview_border_defined = theme.preview_border != undefined;
+    let preview2_border_defined = theme.preview2_border != undefined;
+
+    theme.nth_selected_attr = theme.selected_fg.attr;
+    theme.selected_fg = theme.list_fg.merge(theme.selected_fg);
+    theme.selected_bg = o(theme.list_bg, theme.selected_bg);
+    theme.selected_match = o(theme.r#match, theme.selected_match);
+    theme.selected_match_bg = o(theme.match_bg, theme.selected_match_bg);
+
+    let mut ghost = theme.ghost;
+    if ghost.is_undefined() {
+        ghost.attr = Attr::DIM;
+    } else if ghost.is_color_defined() && !ghost.is_attr_defined() {
+        // Don't want to inherit 'bold' from 'input'
+        ghost.attr = Attr::REGULAR;
+    }
+    theme.ghost = o(theme.input, ghost);
+    theme.disabled = o(theme.input, theme.disabled);
+
+    // Use dim gutter on non-colored themes if undefined
+    let mut gutter = theme.gutter;
+    if !base_theme.colored && gutter.is_undefined() {
+        gutter.attr = Attr::DIM;
+    }
+    theme.gutter = o(theme.dark_bg, gutter);
+    theme.alt_gutter = o(theme.gutter, theme.alt_gutter);
+    theme.preview_fg = o(theme.fg, theme.preview_fg);
+    theme.preview_bg = o(theme.bg, theme.preview_bg);
+    theme.preview_label = o(theme.border_label, theme.preview_label);
+    theme.preview_border = o(theme.border, theme.preview_border);
+    theme.list_label = o(theme.border_label, theme.list_label);
+    theme.list_border = o(theme.border, theme.list_border);
+    theme.separator = o(theme.list_border, theme.separator);
+    theme.scrollbar = o(theme.list_border, theme.scrollbar);
+    theme.gap_line = o(theme.list_border, theme.gap_line);
+    /*
+        --color list-border:green
+        --color scrollbar:red
+        --color scrollbar:red,list-border:green
+        --color scrollbar:red,preview-border:green
+    */
+    if scrollbar_defined && !preview_border_defined {
+        theme.preview_scrollbar = o(theme.scrollbar, theme.preview_scrollbar);
+    } else {
+        theme.preview_scrollbar = o(theme.preview_border, theme.preview_scrollbar);
+    }
+    // Secondary colors inherit their primary counterparts. An explicit
+    // border also supplies the default scrollbar color, as on the primary.
+    theme.preview2_fg = o(theme.preview_fg, theme.preview2_fg);
+    theme.preview2_bg = o(theme.preview_bg, theme.preview2_bg);
+    theme.preview2_label = o(theme.preview_label, theme.preview2_label);
+    theme.preview2_border = o(theme.preview_border, theme.preview2_border);
+    if preview2_border_defined {
+        theme.preview2_scrollbar = o(theme.preview2_border, theme.preview2_scrollbar);
+    } else {
+        theme.preview2_scrollbar = o(theme.preview_scrollbar, theme.preview2_scrollbar);
+    }
+    if has_input_window {
+        theme.input_bg = o(theme.bg, theme.input_bg);
+    } else {
+        // We shouldn't use input-bg if there's no separate input window
+        // e.g. fzf --color 'list-bg:green,input-bg:red' --no-input-border
+        theme.input_bg = o(theme.bg, theme.list_bg);
+    }
+    theme.input_border = o(theme.border, theme.input_border);
+    theme.input_label = o(theme.border_label, theme.input_label);
+    if has_header_window {
+        theme.header_bg = o(theme.bg, theme.header_bg);
+    } else {
+        theme.header_bg = o(theme.bg, theme.list_bg);
+    }
+    // Inline header/footer borders sit inside the list frame, so default their color
+    // to the list-border color when the user has not explicitly set it. The inline
+    // separator then matches the surrounding frame.
+    let mut header_border_fallback = theme.border;
+    if header_inline {
+        header_border_fallback = theme.list_border;
+    }
+    theme.header_border = o(header_border_fallback, theme.header_border);
+    theme.header_label = o(theme.border_label, theme.header_label);
+
+    theme.footer_bg = o(theme.bg, theme.footer_bg);
+    let mut footer_border_fallback = theme.border;
+    if footer_inline {
+        footer_border_fallback = theme.list_border;
+    }
+    theme.footer_border = o(footer_border_fallback, theme.footer_border);
+    theme.footer_label = o(theme.border_label, theme.footer_label);
+
+    if theme.nomatch.is_undefined() {
+        theme.nomatch.attr = Attr::DIM;
+    }
+    Palette::from_theme(theme)
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Palette {
+    pub col_prompt: ColorPair,
+    pub col_normal: ColorPair,
+    pub col_input: ColorPair,
+    pub col_disabled: ColorPair,
+    pub col_ghost: ColorPair,
+    pub col_match: ColorPair,
+    pub col_pointer: ColorPair,
+    pub col_pointer_empty: ColorPair,
+    pub col_pointer_empty_char: ColorPair,
+    pub col_alt_pointer_empty: ColorPair,
+    pub col_alt_pointer_empty_char: ColorPair,
+    pub col_marker: ColorPair,
+    pub col_selected: ColorPair,
+    pub col_selected_match: ColorPair,
+    pub col_current: ColorPair,
+    pub col_current_match: ColorPair,
+    pub col_current_pointer: ColorPair,
+    pub col_current_pointer_empty: ColorPair,
+    pub col_current_marker: ColorPair,
+    pub col_current_selected_empty: ColorPair,
+    pub col_spinner: ColorPair,
+    pub col_info: ColorPair,
+    pub col_header: ColorPair,
+    pub col_header_border: ColorPair,
+    pub col_header_label: ColorPair,
+    pub col_footer: ColorPair,
+    pub col_footer_border: ColorPair,
+    pub col_footer_label: ColorPair,
+    pub col_separator: ColorPair,
+    pub col_scrollbar: ColorPair,
+    pub col_gap_line: ColorPair,
+    pub col_border: ColorPair,
+    pub col_preview: ColorPair,
+    pub col_preview_border: ColorPair,
+    pub col_border_label: ColorPair,
+    pub col_preview_label: ColorPair,
+    pub col_preview_scrollbar: ColorPair,
+    pub col_preview_spinner: ColorPair,
+    pub col_preview2: ColorPair,
+    pub col_preview2_border: ColorPair,
+    pub col_preview2_label: ColorPair,
+    pub col_preview2_scrollbar: ColorPair,
+    pub col_preview2_spinner: ColorPair,
+    pub col_list_border: ColorPair,
+    pub col_list_label: ColorPair,
+    pub col_input_border: ColorPair,
+    pub col_input_label: ColorPair,
+}
+impl Palette {
+    fn from_theme(theme: &ColorTheme) -> Self {
+        let pair = |fg: ColorAttr, bg: ColorAttr| {
+            let bg = if fg.color.is_default() && fg.attr.intersects(Attr::REVERSE) {
+                Color::DEFAULT
+            } else {
+                bg.color
+            };
+            ColorPair::new(fg.color, bg, fg.attr)
+        };
+        let blank = ColorAttr {
+            attr: Attr::REGULAR,
+            ..theme.list_fg
+        };
+        Self {
+            col_prompt: pair(theme.prompt, theme.input_bg),
+            col_normal: pair(theme.list_fg, theme.list_bg),
+            col_selected: pair(theme.selected_fg, theme.selected_bg),
+            col_input: pair(theme.input, theme.input_bg),
+            col_ghost: pair(theme.ghost, theme.input_bg),
+            col_disabled: pair(theme.disabled, theme.input_bg),
+            col_match: pair(theme.r#match, theme.list_bg),
+            col_selected_match: pair(theme.selected_match, theme.selected_bg),
+            col_pointer: pair(theme.pointer, theme.gutter),
+            col_pointer_empty: pair(blank, theme.gutter),
+            col_pointer_empty_char: pair(theme.gutter, theme.list_bg),
+            col_alt_pointer_empty: pair(blank, theme.alt_gutter),
+            col_alt_pointer_empty_char: pair(theme.alt_gutter, theme.list_bg),
+            col_current: pair(theme.current, theme.dark_bg),
+            col_current_match: pair(theme.current_match, theme.dark_bg),
+            col_current_pointer: pair(theme.pointer, theme.dark_bg),
+            col_current_pointer_empty: pair(blank, theme.dark_bg),
+            col_current_marker: pair(theme.marker, theme.dark_bg),
+            col_current_selected_empty: pair(blank, theme.dark_bg),
+            col_spinner: pair(theme.spinner, theme.input_bg),
+            col_info: pair(theme.info, theme.input_bg),
+            col_separator: pair(theme.separator, theme.input_bg),
+            col_scrollbar: pair(theme.scrollbar, theme.list_bg),
+            col_gap_line: pair(theme.gap_line, theme.list_bg),
+            col_border: pair(theme.border, theme.bg),
+            col_border_label: pair(theme.border_label, theme.bg),
+            col_preview_label: pair(theme.preview_label, theme.preview_bg),
+            col_preview: pair(theme.preview_fg, theme.preview_bg),
+            col_preview_border: pair(theme.preview_border, theme.preview_bg),
+            col_preview_scrollbar: pair(theme.preview_scrollbar, theme.preview_bg),
+            col_preview_spinner: pair(theme.spinner, theme.preview_bg),
+            col_preview2_label: pair(theme.preview2_label, theme.preview2_bg),
+            col_preview2: pair(theme.preview2_fg, theme.preview2_bg),
+            col_preview2_border: pair(theme.preview2_border, theme.preview2_bg),
+            col_preview2_scrollbar: pair(theme.preview2_scrollbar, theme.preview2_bg),
+            col_preview2_spinner: pair(theme.spinner, theme.preview2_bg),
+            col_list_label: pair(theme.list_label, theme.list_bg),
+            col_list_border: pair(theme.list_border, theme.list_bg),
+            col_input_border: pair(theme.input_border, theme.input_bg),
+            col_input_label: pair(theme.input_label, theme.input_bg),
+            col_header: pair(theme.header, theme.header_bg),
+            col_header_border: pair(theme.header_border, theme.header_bg),
+            col_header_label: pair(theme.header_label, theme.header_bg),
+            col_footer: pair(theme.footer, theme.footer_bg),
+            col_footer_border: pair(theme.footer_border, theme.footer_bg),
+            col_footer_label: pair(theme.footer_label, theme.footer_bg),
+            col_marker: pair(theme.marker, theme.selected_bg),
+        }
+    }
+    pub fn border_color(&self, window_type: WindowType) -> ColorPair {
+        match window_type {
+            WindowType::List => self.col_list_border,
+            WindowType::Input => self.col_input_border,
+            WindowType::Header => self.col_header_border,
+            WindowType::Footer => self.col_footer_border,
+            WindowType::Preview => self.col_preview_border,
+            WindowType::Preview2 => self.col_preview2_border,
+            WindowType::Base => self.col_border,
+        }
+    }
+}
+
+/// One visual row after character-level wrapping.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WrappedLine {
+    pub text: Vec<u8>,
+    pub display_width: i32,
+}
+
+pub fn wrap_line(
+    input: impl AsRef<[u8]>,
+    prefix_length: i32,
+    initial_max: i32,
+    tabstop: i32,
+    wrap_sign_width: i32,
+) -> Vec<WrappedLine> {
+    wrap_line_internal(
+        input.as_ref(),
+        prefix_length,
+        initial_max,
+        tabstop,
+        wrap_sign_width,
+        true,
+    )
+    .0
+}
+
+pub fn wrapped_line_count(
+    input: impl AsRef<[u8]>,
+    prefix_length: i32,
+    initial_max: i32,
+    tabstop: i32,
+    wrap_sign_width: i32,
+) -> usize {
+    wrap_line_internal(
+        input.as_ref(),
+        prefix_length,
+        initial_max,
+        tabstop,
+        wrap_sign_width,
+        false,
+    )
+    .1
+}
+
+fn wrap_line_internal(
+    input: &[u8],
+    mut prefix: i32,
+    initial_max: i32,
+    tabstop: i32,
+    wrap_sign_width: i32,
+    render: bool,
+) -> (Vec<WrappedLine>, usize) {
+    let mut lines = Vec::new();
+    let mut line = Vec::new();
+    let mut count = 0;
+    let mut flush = |line: &mut Vec<u8>, width| {
+        if render {
+            lines.push(WrappedLine {
+                text: std::mem::take(line),
+                display_width: width,
+            });
+        }
+        count += 1;
+    };
+    let mut max_width = initial_max;
+    let cont_max = (initial_max - wrap_sign_width).max(1);
+    let mut width = 0;
+    for (cluster, mut w) in crate::width::graphemes(input) {
+        match cluster {
+            b"\t" => w = tabstop - (prefix + width) % tabstop,
+            b"\r" => w = 1,
+            _ => {}
+        }
+        if prefix + width + w > max_width {
+            flush(&mut line, width);
+            prefix = 0;
+            width = 0;
+            max_width = cont_max;
+        }
+        if render {
+            if cluster == b"\t" {
+                line.resize(line.len() + w as usize, b' ');
+            } else {
+                line.extend_from_slice(cluster);
+            }
+        }
+        width += w;
+    }
+    flush(&mut line, width);
+    (lines, count)
 }

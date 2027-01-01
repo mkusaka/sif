@@ -56,7 +56,23 @@ enum Prop {
 impl Prop {
     const ALL: [Self; 15] = {
         use Prop::*;
-        [Any, Prepend, Cr, Lf, Control, Extend, RegionalIndicator, SpacingMark, L, V, T, Lv, Lvt, Zwj, ExtendedPictographic]
+        [
+            Any,
+            Prepend,
+            Cr,
+            Lf,
+            Control,
+            Extend,
+            RegionalIndicator,
+            SpacingMark,
+            L,
+            V,
+            T,
+            Lv,
+            Lvt,
+            Zwj,
+            ExtendedPictographic,
+        ]
     };
 
     fn for_char(c: char, ambiguous: AmbiguousWidth) -> (Self, i32) {
@@ -97,7 +113,9 @@ pub(crate) fn decode(input: &[u8]) -> (char, usize) {
         _ => return (char::REPLACEMENT_CHARACTER, 1),
     };
     if let Some(prefix) = input.get(..len)
-        && let Some(ch) = std::str::from_utf8(prefix).ok().and_then(|s| s.chars().next())
+        && let Some(ch) = std::str::from_utf8(prefix)
+            .ok()
+            .and_then(|s| s.chars().next())
     {
         return (ch, len);
     }
@@ -139,18 +157,18 @@ impl State {
     fn extend(self, prop: Prop) -> Option<Self> {
         use State::*;
         Some(match (self, prop) {
-            (Cr, Prop::Lf) => ControlLf,                                     // GB3
+            (Cr, Prop::Lf) => ControlLf, // GB3
             (Cr | ControlLf, _) | (_, Prop::Cr | Prop::Lf | Prop::Control) => return None, // GB4/5
-            (L, Prop::L) => L,                                               // GB6
-            (L, Prop::V | Prop::Lv) | (LvV, Prop::V) => LvV,                   // GB6/7
-            (L, Prop::Lvt) | (LvV | LvtT, Prop::T) => LvtT,                   // GB6/7/8
-            (Pictographic, Prop::Extend) => Pictographic,                    // GB11
-            (Pictographic, Prop::Zwj) => PictographicZwj,                     // GB11
-            (_, Prop::Extend | Prop::Zwj | Prop::SpacingMark) => Any,         // GB9/9a
-            (Prepend, p) => Self::initial(p),                                // GB9b
-            (PictographicZwj, Prop::ExtendedPictographic) => Pictographic,   // GB11
-            (RiOdd, Prop::RegionalIndicator) => RiEven,                      // GB12/13
-            _ => return None,                                               // GB999
+            (L, Prop::L) => L,           // GB6
+            (L, Prop::V | Prop::Lv) | (LvV, Prop::V) => LvV, // GB6/7
+            (L, Prop::Lvt) | (LvV | LvtT, Prop::T) => LvtT, // GB6/7/8
+            (Pictographic, Prop::Extend) => Pictographic, // GB11
+            (Pictographic, Prop::Zwj) => PictographicZwj, // GB11
+            (_, Prop::Extend | Prop::Zwj | Prop::SpacingMark) => Any, // GB9/9a
+            (Prepend, p) => Self::initial(p), // GB9b
+            (PictographicZwj, Prop::ExtendedPictographic) => Pictographic, // GB11
+            (RiOdd, Prop::RegionalIndicator) => RiEven, // GB12/13
+            _ => return None,            // GB999
         })
     }
 }
@@ -165,7 +183,11 @@ pub(crate) struct Cluster {
 impl Cluster {
     pub(crate) fn new(ch: char, ambiguous: AmbiguousWidth) -> Self {
         let (first, width) = Prop::for_char(ch, ambiguous);
-        Self { first, state: State::initial(first), width }
+        Self {
+            first,
+            state: State::initial(first),
+            width,
+        }
     }
 
     /// Update this cluster, or replace it with the start of the next cluster.
@@ -174,7 +196,11 @@ impl Cluster {
         let (prop, width) = Prop::for_char(ch, ambiguous);
         let Some(state) = self.state.extend(prop) else {
             let completed = self.width;
-            *self = Self { first: prop, state: State::initial(prop), width };
+            *self = Self {
+                first: prop,
+                state: State::initial(prop),
+                width,
+            };
             return Some(completed);
         };
         self.state = state;

@@ -1,0 +1,221 @@
+use super::*;
+use crate::{events::EventType, functions::TestDir};
+use std::os::unix::fs::symlink;
+use std::sync::mpsc;
+use std::time::Duration;
+
+#[test]
+fn read_from_command() {
+    let strs = Mutex::new(Vec::new());
+    let eb = Arc::new(EventBox::<Event>::new());
+    let reader = Reader::new(
+        |s: &[u8]| {
+            strs.lock().unwrap().push(s.to_vec());
+            true
+        },
+        eb.clone(),
+        Executor::new(""),
+        false,
+        true,
+    );
+    let poller = reader.start_event_poller();
+    assert!(
+        !eb.peek(EventType::ReadNew),
+        "EvtReadNew should not be set yet"
+    );
+    let mut counter = 0;
+    let ok = reader.read_from_command(&poller.state, "echo abc&&echo def", None, || counter += 1);
+    reader.fin(poller, ok);
+    assert_eq!(*strs.lock().unwrap(), [b"abc", b"def"]);
+    assert_eq!(counter, 1);
+    eb.wait_for(EventType::ReadFin);
+    eb.wait(|events| events.clear());
+    assert!(
+        !eb.peek(EventType::ReadNew),
+        "EvtReadNew should not be set yet"
+    );
+    // Make sure the event poller is finished before starting the next one.
+    thread::sleep(READER_POLL_INTERVAL_MAX);
+    let poller = reader.start_event_poller();
+    strs.lock().unwrap().clear();
+    let ok = reader.read_from_command(&poller.state, "no-such-command", None, || counter += 1);
+    reader.fin(poller, ok);
+    assert!(strs.lock().unwrap().is_empty());
+    assert_eq!(counter, 2);
+    assert!(
+        !eb.peek(EventType::ReadNew),
+        "Command failed. EvtReadNew should not be set"
+    );
+    assert!(eb.peek(EventType::ReadFin), "EvtReadFin should be set");
+    eb.wait(|events| match events.get(&EventType::ReadFin) {
+        Some(Event::ReadFin(Some(command))) => assert_eq!(command, "no-such-command"),
+        _ => panic!("expected the failed command"),
+    });
+}
+
+fn walk_files(ignores: &[String], roots: &[&Path]) -> Vec<PathBuf> {
+    let files = Mutex::new(Vec::new());
+    let reader = Reader::new(
+        |data: &[u8]| {
+            files
+                .lock()
+                .unwrap()
+                .push(Path::new(OsStr::from_bytes(data)).to_path_buf());
+            true
+        },
+        Arc::new(EventBox::<Event>::new()),
+        Executor::new(""),
+        false,
+        false,
+    );
+    let roots: Vec<_> = roots
+        .iter()
+        .map(|root| root.to_str().unwrap().to_owned())
+        .collect();
+    let opts = WalkerOpts {
+        file: true,
+        follow: true,
+        ..WalkerOpts::default()
+    };
+    assert!(
+        reader.read_files(&AtomicU8::new(READY), &roots, opts, ignores),
+        "file walk failed"
+    );
+    let mut files = files.into_inner().unwrap();
+    files.sort();
+    files
+}
+
+#[test]
+fn read_files_skip_multi_component_on_msys() {
+    // On Unix the separator is '/' regardless of MSYSTEM (the same path form MSYS uses).
+    let root = TestDir::new();
+    for dir in [
+        "target/build",
+        "target/keep",
+        "build",
+        "other/target/build",
+        "nontarget/build",
+    ] {
+        let path = root.0.join(dir);
+        fs::create_dir_all(&path).unwrap();
+        fs::write(path.join("file.txt"), []).unwrap();
+    }
+    let want = [
+        "build/file.txt",
+        "nontarget/build/file.txt",
+        "target/keep/file.txt",
+    ]
+    .map(|path| root.0.join(path));
+    assert_eq!(walk_files(&["target/build".into()], &[&root.0]), want);
+}
+
+#[test]
+fn read_files_symlink_across_roots() {
+    let base = TestDir::new();
+    let app = base.0.join("app");
+    let shared = base.0.join("shared");
+    let frontend = shared.join("frontend");
+    fs::create_dir_all(&app).unwrap();
+    fs::create_dir_all(&frontend).unwrap();
+    fs::write(shared.join("docs.txt"), []).unwrap();
+    fs::write(frontend.join("index.js"), []).unwrap();
+    symlink("../shared", app.join("shared")).unwrap();
+    let via_app = vec![
+        app.join("shared/docs.txt"),
+        app.join("shared/frontend/index.js"),
+    ];
+    let mut both = via_app.clone();
+    both.push(frontend.join("index.js"));
+    both.sort();
+    for (roots, want) in [
+        (vec![app.as_path()], &via_app),
+        (vec![&app, &frontend], &both),
+        (vec![&frontend, &app], &both),
+    ] {
+        assert_eq!(&walk_files(&[], &roots), want, "roots = {roots:?}");
+    }
+}
+
+#[test]
+fn read_files_skips_ancestor_symlinks() {
+    let base = TestDir::new();
+    let project = base.0.join("project");
+    fs::create_dir(&project).unwrap();
+    let file = project.join("file.txt");
+    fs::write(&file, []).unwrap();
+    fs::write(base.0.join("outside.txt"), []).unwrap();
+    for (name, target) in [("parent", ".."), ("self", ".")] {
+        symlink(target, project.join(name)).unwrap();
+    }
+    assert_eq!(walk_files(&[], &[&project]), [file]);
+}
+
+#[test]
+fn feed_preserves_bytes_and_block_boundaries() {
+    for (delimiter, nul) in [(b'\n', false), (0, true)] {
+        let results = Mutex::new(Vec::new());
+        let reader = Reader::new(
+            |s: &[u8]| {
+                results.lock().unwrap().push(s.to_vec());
+                true
+            },
+            Arc::new(EventBox::<Event>::new()),
+            Executor::new("sh -c"),
+            nul,
+            true,
+        );
+        let long = vec![0xff; 2 * READER_BUFFER_SIZE];
+        let input = [&[delimiter][..], &long, &[delimiter, delimiter], b"last\r"].concat();
+        reader.feed(&AtomicU8::new(READY), &input[..]);
+        assert_eq!(
+            results.into_inner().unwrap(),
+            [vec![], long, vec![], b"last\r".to_vec()]
+        );
+    }
+}
+
+#[test]
+fn terminate_and_restart_reaps_command_group() {
+    let eb = Arc::new(EventBox::<Event>::new());
+    let reader = Reader::new(
+        |_: &[u8]| true,
+        eb.clone(),
+        Executor::new("sh -c"),
+        false,
+        true,
+    );
+    let (ready, started) = mpsc::channel();
+    thread::scope(|s| {
+        s.spawn(|| {
+            reader.restart(
+                &ReloadCommand {
+                    command: "sleep 30 & wait".into(),
+                    temp_files: vec![],
+                    environ: None,
+                    sync: false,
+                },
+                Some(ready),
+            )
+        });
+        started.recv_timeout(Duration::from_secs(2)).unwrap();
+        reader.terminate(false);
+        reader.wait_for_command();
+    });
+    eb.wait(|events| {
+        assert!(matches!(
+            events.get(&EventType::ReadFin),
+            Some(Event::ReadFin(None))
+        ))
+    });
+    reader.restart(
+        &ReloadCommand {
+            command: "exit 1".into(),
+            temp_files: vec![],
+            environ: None,
+            sync: false,
+        },
+        None,
+    );
+    eb.wait(|events| assert!(matches!(events.get(&EventType::ReadFin), Some(Event::ReadFin(Some(cmd))) if cmd == "exit 1")));
+}
