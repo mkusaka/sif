@@ -1,4 +1,4 @@
-use super::super::tests::{Capture, terminal};
+use super::super::tests::{Capture, TEST_ESC_DELAY, terminal};
 use super::*;
 use std::net::Shutdown;
 use std::sync::mpsc;
@@ -69,7 +69,7 @@ fn late_key_after_unfinished_sequence() {
     let (_, mut input, mut peer) = terminal(false, false);
     peer.write_all(b"\x1b[12").unwrap();
     let sender = thread::spawn(move || {
-        let delay = Duration::from_millis((2 * DEFAULT_ESC_DELAY) as u64);
+        let delay = Duration::from_millis((2 * TEST_ESC_DELAY) as u64);
         thread::sleep(delay);
         peer.write_all(b"x").unwrap();
         thread::sleep(delay);
@@ -87,7 +87,7 @@ fn late_completion_of_alt_prefixed_sequence() {
     let (_, mut input, mut peer) = terminal(false, false);
     peer.write_all(b"\x1b\x1b[1;").unwrap();
     let sender = thread::spawn(move || {
-        thread::sleep(Duration::from_millis((2 * DEFAULT_ESC_DELAY) as u64));
+        thread::sleep(Duration::from_millis((2 * TEST_ESC_DELAY) as u64));
         peer.write_all(b"5A").unwrap();
     });
     assert_eq!(input.get_char(false), CtrlUp.as_event());
@@ -193,7 +193,7 @@ impl Terminal {
                     guard = Some(on_query.take().unwrap()(&shared, &peer));
                     for (i, answer) in answers.iter().enumerate() {
                         if i > 0 {
-                            thread::sleep(Duration::from_millis((DEFAULT_ESC_DELAY / 2) as u64));
+                            thread::sleep(Duration::from_millis((TEST_ESC_DELAY / 2) as u64));
                         }
                         peer.write_all(answer.as_bytes()).unwrap();
                     }
@@ -445,7 +445,7 @@ fn get_char_fd_from_other_goroutine() {
             input
         });
         assert_eq!(
-            rx.recv_timeout(Duration::from_millis((10 * DEFAULT_ESC_DELAY) as u64))
+            rx.recv_timeout(Duration::from_millis((10 * TEST_ESC_DELAY) as u64))
                 .unwrap_or_else(|_| panic!("blocked after reading {key:?}"))
                 .char,
             key

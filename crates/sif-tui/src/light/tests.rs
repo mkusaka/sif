@@ -1,6 +1,10 @@
 use super::*;
 use std::os::{fd::OwnedFd, unix::net::UnixStream};
 
+/// Longer than the real default, in the same proportion to the pauses in the tests, so that a busy
+/// machine doesn't turn a pause into a timeout.
+pub(super) const TEST_ESC_DELAY: i32 = 5 * super::input::DEFAULT_ESC_DELAY;
+
 pub(super) fn terminal(mouse: bool, fullscreen: bool) -> (LightRenderer, LightInput, UnixStream) {
     let (tty, peer) = UnixStream::pair().unwrap();
     let (r, mut input) = LightRenderer::with_output(
@@ -14,7 +18,7 @@ pub(super) fn terminal(mouse: bool, fullscreen: bool) -> (LightRenderer, LightIn
         fullscreen,
         Box::new(|h| h),
     );
-    input.esc_delay = super::input::DEFAULT_ESC_DELAY;
+    input.esc_delay = TEST_ESC_DELAY;
     (r, input, peer)
 }
 
