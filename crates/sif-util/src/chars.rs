@@ -153,6 +153,7 @@ impl Chars {
         self.metadata = text.metadata;
     }
 
+    /// Make an independent owned copy without using the cached trim length.
     pub fn uncached_copy(&self) -> Self {
         Self {
             text: self.text.clone(),
@@ -172,6 +173,13 @@ impl Chars {
         }
     }
 
+    /// Borrow the underlying runes without copying. Mutation would invalidate the
+    /// fold flag, so callers that need writable runes must make a copy.
+    ///
+    /// ```compile_fail
+    /// let text = sif_util::chars::to_chars("한글");
+    /// text.runes().unwrap()[0] = 'é';
+    /// ```
     pub fn runes(&self) -> Option<&[char]> {
         match &self.text {
             Text::Bytes(_) => None,
@@ -376,6 +384,9 @@ impl Chars {
         tabstop: i32,
         wrap_word: bool,
     ) -> (Vec<Vec<char>>, bool) {
+        if !multi_line && wrap_cols == 0 {
+            return (vec![self.to_runes().into_owned()], false);
+        }
         let text = self.to_runes();
         let mut lines = Vec::new();
         let mut overflow = false;

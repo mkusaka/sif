@@ -709,3 +709,107 @@ pub(crate) fn random(seed: u64) -> impl FnMut(usize) -> usize {
         (state % n as u64) as usize
     }
 }
+
+#[test]
+fn test_normalize_vietnamese_literals() {
+    for matcher in [
+        fuzzy_match_v1 as Algo,
+        fuzzy_match_v2,
+        exact_match_naive,
+        prefix_match,
+        suffix_match,
+        equal_match,
+    ] {
+        assert_match2(matcher, true, true, true, "ẮệỠự", "AeOu", 0, 4, 114);
+    }
+    assert_eq!(
+        crate::normalize_runes(&['Ắ', 'ệ', 'Ỡ', 'ự']),
+        ['A', 'e', 'O', 'u']
+    );
+}
+
+#[test]
+fn test_scoring_schemes_and_boundaries() {
+    let mut slab = Slab::default();
+    let default = Scheme::default();
+    let path = Scheme::new("path").unwrap();
+    let history = Scheme::new("history").unwrap();
+    assert!(Scheme::new("other").is_none());
+    let text = to_chars("x_foo_y /foo ");
+    let p = ['f', 'o', 'o'];
+    for (scheme, start, score, boundary_score) in [
+        (&default, 9, 84, 93),
+        (&path, 9, 84, 85),
+        (&history, 2, 80, 85),
+        (&default, 9, 84, 93),
+    ] {
+        let (m, pos) =
+            fuzzy_match_v2(scheme, true, false, true, &text, &p, true, &mut slab).unwrap();
+        assert_eq!(
+            m,
+            Match {
+                start,
+                end: start + 3,
+                score
+            }
+        );
+        assert_eq!(pos.unwrap(), [start + 2, start + 1, start]);
+        assert_eq!(
+            exact_match_boundary(scheme, true, false, true, &text, &p, true, &mut slab),
+            Some((
+                Match {
+                    start: 2,
+                    end: 5,
+                    score: boundary_score
+                },
+                None
+            ))
+        );
+    }
+    assert_eq!(
+        exact_match_boundary(
+            &default,
+            true,
+            false,
+            true,
+            &to_chars("seafood"),
+            &p,
+            true,
+            &mut slab
+        ),
+        None
+    );
+}
+
+#[test]
+fn test_v2_falls_back_at_slab_budget_and_pattern_limit() {
+    let scheme = Scheme::default();
+    let text = to_chars("foobar fb");
+    let pat = ['f', 'b'];
+    let run = |matcher: Algo, slab: &mut Slab| {
+        matcher(&scheme, true, false, true, &text, &pat, true, slab)
+    };
+    assert_eq!(
+        run(fuzzy_match_v2, &mut Slab::new(17, 0)),
+        run(fuzzy_match_v1, &mut Slab::unbounded())
+    );
+    assert_ne!(
+        run(fuzzy_match_v2, &mut Slab::new(18, 0)),
+        run(fuzzy_match_v1, &mut Slab::unbounded())
+    );
+    let text = to_chars("a".repeat(1024));
+    let pat = vec!['a'; 1001];
+    let run = |matcher: Algo| {
+        matcher(
+            &scheme,
+            true,
+            false,
+            false,
+            &text,
+            &pat,
+            true,
+            &mut Slab::unbounded(),
+        )
+    };
+    assert_eq!(run(fuzzy_match_v2), run(fuzzy_match_v1));
+}
