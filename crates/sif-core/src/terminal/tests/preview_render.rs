@@ -1,7 +1,6 @@
 use super::*;
 
 #[test]
-#[ignore = "body pending"]
 fn extract_passthroughs() {
     for middle in [
         b"\x1bPtmux;\x1b\x1bbar\x1b\\".as_slice(),
@@ -37,7 +36,6 @@ fn extract_passthroughs() {
 }
 
 #[test]
-#[ignore = "body pending"]
 fn image_columns() {
     let mut size = TermSize {
         lines: 24,
@@ -75,7 +73,6 @@ fn image_columns() {
 }
 
 #[test]
-#[ignore = "body pending"]
 fn is_safe_pass_through() {
     for sequence in [
         b"\x1b_Ga=T,f=100,m=1;iVBORw0KGgo=\x1b\\".as_slice(),
@@ -136,7 +133,6 @@ fn wrap_pass_through() {
 }
 
 #[test]
-#[ignore = "body pending"]
 fn is_image_pass_through() {
     for (seq, image) in [
         (
@@ -192,7 +188,6 @@ fn is_image_pass_through() {
 }
 
 #[test]
-#[ignore = "body pending"]
 fn split_on_ind() {
     for (name, input, want) in [
         ("no IND", b"foo\n".as_slice(), None),

@@ -14,8 +14,9 @@ use sif_tui::{
     Attr, ColorPair, FillReturn, LightRenderer, LightWindow, Renderer, TermSize, Window,
 };
 use sif_util::util::constrain;
+use sif_util::width::{AmbiguousWidth, graphemes};
 
-use crate::ansi::next_ansi_escape_sequence;
+use crate::ansi::{next_ansi_escape_sequence, strip_ansi};
 use crate::options::PreviewOpts;
 
 use super::Config;
@@ -76,7 +77,21 @@ pub(super) fn make_image_border(width: i32, top: bool, unicode: bool) -> String 
 }
 
 pub(super) fn find_pass_through(line: &[u8]) -> Option<Range<usize>> {
-    todo!("findPassThrough")
+    let begin = PASS_BEGIN.find(line)?;
+    let after = &line[begin.end()..];
+    let end = if line[begin.start()..].starts_with(b"\x1bPtmux") {
+        PASS_END_TMUX.find(after)?.end()
+    } else if line[begin.start()..].starts_with(b"\x1b]1337;") {
+        after.iter().enumerate().find_map(|(i, &b)| match b {
+            b'\x07' => Some(i + 1),
+            b'\x1b' if after.get(i + 1) == Some(&b'\\') => Some(i + 2),
+            _ => None,
+        })?
+    } else {
+        let end = after.windows(2).position(|pair| pair == b"\x1b\\")? + 2;
+        end + usize::from(after.get(end) == Some(&b'\r'))
+    };
+    Some(begin.start()..begin.end() + end)
 }
 
 pub(super) fn wrap_pass_through(pass_through: &[u8], tmux: bool) -> Cow<'_, [u8]> {
@@ -97,11 +112,45 @@ pub(super) fn wrap_pass_through(pass_through: &[u8], tmux: bool) -> Cow<'_, [u8]
 }
 
 pub(super) fn is_safe_pass_through(pass_through: &[u8]) -> bool {
-    todo!("isSafePassThrough")
+    let sequence = pass_through.strip_suffix(b"\r").unwrap_or(pass_through);
+    let mut decoded = Vec::new();
+    let sequence = if let Some(inner) = sequence.strip_prefix(b"\x1bPtmux;") {
+        let mut bytes = inner.strip_suffix(b"\x1b\\").unwrap_or(inner).iter().copied();
+        decoded.reserve(bytes.len());
+        while let Some(b) = bytes.next() {
+            if b == 0x1b && bytes.next() != Some(0x1b) {
+                return false;
+            }
+            decoded.push(b);
+        }
+        &decoded
+    } else {
+        sequence
+    };
+    let body = if let Some(inner) = sequence.strip_prefix(b"\x1b_G") {
+        inner.strip_suffix(b"\x1b\\")
+    } else if SIXEL_BEGIN.is_match(sequence) {
+        sequence[2..].strip_suffix(b"\x1b\\")
+    } else if let Some(inner) = sequence.strip_prefix(b"\x1b]1337;") {
+        inner.strip_suffix(b"\x07").or_else(|| inner.strip_suffix(b"\x1b\\"))
+    } else {
+        None
+    };
+    body.is_some_and(|body| body.iter().all(|b| (0x20..=0x7e).contains(b)))
 }
 
 pub(super) fn is_image_pass_through(pass_through: &[u8]) -> bool {
-    todo!("isImagePassThrough")
+    let sequence = pass_through.strip_prefix(b"\x1bPtmux;").map_or(pass_through, |inner| {
+        if inner.starts_with(b"\x1b\x1b") { &inner[1..] } else { inner }
+    });
+    if let Some(keys) = sequence.strip_prefix(b"\x1b_G") {
+        keys.split(|&b| matches!(b, b';' | 0x1b)).next().unwrap_or_default()
+            .split(|&b| b == b',').any(|key| matches!(key, b"a=T" | b"a=p"))
+    } else if let Some(args) = sequence.strip_prefix(b"\x1b]1337;") {
+        args.starts_with(b"File=") || args.starts_with(b"MultipartFile=")
+    } else {
+        SIXEL_BEGIN.is_match(sequence)
+    }
 }
 
 pub(super) fn has_visible_content(mut line: &[u8]) -> bool {
@@ -140,7 +189,23 @@ pub(super) fn contains_image(lines: &[Arc<[u8]>]) -> bool {
 }
 
 pub(super) fn image_columns(pass_through: &[u8], term_size: TermSize) -> i32 {
-    todo!("imageColumns")
+    let seq = pass_through.strip_prefix(b"\x1bPtmux;\x1b").unwrap_or(pass_through);
+    let cols = if let Some(keys) = seq.strip_prefix(b"\x1b_G") {
+        keys.split(|&b| matches!(b, b';' | 0x1b)).next().unwrap_or_default()
+            .split(|&b| b == b',').filter_map(|key| key.strip_prefix(b"c=")).next_back()
+    } else if let Some(args) = seq.strip_prefix(b"\x1b]1337;") {
+        let args = args.split(|&b| matches!(b, b':' | 0x07 | 0x1b)).next().unwrap_or_default();
+        args.strip_prefix(b"File=").or_else(|| args.strip_prefix(b"MultipartFile=")).unwrap_or(args)
+            .split(|&b| b == b';').filter_map(|arg| arg.strip_prefix(b"width=")).next_back()
+    } else {
+        if term_size.px_width > 0 && let Some(caps) = SIXEL_WIDTH.captures(seq) {
+            let px = i128::from(parse_int(&caps[1]));
+            let numerator = px * i128::from(term_size.columns) + i128::from(term_size.px_width - 1);
+            return (numerator / i128::from(term_size.px_width)).clamp(1, i128::from(i32::MAX)) as i32;
+        }
+        None
+    };
+    cols.map_or(1, |cols| parse_int(cols).clamp(1, i64::from(i32::MAX)) as i32)
 }
 
 pub(super) fn image_rows(sequence: &[u8], height: i32, term_size: TermSize) -> (i32, bool) {
@@ -202,13 +267,69 @@ pub(super) fn parse_preview_line(
     height: i32,
     term_size: TermSize,
 ) -> PreviewLine<'_> {
-    todo!("parsePreviewLine")
+    let (mut sequences, text, first) = extract_pass_throughs(line);
+    let mut start = 0;
+    let mut indent = 0;
+    if let Some(first) = first.filter(|&n| n > 0)
+        && is_image_pass_through(sequences[0]) && is_safe_pass_through(sequences[0])
+    {
+        let prefix = strip_ansi(&text[..first]);
+        if !prefix.is_empty() && prefix.iter().all(|&b| b == b' ') {
+            if (prefix.len() as i32) < max_width {
+                indent = (prefix.len() as i32).min(max_width - image_columns(sequences[0], term_size)).max(0);
+            }
+            start = first;
+        }
+    }
+    sequences.retain(|seq| is_safe_pass_through(seq));
+    let end = text[start..].iter().rposition(|&b| !matches!(b, b'\r' | b'\n')).map_or(start, |i| start + i + 1);
+    start += text[start..end].iter().take_while(|&&b| b == b'\r').count();
+    let text = match text {
+        Cow::Borrowed(text) => Cow::Borrowed(&text[start..end]),
+        Cow::Owned(mut text) => {
+            text.truncate(end);
+            text.drain(..start);
+            Cow::Owned(text)
+        }
+    };
+    let mut p = PreviewLine { text, sequences, indent, image_rows: 0, image: false };
+    for seq in &p.sequences {
+        let (rows, image) = image_rows(seq, height, term_size);
+        p.image_rows = p.image_rows.max(rows);
+        p.image |= image;
+    }
+    p
+}
+
+fn parse_int(bytes: &[u8]) -> i64 {
+    std::str::from_utf8(bytes).ok().and_then(|s| s.parse().ok()).unwrap_or(0)
 }
 
 /// IND moves a row down while retaining the column; split those rows while
 /// recreating their indentation. A preceding CUB subtracts from the column.
 pub(super) fn split_on_ind(line: &[u8], metrics: TextMetrics) -> Option<Vec<Vec<u8>>> {
-    todo!("splitOnIND")
+    let mut breaks = line.windows(2).enumerate().filter_map(|(i, pair)| (pair == b"\x1bD").then_some(i)).peekable();
+    breaks.peek()?;
+    let mut lines = Vec::new();
+    let mut col = 0;
+    let mut start = 0;
+    for end in breaks {
+        let chunk = &line[start..end];
+        let mut row = vec![b' '; col as usize];
+        row.extend_from_slice(chunk);
+        row.push(b'\n');
+        lines.push(row);
+        col += metrics.display_width_without_escapes(chunk, col);
+        if let Some(m) = CURSOR_BACK.captures(chunk) {
+            let back = if m[1].is_empty() { 1 } else { parse_int(&m[1]) };
+            col = (i64::from(col) - back).max(0) as i32;
+        }
+        start = end + 2;
+    }
+    let mut last = vec![b' '; col as usize];
+    last.extend_from_slice(&line[start..]);
+    lines.push(last);
+    Some(lines)
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
