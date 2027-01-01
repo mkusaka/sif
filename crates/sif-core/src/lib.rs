@@ -3,6 +3,7 @@
 pub mod actions;
 pub mod constants;
 pub mod options;
+pub mod shellwords;
 pub mod ansi;
 pub mod chunklist;
 pub mod item;
