@@ -3,6 +3,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 
@@ -16,6 +17,7 @@ use crate::constants::{
 };
 use crate::events::{Event, EventType, QuitSignal, ReloadCommand};
 use crate::filter::ItemBuilder;
+use crate::functions::remove_files;
 use crate::matcher::{MatchRequest, MatchResult, Matcher};
 use crate::options::{NthTransform, Options, Printer};
 use crate::pattern::{Pattern, PatternCache, PatternOptions};
@@ -45,22 +47,20 @@ pub fn run_interactive(mut opts: Options, native_pane: &NativePaneEnv) -> io::Re
         printer,
         native_pane,
     )?;
-    let mut current_command = if initial.is_empty() {
-        None
+    let (command, env, current_files) = if initial.is_empty() {
+        (String::new(), None, Vec::new())
     } else {
         let expanded = terminal.replace_placeholder_in_initial_command(&initial)?;
-        Some(ReloadCommand {
-            command: expanded.command.to_string_lossy().into_owned(),
-            temp_files: expanded.temp_files,
-            environ: Some(
-                terminal
-                    .environ()
-                    .into_iter()
-                    .map(|entry| entry.to_string_lossy().into_owned())
-                    .collect(),
-            ),
-            sync: false,
-        })
+        let env = terminal
+            .environ()
+            .into_iter()
+            .map(|entry| entry.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        (
+            expanded.command.to_string_lossy().into_owned(),
+            Some(env),
+            expanded.temp_files,
+        )
     };
 
     let tail = opts.tail.max(0) as usize;
@@ -93,11 +93,6 @@ pub fn run_interactive(mut opts: Options, native_pane: &NativePaneEnv) -> io::Re
     let roots = opts.walker_root.clone();
     let walker_opts = opts.walker_opts;
     let ignores = opts.walker_skip.clone();
-    let (command, env) = current_command
-        .as_ref()
-        .map_or_else(Default::default, |cmd| {
-            (cmd.command.clone(), cmd.environ.clone())
-        });
     let source = Arc::clone(&reader);
     thread::spawn(move || {
         source.read_source(
@@ -111,9 +106,7 @@ pub fn run_interactive(mut opts: Options, native_pane: &NativePaneEnv) -> io::Re
         )
     });
     if started.recv().is_err() {
-        if let Some(command) = &mut current_command {
-            command.cleanup();
-        }
+        remove_files(&current_files);
         return Err(io::Error::other("reader exited before startup"));
     }
     if opts.sync {
@@ -188,7 +181,7 @@ pub fn run_interactive(mut opts: Options, native_pane: &NativePaneEnv) -> io::Re
         reading: true,
         use_snapshot: false,
         next_command: None,
-        current_command,
+        current_files,
         query: Vec::new(),
         sort: opts.sort > 0,
         ticks: 0,
@@ -313,7 +306,7 @@ struct Coordinator<'a> {
     reading: bool,
     use_snapshot: bool,
     next_command: Option<ReloadCommand>,
-    current_command: Option<ReloadCommand>,
+    current_files: Vec<PathBuf>,
     query: Vec<char>,
     sort: bool,
     ticks: usize,
@@ -365,10 +358,8 @@ impl Coordinator<'_> {
         if self.reading {
             self.reader.terminate(code != EXIT_BECOME);
         }
-        for mut command in [self.current_command.take(), self.next_command.take()]
-            .into_iter()
-            .flatten()
-        {
+        remove_files(&std::mem::take(&mut self.current_files));
+        if let Some(mut command) = self.next_command.take() {
             command.cleanup();
         }
     }
@@ -408,7 +399,7 @@ impl Coordinator<'_> {
         }
     }
 
-    fn restart(&mut self, command: ReloadCommand) {
+    fn restart(&mut self, mut command: ReloadCommand) {
         if !self.use_snapshot {
             self.clear_exclusions();
         }
@@ -421,16 +412,10 @@ impl Coordinator<'_> {
             ingestion.builder = item_builder(self.opts, self.applied_with_nth.as_ref());
         }
         self.input_revision.bump_major();
-        let request = ReloadCommand {
-            command: command.command.clone(),
-            environ: command.environ.clone(),
-            temp_files: Vec::new(),
-            sync: command.sync,
-        };
-        self.current_command = Some(command);
+        self.current_files = std::mem::take(&mut command.temp_files);
         let (ready, started) = mpsc::sync_channel(0);
         let reader = Arc::clone(&self.reader);
-        thread::spawn(move || reader.restart(&request, Some(ready)));
+        thread::spawn(move || reader.restart(&command, Some(ready)));
         // The new source must be cancellable before the next event is handled.
         let _ = started.recv();
     }
@@ -500,9 +485,7 @@ impl Coordinator<'_> {
             Event::ReadNew | Event::ReadFin(_) => {
                 let final_ = matches!(event, Event::ReadFin(_));
                 let failed = if let Event::ReadFin(failed) = event {
-                    if let Some(mut command) = self.current_command.take() {
-                        command.cleanup();
-                    }
+                    remove_files(&std::mem::take(&mut self.current_files));
                     if let Some(command) = self.next_command.take() {
                         self.restart(command);
                         return Ok(None);
