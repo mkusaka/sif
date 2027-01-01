@@ -262,9 +262,9 @@ impl State {
             vec![current.clone()]
         } else {
             self.list
-                .sort_selected()
-                .into_iter()
-                .map(|sel| PlaceholderItem::Item(sel.item.clone()))
+                .selected
+                .ordered_owned()
+                .map(PlaceholderItem::Item)
                 .collect()
         };
         (

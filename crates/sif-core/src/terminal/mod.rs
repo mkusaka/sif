@@ -26,6 +26,7 @@ mod placeholder;
 mod preview;
 mod preview_render;
 mod render;
+mod selection;
 mod status;
 
 #[cfg(test)]
@@ -60,7 +61,7 @@ use crate::{Delimiter, Item, Merger, Range, Revision};
 use self::event_loop::{ActionSlot, LoopChannels, LoopEvent, Startup};
 use self::exec::{Background, Become, CommandWait};
 use self::layout::{Borders, Labels, LayoutState, Windows};
-use self::list::{FocusedItem, ListCache, ListState, SelectedItem, WaitState};
+use self::list::{FocusedItem, ListCache, ListState, WaitState};
 use self::preview::{PaneId, Previews};
 use self::render::{Decorations, Prompt, TextMetrics};
 
@@ -191,7 +192,7 @@ struct Sections {
 struct SelectionState {
     multi: usize,
     version: i64,
-    pending: HashMap<Vec<u8>, SelectedItem>,
+    pending: HashMap<Vec<u8>, i64>,
     target_index: Option<i32>,
 }
 

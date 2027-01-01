@@ -19,8 +19,13 @@ impl EventLoop<'_> {
         match action.t {
             Exclude | ExcludeMulti => {
                 if action.t == ExcludeMulti && !self.locked.list.selected.is_empty() {
-                    self.denylist
-                        .extend(self.locked.list.selected.keys().copied());
+                    self.denylist.extend(
+                        self.locked
+                            .list
+                            .selected
+                            .unordered()
+                            .map(|(_, item)| item.index()),
+                    );
                     self.locked.list.selected.clear();
                     self.locked.selection.version += 1;
                     self.changed = true;
@@ -51,6 +56,20 @@ impl EventLoop<'_> {
                 #[cfg(feature = "profiling")]
                 let _span = sif_util::trace::span("bulk_selection");
                 let merger = Arc::clone(&self.locked.list.result_merger);
+                let limit = merger.len().min(self.locked.selection.multi);
+                let order = self.locked.selection.version + 1;
+                if action.t != DeselectAll
+                    && self.locked.list.selected.set_run(&merger, limit, order)
+                {
+                    self.locked.selection.version += limit as i64;
+                    self.req(&[Req::List, Req::Info]);
+                    return true;
+                }
+                if action.t != SelectAll && self.locked.list.selected.clear_full_run(&merger) {
+                    self.locked.selection.version += merger.len() as i64;
+                    self.req(&[Req::List, Req::Info]);
+                    return true;
+                }
                 let mut previous = HashSet::new();
                 if action.t != SelectAll {
                     for i in 0..merger.len() {
@@ -58,8 +77,7 @@ impl EventLoop<'_> {
                             break;
                         }
                         let index = merger.get(i).expect("valid result index").index();
-                        if action.t == DeselectAll || self.locked.list.selected.contains_key(&index)
-                        {
+                        if action.t == DeselectAll || self.locked.list.selected.contains(index) {
                             if action.t == ToggleAll {
                                 previous.insert(i);
                             }
@@ -200,9 +218,13 @@ impl EventLoop<'_> {
                     };
                     for i in 1..total {
                         let y = (self.locked.list.cy + direction * i).rem_euclid(total);
-                        if self.locked.list.merger.get(y as usize).is_some_and(|item| {
-                            self.locked.list.selected.contains_key(&item.index())
-                        }) {
+                        if self
+                            .locked
+                            .list
+                            .merger
+                            .get(y as usize)
+                            .is_some_and(|item| self.locked.list.selected.contains(item.index()))
+                        {
                             self.locked.vset(y);
                             self.req(&[Req::List]);
                             break;

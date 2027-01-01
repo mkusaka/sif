@@ -152,6 +152,25 @@ impl Merger {
         self.count == 0
     }
 
+    /// Reader snapshots have consecutive indices (including across wraparound).
+    /// Ranked results may have gaps or a different order and cannot use a run.
+    pub(crate) fn contiguous_pass_order(&self) -> Option<(i32, bool)> {
+        self.pass_start?;
+        if self.count == 0
+            || self.max_index.wrapping_sub(self.min_index) as u32 as usize != self.count
+        {
+            return None;
+        }
+        Some((
+            if self.tac {
+                self.max_index.wrapping_sub(1)
+            } else {
+                self.min_index
+            },
+            self.tac,
+        ))
+    }
+
     pub fn get(&self, mut index: usize) -> Option<ItemRef<'_>> {
         if index >= self.count {
             return None;

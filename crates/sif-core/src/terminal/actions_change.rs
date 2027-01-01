@@ -126,7 +126,7 @@ impl EventLoop<'_> {
                     self.locked
                         .list
                         .selected
-                        .retain(|&index, _| (index as i64) >= n as i64);
+                        .retain(|index| (index as i64) >= n as i64);
                     self.locked.selection.target_index = self.locked.list.current_index();
                     self.update_layout();
                 }

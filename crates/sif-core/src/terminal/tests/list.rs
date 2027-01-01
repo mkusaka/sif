@@ -75,14 +75,14 @@ fn selection_order() {
     let first = merger.get(0).unwrap();
     state.deselect_item(first.index());
     state.select_item(OwnedItemRef::new(&merger, first));
-    let selected = state.list.sort_selected();
+    let selected: Vec<_> = state.list.selected.ordered().collect();
     assert_eq!(selected.len(), COUNT);
     for (i, selected) in selected.into_iter().enumerate() {
         let expected = merger.get((i + 1) % COUNT).unwrap();
         assert!(
-            std::ptr::eq(selected.item.as_ref().item, expected.item),
+            std::ptr::eq(selected.item, expected.item),
             "selection {i}: got {}, want {}",
-            selected.item.as_ref().index(),
+            selected.index(),
             expected.index()
         );
     }
@@ -205,12 +205,9 @@ fn reload_sync_restores_selection_order_by_id() {
     let state = term.0.state.lock().unwrap();
     let order: Vec<_> = state
         .list
-        .sort_selected()
-        .into_iter()
-        .map(|selected| {
-            let item = selected.item.as_ref();
-            (item.index(), item.item.as_bytes(false).into_owned())
-        })
+        .selected
+        .ordered()
+        .map(|item| (item.index(), item.item.as_bytes(false).into_owned()))
         .collect();
     assert_eq!(order, [(1, b"B new".to_vec()), (0, b"A new".to_vec())]);
     assert!(state.selection.pending.is_empty());

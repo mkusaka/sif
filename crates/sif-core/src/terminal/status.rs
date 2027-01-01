@@ -97,11 +97,11 @@ impl Terminal {
             )
         };
         let selected = list
-            .sort_selected()
-            .into_iter()
+            .selected
+            .ordered()
             .skip(offset)
             .take(limit)
-            .map(|sel| dump(Some(sel.item.as_ref())))
+            .map(|item| dump(Some(item)))
             .collect();
         let matches = (offset..list.result_merger.len())
             .take(limit)

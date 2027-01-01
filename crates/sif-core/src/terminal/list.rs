@@ -20,6 +20,7 @@ use crate::{Chunk, Item, ItemRef, MatchResult, Merger, Range, RankedItem};
 use super::event_loop::{Invocation, LoopEvent};
 use super::layout::WindowId;
 use super::render::ListDrawBuffers;
+use super::selection::Selections;
 use super::{Config, Req, ReqEvent, Shared, State, Terminal};
 
 /// Keeps just the owning chunk alive, not the complete result set. Convert
@@ -58,12 +59,6 @@ impl OwnedItemRef {
     }
 }
 
-#[derive(Clone, Debug)]
-pub(super) struct SelectedItem {
-    pub order: i64,
-    pub item: OwnedItemRef,
-}
-
 #[derive(Clone, Debug, Default)]
 pub(super) struct FocusedItem {
     pub major: u64,
@@ -87,7 +82,7 @@ pub(super) struct ListState {
     pub result_merger: Arc<Merger>,
     pub display_pattern: Option<Arc<Pattern>>,
     pub match_map: HashMap<i32, RankedItem>,
-    pub selected: HashMap<i32, SelectedItem>,
+    pub selected: Selections,
     pub raw: bool,
     tac: bool,
     pub cy: i32,
@@ -101,7 +96,7 @@ impl ListState {
             merger,
             display_pattern: None,
             match_map: HashMap::new(),
-            selected: HashMap::new(),
+            selected: Selections::default(),
             raw: opts.raw,
             tac: opts.tac,
             cy: 0,
@@ -129,12 +124,6 @@ impl ListState {
 
     pub fn is_item_match(&self, item: ItemRef<'_>) -> bool {
         self.match_map.contains_key(&item.index())
-    }
-
-    pub fn sort_selected(&self) -> Vec<&SelectedItem> {
-        let mut items: Vec<_> = self.selected.values().collect();
-        items.sort_unstable_by_key(|item| item.order);
-        items
     }
 }
 
@@ -426,8 +415,10 @@ impl State {
             }
         };
         if !self.list.selected.is_empty() {
-            for selected in self.list.sort_selected() {
-                print_item(selected.item.as_ref());
+            #[cfg(feature = "profiling")]
+            let _span = sif_util::trace::span("output_selection");
+            for item in self.list.selected.ordered() {
+                print_item(item);
             }
             true
         } else if let Some(item) = self.list.current_item() {
@@ -442,7 +433,7 @@ impl State {
         let before = self.list.selected.len();
         self.list
             .selected
-            .retain(|index, _| self.list.match_map.contains_key(index));
+            .retain(|index| self.list.match_map.contains_key(&index));
         self.selection.version += (before - self.list.selected.len()) as i64;
     }
 
@@ -450,30 +441,24 @@ impl State {
         if self.list.selected.len() >= self.selection.multi {
             return false;
         }
-        if let std::collections::hash_map::Entry::Vacant(entry) =
-            self.list.selected.entry(item.as_ref().index())
-        {
+        if self.list.selected.insert(item, self.selection.version + 1) {
             self.selection.version += 1;
-            entry.insert(SelectedItem {
-                order: self.selection.version,
-                item,
-            });
         }
         true
     }
 
     pub fn select_item_changed(&mut self, item: OwnedItemRef) -> bool {
-        !self.list.selected.contains_key(&item.as_ref().index()) && self.select_item(item)
+        !self.list.selected.contains(item.as_ref().index()) && self.select_item(item)
     }
 
     pub fn deselect_item(&mut self, index: i32) {
-        self.list.selected.remove(&index);
+        self.list.selected.remove(index);
         self.selection.version += 1;
     }
 
     pub fn deselect_item_changed(&mut self, index: i32) -> bool {
-        if self.list.selected.contains_key(&index) {
-            self.deselect_item(index);
+        if self.list.selected.remove(index) {
+            self.selection.version += 1;
             true
         } else {
             false
@@ -835,7 +820,7 @@ impl Terminal {
             if compatible {
                 let min = state.list.result_merger.min_index;
                 let max = state.list.result_merger.max_index;
-                state.list.selected.retain(|&index, _| match min.cmp(&max) {
+                state.list.selected.retain(|index| match min.cmp(&max) {
                     std::cmp::Ordering::Less => (min..max).contains(&index),
                     std::cmp::Ordering::Greater => index >= min || index < max,
                     std::cmp::Ordering::Equal => false,
@@ -850,14 +835,10 @@ impl Terminal {
                     state.selection.pending = state
                         .list
                         .selected
-                        .drain()
-                        .map(|(_, selected)| {
-                            let key = track_key_for(
-                                selected.item.as_ref(),
-                                &state.tracking.id_nth,
-                                &shared.config,
-                            );
-                            (key, selected)
+                        .unordered()
+                        .map(|(order, item)| {
+                            let key = track_key_for(item, &state.tracking.id_nth, &shared.config);
+                            (key, order)
                         })
                         .collect();
                 }
@@ -879,7 +860,7 @@ impl Terminal {
                     state
                         .list
                         .selected
-                        .retain(|index, _| matches.contains_key(index));
+                        .retain(|index| matches.contains_key(&index));
                 }
             }
         }
@@ -946,14 +927,11 @@ impl Terminal {
         if !state.info.reading && !state.selection.pending.is_empty() {
             for item in state.list.merger.iter() {
                 let key = track_key_for(item, &state.tracking.id_nth, &shared.config);
-                if let Some(selected) = state.selection.pending.remove(&key) {
-                    state.list.selected.insert(
-                        item.index(),
-                        SelectedItem {
-                            order: selected.order,
-                            item: OwnedItemRef::new(&state.list.merger, item),
-                        },
-                    );
+                if let Some(order) = state.selection.pending.remove(&key) {
+                    state
+                        .list
+                        .selected
+                        .restore(OwnedItemRef::new(&state.list.merger, item), order);
                 }
                 if state.selection.pending.is_empty() {
                     break;

@@ -1466,7 +1466,7 @@ impl ListDraw<'_> {
                 matched = false;
             }
         }
-        let selected = self.list.selected.contains_key(&result.index());
+        let selected = self.list.selected.contains(result.index());
         let deco = self.style.decorations;
         let theme = self.style.theme;
         let palette = self.style.palette;
