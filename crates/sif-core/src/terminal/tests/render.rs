@@ -297,3 +297,36 @@ fn inline_right_clears_a_shrinking_count_and_preserves_held_list() {
         [">          xx 0/2", "  header", "> one", "  two"]
     );
 }
+
+#[test]
+fn header_line_in_its_own_window_shows_the_first_line_of_the_item() {
+    for (own_window, shown, hidden) in [(true, "one", "three"), (false, "three", "one")] {
+        let (term, output) = terminal(
+            Options {
+                layout: LayoutType::Default,
+                read_zero: true,
+                multi_line: true,
+                header_lines: 1,
+                ..Options::default()
+            },
+            14,
+            7,
+        );
+        if own_window {
+            let mut state = term.0.state.lock().unwrap();
+            state.windows.header = Some(state.renderer.new_window(
+                7,
+                0,
+                14,
+                1,
+                WindowType::Header,
+                make_border_style(BorderShape::None, false),
+                false,
+            ));
+        }
+        term.update_header(vec![Item::new(b"one\ntwo\nthree", 0)]);
+        let screen = String::from_utf8(draw(&term, &output)).unwrap();
+        assert!(screen.contains(shown), "{screen:?}");
+        assert!(!screen.contains(hidden), "{screen:?}");
+    }
+}
