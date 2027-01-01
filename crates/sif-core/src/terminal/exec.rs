@@ -154,6 +154,13 @@ impl Become {
 }
 
 impl Terminal {
+    pub(crate) fn with_printer<T>(
+        &self,
+        print: impl FnOnce(&mut crate::options::Printer) -> T,
+    ) -> T {
+        print(&mut self.0.state.lock().unwrap().output.printer)
+    }
+
     pub fn environ(&self) -> Environment {
         self.0
             .state
@@ -470,9 +477,14 @@ pub(super) fn command_env(command: &mut Command, env: &Environment) {
 
 /// The child owns the write end. A cloned read endpoint can interrupt a drain
 /// on shutdown even when a descendant has inherited the write end.
-pub(super) fn start_capture(mut command: Command) -> io::Result<(Child, UnixStream)> {
+fn capture_pipe(command: &mut Command) -> io::Result<UnixStream> {
     let (out, writer) = UnixStream::pair()?;
     command.stdout(OwnedFd::from(writer));
+    Ok(out)
+}
+
+pub(super) fn start_capture(mut command: Command) -> io::Result<(Child, UnixStream)> {
+    let out = capture_pipe(&mut command)?;
     let child = command.spawn()?;
     Ok((child, out))
 }
@@ -580,20 +592,21 @@ impl Background {
             let mut cmd = job.executor.exec_command(&expanded.command, true)?;
             command_env(&mut cmd, env);
             cmd.stderr(Stdio::null());
-            start_capture(cmd)
+            let out = capture_pipe(&mut cmd)?;
+            let cancel_out = out.try_clone()?;
+            Ok::<_, io::Error>((cmd.spawn()?, out, cancel_out))
         })();
-        let Ok((child, out)) = started else {
+        let Ok((child, out, cancel_out)) = started else {
             remove_files(&expanded.temp_files);
             return Vec::new();
         };
         let pid = child.id();
-        let cancel_out = out.try_clone().ok();
         state.active += 1;
         state.running.insert(
             pid,
             RunningCmd {
                 process_group: Some(pid),
-                out: cancel_out,
+                out: Some(cancel_out),
                 temp_files: expanded.temp_files,
             },
         );
@@ -800,5 +813,77 @@ impl LockedState<'_> {
         shared.executing.store(was_executing, Ordering::Release);
         remove_files(&expanded.temp_files);
         output
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Item, options::Options};
+
+    #[test]
+    fn environment_includes_live_input_and_clicked_words() {
+        let terminal = super::super::test_terminal(Options {
+            query: "word".into(),
+            layout: LayoutType::Reverse,
+            delimiter: Delimiter::Literal(b":".to_vec()),
+            header: vec!["first:second".into()],
+            footer: vec!["left\tright".into()],
+            ..Options::default()
+        });
+        {
+            let mut state = terminal.0.state.lock().unwrap();
+            state.sections.header.push(Item::new(b"last:word", 0));
+            state.sections.click_header = Some((2, 7));
+            state.sections.click_footer = Some((1, 9));
+            state.input.paused = true;
+        }
+        let environment = terminal.environ();
+        for entry in [
+            "FZF_QUERY=word",
+            "FZF_DIRECTION=down",
+            "FZF_INPUT_STATE=disabled",
+            "FZF_CLICK_HEADER_WORD=word",
+            "FZF_CLICK_HEADER_NTH=4..",
+            "FZF_CLICK_FOOTER_WORD=right",
+        ] {
+            assert!(
+                environment.iter().any(|value| value == entry),
+                "missing {entry}"
+            );
+        }
+    }
+
+    #[test]
+    fn captured_output_preserves_bytes_and_trims_only_first_line() {
+        for (first_line_only, want) in [
+            (true, &b"first\xff"[..]),
+            (false, &b"first\xff\r\nsecond\n"[..]),
+        ] {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", r"printf 'first\377\r\nsecond\n'"]);
+            let (child, out) = start_capture(cmd).unwrap();
+            assert_eq!(finish_capture(child, out, first_line_only), want);
+        }
+    }
+
+    #[test]
+    fn background_removes_files_and_reaps_child_before_releasing_slot() {
+        let terminal = super::super::test_terminal(Options::default());
+        let shared = &terminal.0;
+        let job = shared.state.lock().unwrap().placeholder_job(
+            &shared.config,
+            "printf '%s\\n' {f}".into(),
+            false,
+            Default::default(),
+        );
+        let result = shared
+            .background
+            .capture(0, &job, &terminal.environ(), true);
+        assert!(!result.is_empty());
+        assert!(!std::path::Path::new(OsStr::from_bytes(&result)).exists());
+        let state = shared.background.state.lock().unwrap();
+        assert_eq!(state.active, 0);
+        assert!(state.running.is_empty());
     }
 }
