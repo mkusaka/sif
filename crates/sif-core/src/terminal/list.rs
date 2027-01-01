@@ -1,3 +1,7 @@
+#[cfg(test)]
+#[path = "tests/list.rs"]
+mod tests;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;

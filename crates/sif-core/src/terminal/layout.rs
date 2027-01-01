@@ -1,4 +1,4 @@
-use sif_tui::{BorderShape, ColorPair, HeightFn, LightRenderer, LightWindow, Palette, Renderer, WindowType};
+use sif_tui::{BorderShape, ColorPair, HeightFn, LightRenderer, LightWindow, Palette, Renderer, Window, WindowType};
 use sif_util::util::{constrain, string_width_with};
 
 use crate::ansi::extract_color;
@@ -415,9 +415,22 @@ impl Terminal {
 }
 
 pub(super) fn print_label_at(renderer: &mut LightRenderer, window: &mut LightWindow, label: &BorderLabel, metrics: TextMetrics, ellipsis: &str, row: i32) {
-    todo!("printLabelAt")
+    let Some(printer) = &label.printer else { return; };
+    if window.height() == 0 { return; }
+    let width = window.width();
+    let col = match label.opts.column {
+        0 => (width - printer.width) / 2,
+        n if n < 0 => width + n + 1 - printer.width,
+        n => (n - 1).min(width - printer.width),
+    }.max(0);
+    window.move_to(renderer, row, col);
+    printer.draw(renderer, window, metrics, ellipsis, width);
 }
 
 pub(super) fn print_label(renderer: &mut LightRenderer, window: Option<&mut LightWindow>, label: &BorderLabel, metrics: TextMetrics, ellipsis: &str, border_shape: BorderShape, redraw_border: bool) {
-    todo!("printLabel")
+    let Some(window) = window else { return; };
+    if window.height() == 0 || border_shape == BorderShape::Undefined || !(border_shape.has_top() || border_shape.has_bottom()) { return; }
+    if redraw_border { window.draw_h_border(renderer); }
+    let row = if !border_shape.has_top() || label.opts.bottom && border_shape.has_bottom() { window.height() - 1 } else { 0 };
+    print_label_at(renderer, window, label, metrics, ellipsis, row);
 }

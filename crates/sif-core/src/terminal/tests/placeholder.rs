@@ -1,0 +1,215 @@
+use super::*;
+use crate::{Item, actions::ActionType, functions::remove_files};
+use std::os::unix::ffi::OsStrExt;
+
+fn item(text: &str) -> PlaceholderItem {
+    PlaceholderItem::Item(OwnedItemRef::single(Item { orig_text: Some(Arc::from(text.as_bytes())), ..Item::new(text.as_bytes(), 0) }))
+}
+fn items(current: Option<&str>, selected: &[&str]) -> PlusList {
+    PlusList { current: current.map(item), selected: selected.iter().map(|s| item(s)).collect(), matched: None }
+}
+fn expected(text: &str) -> String {
+    text.replace("{{.O}}", "'").replace("{{.I}}", "'\\''").replace("{{.S}}", "\n")
+}
+
+#[test]
+#[ignore = "body pending"]
+fn replace_placeholder_cases() {
+    let one = items(Some("  foo'bar \x1b[31mbaz\x1b[m"), &["  foo'bar \x1b[31mbaz\x1b[m"]);
+    let two = items(Some("foo'bar \x1b[31mbaz\x1b[m"), &["foo'bar \x1b[31mbaz\x1b[m", "FOO'BAR \x1b[31mBAZ\x1b[m"]);
+    let empty = items(None, &[]);
+    let selected_only = items(None, &["  foo'bar \x1b[31mbaz\x1b[m"]);
+    let executor = Executor::new("sh -c");
+    let last_action = Action::new(ActionType::BackwardDeleteCharEof);
+    let check = |template, strip_ansi, delimiter, force_plus, query, all_items, want| {
+        let got = replace_placeholder(ReplacePlaceholderParams { template, strip_ansi, delimiter: &delimiter, print_sep: "\n", force_plus, query, all_items, last_action: &last_action, prompt: "prompt", executor: &executor }).unwrap();
+        remove_files(&got.temp_files);
+        assert_eq!(got.command.as_bytes(), expected(want).as_bytes(), "{template}");
+    };
+    check("echo {}", false, Delimiter::Awk, false, "query", &one, "echo {{.O}}  foo{{.I}}bar \x1b[31mbaz\x1b[m{{.O}}");
+    check("echo {}", true, Delimiter::Awk, false, "query", &one, "echo {{.O}}  foo{{.I}}bar baz{{.O}}");
+    check("echo {r}", true, Delimiter::Awk, false, "query", &one, "echo   foo'bar baz");
+    check("echo {r..}", true, Delimiter::Awk, false, "query", &one, "echo foo'bar baz");
+    check("echo {}", true, Delimiter::Awk, false, "query", &two, "echo {{.O}}foo{{.I}}bar baz{{.O}}");
+    check("echo {..}", false, Delimiter::Awk, false, "query", &one, "echo {{.O}}foo{{.I}}bar \x1b[31mbaz\x1b[m{{.O}}");
+    check("echo {..}", true, Delimiter::Awk, false, "query", &one, "echo {{.O}}foo{{.I}}bar baz{{.O}}");
+    check("echo {} {q}", true, Delimiter::Awk, false, "query", &one, "echo {{.O}}  foo{{.I}}bar baz{{.O}} {{.O}}query{{.O}}");
+    check("echo {+}{q}{+}", true, Delimiter::Awk, false, "query 'string'", &two, "echo {{.O}}foo{{.I}}bar baz{{.O}} {{.O}}FOO{{.I}}BAR BAZ{{.O}}{{.O}}query {{.I}}string{{.I}}{{.O}}{{.O}}foo{{.I}}bar baz{{.O}} {{.O}}FOO{{.I}}BAR BAZ{{.O}}");
+    check("echo {}{q}{}", true, Delimiter::Awk, false, "query 'string'", &two, "echo {{.O}}foo{{.I}}bar baz{{.O}}{{.O}}query {{.I}}string{{.I}}{{.O}}{{.O}}foo{{.I}}bar baz{{.O}}");
+    check("echo {1}/{2}/{2,1}/{-1}/{-2}/{}/{..}/{n.t}/\\{}/\\{1}/\\{q}/{3}", true, Delimiter::Awk, false, "query", &one, "echo {{.O}}foo{{.I}}bar{{.O}}/{{.O}}baz{{.O}}/{{.O}}bazfoo{{.I}}bar{{.O}}/{{.O}}baz{{.O}}/{{.O}}foo{{.I}}bar{{.O}}/{{.O}}  foo{{.I}}bar baz{{.O}}/{{.O}}foo{{.I}}bar baz{{.O}}/{n.t}/{}/{1}/{q}/{{.O}}{{.O}}");
+    check("echo {1}/{2}/{-1}/{-2}/{..}/{n.t}/\\{}/\\{1}/\\{q}/{3}", true, Delimiter::Awk, false, "query", &two, "echo {{.O}}foo{{.I}}bar{{.O}}/{{.O}}baz{{.O}}/{{.O}}baz{{.O}}/{{.O}}foo{{.I}}bar{{.O}}/{{.O}}foo{{.I}}bar baz{{.O}}/{n.t}/{}/{1}/{q}/{{.O}}{{.O}}");
+    check("echo {+1}/{+2}/{+-1}/{+-2}/{+..}/{n.t}/\\{}/\\{1}/\\{q}/{+3}", true, Delimiter::Awk, false, "query", &two, "echo {{.O}}foo{{.I}}bar{{.O}} {{.O}}FOO{{.I}}BAR{{.O}}/{{.O}}baz{{.O}} {{.O}}BAZ{{.O}}/{{.O}}baz{{.O}} {{.O}}BAZ{{.O}}/{{.O}}foo{{.I}}bar{{.O}} {{.O}}FOO{{.I}}BAR{{.O}}/{{.O}}foo{{.I}}bar baz{{.O}} {{.O}}FOO{{.I}}BAR BAZ{{.O}}/{n.t}/{}/{1}/{q}/{{.O}}{{.O}} {{.O}}{{.O}}");
+    check("echo {1}/{2}/{-1}/{-2}/{..}/{n.t}/\\{}/\\{1}/\\{q}/{3}", true, Delimiter::Awk, true, "query", &two, "echo {{.O}}foo{{.I}}bar{{.O}} {{.O}}FOO{{.I}}BAR{{.O}}/{{.O}}baz{{.O}} {{.O}}BAZ{{.O}}/{{.O}}baz{{.O}} {{.O}}BAZ{{.O}}/{{.O}}foo{{.I}}bar{{.O}} {{.O}}FOO{{.I}}BAR{{.O}}/{{.O}}foo{{.I}}bar baz{{.O}} {{.O}}FOO{{.I}}BAR BAZ{{.O}}/{n.t}/{}/{1}/{q}/{{.O}}{{.O}} {{.O}}{{.O}}");
+    check("echo {s1}", true, Delimiter::Literal(vec![39]), false, "query", &one, "echo {{.O}}  foo{{.O}}");
+    check("echo {s2}", true, Delimiter::Literal(vec![39]), false, "query", &one, "echo {{.O}}bar baz{{.O}}");
+    check("echo {s}", true, Delimiter::Literal(vec![39]), false, "query", &one, "echo {{.O}}  foo{{.I}}bar baz{{.O}}");
+    check("echo {s..}", true, Delimiter::Literal(vec![39]), false, "query", &one, "echo {{.O}}  foo{{.I}}bar baz{{.O}}");
+    check("echo {s1}", true, Delimiter::Regex(regex::bytes::Regex::new("\\w+").unwrap()), false, "query", &one, "echo {{.O}}  {{.O}}");
+    check("echo {s2}", true, Delimiter::Regex(regex::bytes::Regex::new("\\w+").unwrap()), false, "query", &one, "echo {{.O}}{{.I}}{{.O}}");
+    check("echo {s3}", true, Delimiter::Regex(regex::bytes::Regex::new("\\w+").unwrap()), false, "query", &one, "echo {{.O}} {{.O}}");
+    check("echo {}/{+}", true, Delimiter::Awk, false, "query", &empty, "echo /");
+    check("echo {}/{+}", true, Delimiter::Awk, false, "query", &selected_only, "echo /{{.O}}  foo{{.I}}bar baz{{.O}}");
+    check("echo {}/{1}/{2}", true, Delimiter::Literal(vec![39]), false, "query", &one, "echo {{.O}}  foo{{.I}}bar baz{{.O}}/{{.O}}foo{{.O}}/{{.O}}bar baz{{.O}}");
+    check("echo {}/{1}/{3}/{2..3}", true, Delimiter::Regex(regex::bytes::Regex::new("[oa]+").unwrap()), false, "query", &one, "echo {{.O}}  foo{{.I}}bar baz{{.O}}/{{.O}}f{{.O}}/{{.O}}r b{{.O}}/{{.O}}{{.I}}bar b{{.O}}");
+    let seven = items(Some("1a 1b 1c 1d 1e 1f"), &[
+        "1a 1b 1c 1d 1e 1f", "2a 2b 2c 2d 2e 2f", "3a 3b 3c 3d 3e 3f", "4a 4b 4c 4d 4e 4f",
+        "5a 5b 5c 5d 5e 5f", "6a 6b 6c 6d 6e 6f", "7a 7b 7c 7d 7e 7f",
+    ]);
+    for (template, want) in [
+        ("{}", "{{.O}}1a 1b 1c 1d 1e 1f{{.O}}"),
+        ("{+}", "{{.O}}1a 1b 1c 1d 1e 1f{{.O}} {{.O}}2a 2b 2c 2d 2e 2f{{.O}} {{.O}}3a 3b 3c 3d 3e 3f{{.O}} {{.O}}4a 4b 4c 4d 4e 4f{{.O}} {{.O}}5a 5b 5c 5d 5e 5f{{.O}} {{.O}}6a 6b 6c 6d 6e 6f{{.O}} {{.O}}7a 7b 7c 7d 7e 7f{{.O}}"),
+        ("{n}", "0"),
+        ("{+n}", "0 0 0 0 0 0 0"),
+        ("${nr} ${rn}", "${nr} ${rn}"),
+        ("{..}", "{{.O}}1a 1b 1c 1d 1e 1f{{.O}}"),
+        ("{1..}", "{{.O}}1a 1b 1c 1d 1e 1f{{.O}}"),
+        ("{..2}", "{{.O}}1a 1b{{.O}}"),
+        ("{1..2}", "{{.O}}1a 1b{{.O}}"),
+        ("{-2..-1}", "{{.O}}1e 1f{{.O}}"),
+        ("{1}", "{{.O}}1a{{.O}}"),
+        ("{1..1}", "{{.O}}1a{{.O}}"),
+        ("{-6}", "{{.O}}1a{{.O}}"),
+        ("{1,2}", "{{.O}}1a 1b{{.O}}"),
+        ("{1,2,4}", "{{.O}}1a 1b 1d{{.O}}"),
+        ("{1,2..4}", "{{.O}}1a 1b 1c 1d{{.O}}"),
+        ("{1..2,-4..-3}", "{{.O}}1a 1b 1c 1d{{.O}}"),
+        ("{+1}", "{{.O}}1a{{.O}} {{.O}}2a{{.O}} {{.O}}3a{{.O}} {{.O}}4a{{.O}} {{.O}}5a{{.O}} {{.O}}6a{{.O}} {{.O}}7a{{.O}}"),
+        ("{+-1}", "{{.O}}1f{{.O}} {{.O}}2f{{.O}} {{.O}}3f{{.O}} {{.O}}4f{{.O}} {{.O}}5f{{.O}} {{.O}}6f{{.O}} {{.O}}7f{{.O}}"),
+        ("{s1}", "{{.O}}1a {{.O}}"),
+        ("{+s1..2}", "{{.O}}1a 1b {{.O}} {{.O}}2a 2b {{.O}} {{.O}}3a 3b {{.O}} {{.O}}4a 4b {{.O}} {{.O}}5a 5b {{.O}} {{.O}}6a 6b {{.O}} {{.O}}7a 7b {{.O}}"),
+        ("{q}", "{{.O}}sample query{{.O}}"),
+        ("{fzf:query}", "{{.O}}sample query{{.O}}"),
+        ("{fzf:action} {fzf:prompt}", "backward-delete-char-eof {{.O}}prompt{{.O}}"),
+        ("\\{}", "{}"),
+        ("\\{q}", "{q}"),
+        ("\\{fzf:query}", "{fzf:query}"),
+        ("\\{fzf:action}", "{fzf:action}"),
+        ("\\{++}", "{++}"),
+        ("{++}", "{{.O}}1a 1b 1c 1d 1e 1f{{.O}} {{.O}}2a 2b 2c 2d 2e 2f{{.O}} {{.O}}3a 3b 3c 3d 3e 3f{{.O}} {{.O}}4a 4b 4c 4d 4e 4f{{.O}} {{.O}}5a 5b 5c 5d 5e 5f{{.O}} {{.O}}6a 6b 6c 6d 6e 6f{{.O}} {{.O}}7a 7b 7c 7d 7e 7f{{.O}}"),
+
+    ] { check(template, false, Delimiter::Awk, false, "sample query", &seven, want); }
+    for (template, want) in [
+        ("{f}", "1a 1b 1c 1d 1e 1f{{.S}}"),
+        ("{+f}", "1a 1b 1c 1d 1e 1f{{.S}}2a 2b 2c 2d 2e 2f{{.S}}3a 3b 3c 3d 3e 3f{{.S}}4a 4b 4c 4d 4e 4f{{.S}}5a 5b 5c 5d 5e 5f{{.S}}6a 6b 6c 6d 6e 6f{{.S}}7a 7b 7c 7d 7e 7f{{.S}}"),
+        ("{nf}", "0{{.S}}"),
+        ("{+nf}", "0{{.S}}0{{.S}}0{{.S}}0{{.S}}0{{.S}}0{{.S}}0{{.S}}"),
+        ("{rf}", "1a 1b 1c 1d 1e 1f{{.S}}"),
+        ("{f1}", "1a{{.S}}"),
+        ("{fr1}", "1a{{.S}}"),
+        ("{+sf1..2}", "1a 1b {{.S}}2a 2b {{.S}}3a 3b {{.S}}4a 4b {{.S}}5a 5b {{.S}}6a 6b {{.S}}7a 7b {{.S}}"),
+        ("{+rnf}", "0{{.S}}0{{.S}}0{{.S}}0{{.S}}0{{.S}}0{{.S}}0{{.S}}"),
+        ("{+rfn}", "0{{.S}}0{{.S}}0{{.S}}0{{.S}}0{{.S}}0{{.S}}0{{.S}}"),
+        ("{+nrf}", "0{{.S}}0{{.S}}0{{.S}}0{{.S}}0{{.S}}0{{.S}}0{{.S}}"),
+        ("{+nfr}", "0{{.S}}0{{.S}}0{{.S}}0{{.S}}0{{.S}}0{{.S}}0{{.S}}"),
+        ("{+frn}", "0{{.S}}0{{.S}}0{{.S}}0{{.S}}0{{.S}}0{{.S}}0{{.S}}"),
+        ("{+fnr}", "0{{.S}}0{{.S}}0{{.S}}0{{.S}}0{{.S}}0{{.S}}0{{.S}}"),
+
+    ] {
+        let got = replace_placeholder(ReplacePlaceholderParams { template, strip_ansi: false, delimiter: &Delimiter::Awk, print_sep: "\n", force_plus: false, query: "", all_items: &seven, last_action: &last_action, prompt: "", executor: &executor }).unwrap();
+        assert_eq!(got.temp_files.len(), 1, "{template}");
+        let path = &got.temp_files[0];
+        let want_path = if template.contains('r') { path.as_os_str().to_owned() } else { executor.quote_entry_bytes(path.as_os_str().as_bytes()) };
+        let data = std::fs::read(path);
+        remove_files(&got.temp_files);
+        assert_eq!(got.command, want_path, "{template}");
+        assert_eq!(data.unwrap(), expected(want).as_bytes(), "{template}");
+    }
+}
+
+#[test]
+fn parse_placeholder_cases() {
+    for (template, want) in [
+        ("{}", "{}"),
+        ("{+}", "{+}"),
+        ("{n}", "{n}"),
+        ("{+n}", "{+n}"),
+        ("{f}", "{f}"),
+        ("{+nf}", "{+nf}"),
+        ("{..}", "{..}"),
+        ("{1..}", "{1..}"),
+        ("{..2}", "{..2}"),
+        ("{1..2}", "{1..2}"),
+        ("{-2..-1}", "{-2..-1}"),
+        ("{1}", "{1}"),
+        ("{1..1}", "{1..1}"),
+        ("{-6}", "{-6}"),
+        ("{1,2}", "{1,2}"),
+        ("{1,2,4}", "{1,2,4}"),
+        ("{1,2..4}", "{1,2..4}"),
+        ("{1..2,-4..-3}", "{1..2,-4..-3}"),
+        ("{+1}", "{+1}"),
+        ("{+-1}", "{+-1}"),
+        ("{s1}", "{s1}"),
+        ("{f1}", "{f1}"),
+        ("{+s1..2}", "{+s1..2}"),
+        ("{+sf1..2}", "{+sf1..2}"),
+        ("{q}", "{qq}"),
+        ("{q:1}", "{qq:1}"),
+        ("{q:2..}", "{qq:2..}"),
+        ("{q:..}", "{qq:..}"),
+        ("{q:2..-1}", "{qq:2..-1}"),
+        ("{q:s2..-1}", "{sqq:2..-1}"),
+        ("\\{}", "{}"),
+        ("\\{++}", "{++}"),
+        ("{++}", "{+}"),
+
+    ] {
+        assert!(PLACEHOLDER.is_match(template), "{template}");
+        let (_, without_flags, flags) = parse_placeholder(template);
+        let mut encoded = String::from(&without_flags[..1]);
+        for (on, flag) in [(flags.asterisk, '*'), (flags.plus, '+'), (flags.preserve_space, 's'), (flags.number, 'n'), (flags.file, 'f'), (flags.raw, 'r'), (flags.force_update, 'q')] {
+            if on { encoded.push(flag); }
+        }
+        encoded.push_str(&without_flags[1..]);
+        assert_eq!(encoded, want, "{template}");
+    }
+}
+
+#[test]
+fn quote_entry() {
+    let executor = Executor::new("cmd");
+    for (input, want) in [
+        ("'", "''\\'''"),
+        ("\"", "'\"'"),
+        ("\\", "'\\'"),
+        ("\\\"", "'\\\"'"),
+        ("\"\\\\\\\"", "'\"\\\\\\\"'"),
+        ("$", "'$'"),
+        ("$HOME", "'$HOME'"),
+        ("'$HOME'", "''\\''$HOME'\\'''"),
+        ("&", "'&'"),
+        ("|", "'|'"),
+        ("<", "'<'"),
+        (">", "'>'"),
+        ("(", "'('"),
+        (")", "')'"),
+        ("@", "'@'"),
+        ("^", "'^'"),
+        ("%", "'%'"),
+        ("!", "'!'"),
+        ("%USERPROFILE%", "'%USERPROFILE%'"),
+        ("C:\\Program Files (x86)\\", "'C:\\Program Files (x86)\\'"),
+        ("\"C:\\Program Files\"", "'\"C:\\Program Files\"'"),
+
+    ] { assert_eq!(executor.quote_entry(input), want, "{input}"); }
+}
+
+#[test]
+#[ignore = "body pending"]
+fn unix_commands() {
+    let executor = Executor::new("sh -c");
+    let last_action = Action::new(ActionType::Start);
+    for (template, input, want) in [
+        ("grep foo {}", "test", "grep foo 'test'"),
+        ("grep foo {}", "/example/records/test", "grep foo '/example/records/test'"),
+        ("grep foo {}", "./test", "grep foo './test'"),
+        ("grep {} ~/test", "~", "grep '~' ~/test"),
+        ("cat {}", "~/test", "cat '~/test'"),
+        ("cat {}", "$HOME/test", "cat '$HOME/test'"),
+    ] {
+        let all_items = items(Some(input), &[input]);
+        let got = replace_placeholder(ReplacePlaceholderParams { template, strip_ansi: false, delimiter: &Delimiter::Awk, print_sep: "\n", force_plus: false, query: "", all_items: &all_items, last_action: &last_action, prompt: "", executor: &executor }).unwrap();
+        remove_files(&got.temp_files);
+        assert_eq!(got.command.as_bytes(), want.as_bytes());
+    }
+}

@@ -1,3 +1,7 @@
+#[cfg(test)]
+#[path = "tests/status.rs"]
+mod tests;
+
 use std::sync::{MutexGuard, TryLockError};
 use std::time::Duration;
 

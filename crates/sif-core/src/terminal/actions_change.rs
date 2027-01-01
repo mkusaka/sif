@@ -1,3 +1,7 @@
+#[cfg(test)]
+#[path = "tests/actions_change.rs"]
+mod tests;
+
 use crate::actions::Action;
 
 use super::event_loop::EventLoop;

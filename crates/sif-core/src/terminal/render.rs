@@ -1,4 +1,4 @@
-use sif_tui::{Attr, BorderShape, ColorAttr, ColorPair, ColorTheme, LightRenderer, LightWindow, Palette, Renderer, Window};
+use sif_tui::{Attr, BorderShape, ColorAttr, ColorPair, ColorTheme, LightRenderer, LightWindow, Palette, Renderer};
 use sif_util::slab::Slab;
 use sif_util::util::{runes_width_with, string_width_with, strings_width_with};
 use sif_util::width::{AmbiguousWidth, graphemes};
@@ -158,7 +158,7 @@ impl Decorations {
     }
 
     pub fn can_span_multi_lines(&self) -> bool {
-        self.wrap || self.multi_line
+        self.wrap || self.multi_line || self.gap > 0
     }
 
     pub fn item_lines(&self, item: ItemRef<'_>, at_most: usize, wrap_cols: i32, metrics: TextMetrics) -> (Vec<Vec<char>>, bool) {
@@ -210,7 +210,13 @@ pub(super) struct HighlightMatch {
 }
 
 pub(super) fn match_for_display(item: ItemRef<'_>, pattern: Option<&Pattern>, nth: &[Range], slab: &mut Slab, scratch: &mut Item) -> HighlightMatch {
-    todo!("matchForDisplay")
+    let Some(pattern) = pattern else { return HighlightMatch { offsets: Vec::new(), positions: None, nth_tokens: Vec::new() }; };
+    *scratch = item.uncached_copy();
+    let matched = pattern.match_item(scratch, true, slab);
+    let nth_tokens = if pattern.options.nth == nth && !nth.is_empty() { pattern.transform_input(scratch) } else { Vec::new() };
+    *scratch = Item::default();
+    let (offsets, positions) = matched.map_or_else(|| (Vec::new(), None), |matched| (matched.offsets, matched.positions));
+    HighlightMatch { offsets, positions, nth_tokens }
 }
 
 /// Replace `withWindow`'s temporary pointer alias with a scoped borrow.
@@ -267,15 +273,16 @@ pub(super) struct ListDraw<'a> {
 
 impl ListDraw<'_> {
     fn render_bar(&mut self, line: i32, bar_range: [i32; 2]) {
-        if self.bar_needed {
-            let color = self.style.palette.col_scrollbar;
-            let bar = if (bar_range[0]..bar_range[1]).contains(&line) { self.style.decorations.scrollbar.as_bytes() } else { b" " };
-            self.window.cprint(self.renderer, color, bar);
+        if self.style.decorations.can_span_multi_lines() {
+            let has_bar = self.print_bar(line, true, bar_range);
+            self.prev_lines[line as usize].has_bar = has_bar;
         }
     }
 
     fn render_empty_line(&mut self, line: i32, bar_range: [i32; 2]) {
-        todo!("renderEmptyLine")
+        move_to(self.renderer, self.window, WindowId::List, self.style.layout, self.prompt_lines, self.header_lines, line, 0, true);
+        mark_empty_line(self.prev_lines, WindowId::List, line);
+        self.render_bar(line, bar_range);
     }
 
     fn gutter(&mut self, current: bool, alt: bool) {
@@ -327,7 +334,10 @@ impl State {
     }
 
     pub fn header_indent_impl(&self, base: i32, border_shape: BorderShape) -> i32 {
-        todo!("headerIndentImpl")
+        let list_left = self.borders.list.has_left();
+        let width = 1 + self.borders.width;
+        let indent = base + i32::from(list_left) * width;
+        if border_shape.has_left() || border_shape == BorderShape::Inline && list_left { (indent - width).max(0) } else { indent }
     }
 
     pub fn print_list(&mut self, delimiter: &Delimiter) {

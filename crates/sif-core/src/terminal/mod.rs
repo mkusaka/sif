@@ -24,6 +24,9 @@ mod preview_render;
 mod render;
 mod status;
 
+#[cfg(test)]
+mod tests;
+
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io;
@@ -522,7 +525,7 @@ impl State {
         borders: Borders, metrics: TextMetrics, printer: Printer, primary: bool, secondary: bool, pane_zoom: Option<Box<dyn PaneZoomer>>,
     ) -> io::Result<Self> {
         let text = trim_query(&opts.query);
-        let history = opts.history.as_ref().map(|opts| History::new(&opts.path, opts.max_size)).transpose()?;
+        let history = opts.history.clone();
         let (spinner, spinner_width) = opts.spinner.as_ref().map_or_else(
             || (make_spinner(opts.unicode), 1), |spinner| parse_spinner(spinner, metrics.ambiguous));
         let (word_rubout, word_next) = if opts.file_word { (r"/[^/]", r"[^/]/|(.$)") }
@@ -605,6 +608,13 @@ impl std::ops::Deref for LockedState<'_> {
     fn deref(&self) -> &State {
         self.state.as_deref().expect("state guard required")
     }
+}
+
+#[cfg(test)]
+fn test_terminal(mut opts: Options) -> Terminal {
+    crate::options::post_process_options(&mut opts);
+    Terminal::with_tty(&opts, Arc::new(CoordinatorEvents::new()), Arc::new(Executor::new("sh -c")),
+        Box::new(|_| {}), &NativePaneEnv::default(), File::open("/dev/null").unwrap(), Some(Box::new(io::sink()))).unwrap()
 }
 
 impl std::ops::DerefMut for LockedState<'_> {

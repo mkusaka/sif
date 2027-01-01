@@ -1,3 +1,7 @@
+#[cfg(test)]
+#[path = "tests/placeholder.rs"]
+mod tests;
+
 use std::ffi::OsString;
 use std::io;
 use std::path::PathBuf;
@@ -35,7 +39,23 @@ pub(super) struct PreviewFlags {
 }
 
 pub(super) fn parse_placeholder(matched: &str) -> (bool, String, PlaceholderFlags) {
-    todo!("parsePlaceholder")
+    let mut flags = PlaceholderFlags::default();
+    if let Some(literal) = matched.strip_prefix('\\') { return (true, literal.to_owned(), flags); }
+    if matched.starts_with("{fzf:") { flags.force_update = true; return (false, matched.to_owned(), flags); }
+    let mut trimmed = String::from("{");
+    for ch in matched[1..].chars() {
+        match ch {
+            '*' => flags.asterisk = true,
+            '+' => flags.plus = true,
+            's' => flags.preserve_space = true,
+            'n' => flags.number = true,
+            'f' => flags.file = true,
+            'r' => flags.raw = true,
+            'q' => { flags.force_update = true; trimmed.push(ch); }
+            ch => trimmed.push(ch),
+        }
+    }
+    (false, trimmed, flags)
 }
 
 pub(super) fn has_preview_flags(template: &str) -> PreviewFlags {

@@ -1,3 +1,10 @@
+#[cfg(test)]
+#[path = "tests/preview_render.rs"]
+mod tests;
+#[cfg(test)]
+#[path = "tests/preview_scroll.rs"]
+mod scroll_tests;
+
 use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::{Arc, LazyLock};
@@ -108,11 +115,31 @@ pub(super) fn image_columns(pass_through: &[u8], term_size: TermSize) -> i32 {
 }
 
 pub(super) fn image_rows(sequence: &[u8], height: i32, term_size: TermSize) -> (i32, bool) {
-    todo!("imageRows")
+    let sequence = sequence.strip_prefix(b"\x1bPtmux;\x1b").unwrap_or(sequence);
+    if SIXEL_BEGIN.is_match(sequence) {
+        if term_size.px_height > 0 {
+            let rows = sequence.iter().filter(|&&b| b == b'-').count() as f64;
+            return ((rows * 6.0 * f64::from(term_size.lines) / f64::from(term_size.px_height)).ceil() as i32, true);
+        }
+        return (height, true);
+    }
+    if sequence.starts_with(b"\x1b]1337;") { (height, true) } else { (0, false) }
 }
 
 pub(super) fn extract_pass_throughs(line: &[u8]) -> (Vec<&[u8]>, Cow<'_, [u8]>, Option<usize>) {
-    todo!("extractPassThroughs")
+    let Some(first) = find_pass_through(line) else { return (Vec::new(), Cow::Borrowed(line), None); };
+    let offset = first.start;
+    let mut sequences = vec![&line[first.clone()]];
+    let mut text = line[..offset].to_vec();
+    let mut rest = &line[first.end..];
+    while let Some(range) = find_pass_through(rest) {
+        text.extend_from_slice(&rest[..range.start]);
+        let end = range.end;
+        sequences.push(&rest[range]);
+        rest = &rest[end..];
+    }
+    text.extend_from_slice(rest);
+    (sequences, Cow::Owned(text), Some(offset))
 }
 
 pub(super) struct PreviewLine<'a> {
@@ -282,10 +309,11 @@ impl PreviewPane {
     }
 
     pub fn print_preview(&mut self, renderer: &mut LightRenderer, context: PreviewContext) {
-        if self.has_preview_window() {
-            self.render_preview_area(renderer, context, false);
-            self.render_preview_spinner(renderer, context);
-        }
+        if self.window.as_ref().is_none_or(|window| window.height() == 0) { return; }
+        self.render_preview_area(renderer, context, false);
+        self.render_preview_spinner(renderer, context);
+        self.rendered.num_lines = self.output.result.lines.len();
+        self.rendered.version = self.output.result.version;
     }
 
     pub fn print_preview_delayed(&mut self, renderer: &mut LightRenderer, context: PreviewContext) {

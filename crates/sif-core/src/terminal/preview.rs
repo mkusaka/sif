@@ -51,6 +51,9 @@ impl Previews {
     pub fn get(&self, id: PaneId) -> Option<&PreviewPane> { self.0[id as usize].as_ref() }
     pub fn get_mut(&mut self, id: PaneId) -> Option<&mut PreviewPane> { self.0[id as usize].as_mut() }
     pub fn primary(&self) -> &PreviewPane { &self[PaneId::Primary] }
+    #[cfg(test)]
+    pub fn take_primary(mut self) -> PreviewPane { self.0[0].take().unwrap() }
+
     pub fn secondary_preview(&self) -> Option<&PreviewPane> { self.get(PaneId::Secondary) }
     pub fn iter(&self) -> impl Iterator<Item = &PreviewPane> { self.0.iter().flatten() }
     pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut PreviewPane> { self.0.iter_mut().flatten() }

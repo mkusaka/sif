@@ -5,9 +5,9 @@ use std::sync::{Arc, Mutex, mpsc};
 use sif_tui::{Event, EventType, LightInput};
 use sif_util::eventbox::Events;
 
-use crate::actions::{Action, BindingEvent, parse_single_action_list};
+use crate::actions::{Action, BindingEvent};
 use crate::events::ReloadCommand;
-use crate::server::{ListenAddress, start_http_server_with_parser};
+use crate::server::{ListenAddress, start_http_server};
 
 use super::exec::VersionedCallback;
 use super::preview::PreviewDrag;
@@ -111,11 +111,10 @@ impl Terminal {
         let Some(address) = self.0.config.listen_addr.as_ref() else { return Ok(()); };
         let (send, recv) = mpsc::sync_channel(99);
         let weak = Arc::downgrade(&self.0);
-        let (listener, port) = start_http_server_with_parser(
+        let (listener, port) = start_http_server(
             ListenAddress { host: address.host.clone(), port: address.port, sock: address.sock.clone() },
             send,
             move |params| weak.upgrade().map_or_else(String::new, |shared| Terminal(shared).dump_status(params)),
-            |bytes| parse_single_action_list(&String::from_utf8_lossy(bytes), false),
         )?;
         let weak = Arc::downgrade(&self.0);
         std::thread::spawn(move || {
