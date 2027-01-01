@@ -1,5 +1,12 @@
+use std::ffi::OsStr;
+use std::io::{self, BufRead, BufReader};
+use std::os::fd::OwnedFd;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use sif_tui::{
     BorderShape, ColorPair, LightRenderer, LightWindow, Palette, Renderer, Window, WindowType,
@@ -8,17 +15,27 @@ use sif_tui::{
 use sif_util::eventbox::{Event as KeyedEvent, EventBox};
 
 use crate::Merger;
-use crate::options::{LabelOpts, LayoutType, Options, PreviewOpts, WindowPosition};
+use crate::options::{LabelOpts, LayoutType, Options, PreviewOpts, SizeSpec, WindowPosition};
 
 use super::exec::{CommandWait, Environment, RunningCmd};
-use super::layout::{BorderLabel, Borders, LayoutState, border_columns, border_lines, print_label};
+use super::layout::{
+    BorderLabel, Borders, LayoutState, border_columns, border_lines, calculate_size, print_label,
+};
 use super::list::OwnedItemRef;
-use super::placeholder::PlaceholderJob;
-use super::preview_render::{PreviewContext, PreviewScroll, PreviewScrollKey, ScrollPlaceholders};
+use super::placeholder::{PlaceholderItem, PlaceholderJob, replace_placeholder};
+use super::preview_render::{
+    PreviewContext, PreviewScroll, PreviewScrollKey, ScrollPlaceholders, split_on_ind,
+};
 use super::render::{Decorations, TextMetrics};
 use super::{ReqEvent, ResumableState, Shared, State};
 
 pub(super) const CLEAR_CODE: &[u8] = b"\x1b[2J";
+const CHUNK_DELAY: Duration = Duration::from_millis(100);
+const LOADING_DELAY: Duration = Duration::from_millis(500);
+const CANCEL_WAIT: Duration = Duration::from_millis(500);
+// Cancellation is a request-scoped atomic, not a channel. Check it even while
+// a command is silent, including when its stdout closed before it exits.
+const CANCEL_POLL: Duration = Duration::from_millis(10);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub(super) enum PaneId {
@@ -286,6 +303,8 @@ pub(super) struct PreviewResult {
     pub version: i64,
     pub lines: Arc<[Arc<[u8]>]>,
     pub item: Option<OwnedItemRef>,
+    // A query-only command can run without a focused item (Go's minItem).
+    pub empty_item: bool,
     pub cleared: bool,
     pub spinner: String,
 }
@@ -511,7 +530,231 @@ impl PreviewPane {
 
 impl PaneShared {
     pub fn run(self: Arc<Self>, config: PreviewWorkerConfig) {
-        todo!("run")
+        let mut version = 0;
+        loop {
+            let request = self.requests.wait(|events| {
+                if events.remove(&PaneKey::Quit).is_some() {
+                    events.clear();
+                    return None;
+                }
+                match events.remove(&PaneKey::Enqueue) {
+                    Some(PaneEvent::Enqueue(request)) => Some(request),
+                    _ => unreachable!("sole preview inbox consumer"),
+                }
+            });
+            let Some(request) = request else { return };
+            if request.canceled.load(Ordering::Acquire) {
+                continue;
+            }
+            let send = |delayed, result| {
+                let event = PreviewEvent {
+                    pane: self.id,
+                    generation: request.generation,
+                    result,
+                };
+                config.req_box.set(if delayed {
+                    ReqEvent::PreviewDelayed(event)
+                } else {
+                    ReqEvent::PreviewDisplay(event)
+                });
+            };
+            version += 1;
+            let command_version = version;
+            let Some(item) = &request.command.all_items.current else {
+                send(
+                    false,
+                    PreviewResult {
+                        version,
+                        ..PreviewResult::default()
+                    },
+                );
+                continue;
+            };
+
+            // Serialize startup and temp-file ownership with terminal shutdown.
+            let mut running = self.command.lock().unwrap();
+            if self.stopping.load(Ordering::Acquire) {
+                return;
+            }
+            let started = replace_placeholder(request.command.params()).and_then(|expanded| {
+                let start = (|| {
+                    let mut cmd = request
+                        .command
+                        .executor
+                        .exec_command(&expanded.command, true)?;
+                    cmd.env_clear().envs(request.env.iter().filter_map(|entry| {
+                        let bytes = entry.as_bytes();
+                        let equal = bytes.iter().position(|&b| b == b'=')?;
+                        Some((
+                            OsStr::from_bytes(&bytes[..equal]),
+                            OsStr::from_bytes(&bytes[equal + 1..]),
+                        ))
+                    }));
+                    let (reader, writer) = UnixStream::pair()?;
+                    let interrupt = reader.try_clone()?;
+                    cmd.stdout(OwnedFd::from(writer.try_clone()?))
+                        .stderr(OwnedFd::from(writer));
+                    let child = cmd.spawn()?;
+                    Ok((child, reader, interrupt))
+                })();
+                match start {
+                    Ok((child, reader, interrupt)) => {
+                        *running = Some(RunningCmd {
+                            process_group: Some(child.id()),
+                            out: Some(interrupt),
+                            temp_files: expanded.temp_files,
+                        });
+                        Ok((child, reader, config.cmd_wait.register()))
+                    }
+                    Err(err) => {
+                        crate::functions::remove_files(&expanded.temp_files);
+                        Err(err)
+                    }
+                }
+            });
+            drop(running);
+            let (mut child, reader, _ticket) = match started {
+                Ok(started) => started,
+                Err(err) => {
+                    send(
+                        false,
+                        PreviewResult {
+                            version,
+                            lines: Arc::from([Arc::from(err.to_string().into_bytes())]),
+                            ..PreviewResult::default()
+                        },
+                    );
+                    continue;
+                }
+            };
+
+            let started = Instant::now();
+            let mut delayed_at = Some(started + LOADING_DELAY);
+            let mut tick_at = started + CHUNK_DELAY;
+            let mut canceled = false;
+            let mut kill_at = None;
+            let mut rendered = false;
+            let mut spinner_index = None;
+            let spinner: &[&str] = if config.unicode {
+                &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+            } else {
+                &["-", "\\", "|", "/", "-", "\\", "|", "/"]
+            };
+            let display = |version, lines, spin: &str| {
+                send(
+                    false,
+                    PreviewResult {
+                        version,
+                        lines,
+                        spinner: spin.to_owned(),
+                        cleared: version != command_version,
+                        item: match item {
+                            PlaceholderItem::Item(item) => Some(item.clone()),
+                            PlaceholderItem::Empty => None,
+                        },
+                        empty_item: matches!(item, PlaceholderItem::Empty),
+                    },
+                );
+            };
+            thread::scope(|scope| {
+                // Keep draining stdout and stderr together while the worker
+                // handles deadlines and publishes snapshots. Do not reap before EOF.
+                let (tx, rx) = mpsc::sync_channel(0);
+                scope.spawn(move || {
+                    let mut reader = BufReader::new(reader);
+                    loop {
+                        let mut line = Vec::new();
+                        let outcome = reader
+                            .read_until(b'\n', &mut line)
+                            .map(|n| n == 0 || line.last() != Some(&b'\n'));
+                        let done = !matches!(outcome, Ok(false));
+                        if tx.send(EachLine { line, outcome }).is_err() || done {
+                            break;
+                        }
+                    }
+                });
+                let mut lines = Vec::<Arc<[u8]>>::new();
+                let mut eof = false;
+                loop {
+                    let now = Instant::now();
+                    if !canceled && request.canceled.load(Ordering::Acquire) {
+                        canceled = true;
+                        delayed_at = None;
+                        kill_at = Some(if rendered { now } else { now + CANCEL_WAIT });
+                    }
+                    if kill_at.is_some_and(|at| at <= now) {
+                        self.kill_command(false);
+                        kill_at = None;
+                    }
+                    if delayed_at.is_some_and(|at| at <= now) {
+                        send(
+                            true,
+                            PreviewResult {
+                                version: command_version,
+                                ..PreviewResult::default()
+                            },
+                        );
+                        delayed_at = None;
+                    }
+                    if tick_at <= now {
+                        tick_at = now + CHUNK_DELAY;
+                        if !lines.is_empty() {
+                            if let Some(i) = spinner_index {
+                                display(version, Arc::from(lines.as_slice()), spinner[i]);
+                                rendered = true;
+                                spinner_index = Some((i + 1) % spinner.len());
+                            } else {
+                                spinner_index = Some(0);
+                            }
+                        }
+                    }
+                    let mut wake_at = now + CANCEL_POLL;
+                    for at in [delayed_at, kill_at, (!eof).then_some(tick_at)]
+                        .into_iter()
+                        .flatten()
+                    {
+                        wake_at = wake_at.min(at);
+                    }
+                    if eof {
+                        match child.try_wait() {
+                            Ok(Some(_)) => break,
+                            Ok(None) => (),
+                            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                            Err(_) => break,
+                        }
+                        thread::sleep(wake_at.saturating_duration_since(Instant::now()));
+                        continue;
+                    }
+                    match rx.recv_timeout(wake_at.saturating_duration_since(Instant::now())) {
+                        Ok(EachLine { mut line, outcome }) => {
+                            if !line.is_empty() {
+                                if let Some(index) = line
+                                    .windows(CLEAR_CODE.len())
+                                    .position(|bytes| bytes == CLEAR_CODE)
+                                {
+                                    lines.clear();
+                                    line.drain(..index + CLEAR_CODE.len());
+                                    version += 1;
+                                }
+                                if let Some(rows) = split_on_ind(&line, config.metrics) {
+                                    lines.extend(rows.into_iter().map(Arc::from));
+                                } else {
+                                    lines.push(Arc::from(line));
+                                }
+                            }
+                            eof = !matches!(outcome, Ok(false));
+                        }
+                        Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => eof = true,
+                    }
+                    if eof {
+                        display(version, Arc::from(std::mem::take(&mut lines)), "");
+                        rendered = true;
+                    }
+                }
+            });
+            self.finish_command();
+        }
     }
 
     pub fn kill_command(&self, exiting: bool) {
