@@ -1,3 +1,7 @@
+#[cfg(test)]
+#[path = "tests/layout.rs"]
+mod tests;
+
 use std::borrow::Borrow;
 use std::fs::File;
 use std::io;
@@ -417,7 +421,7 @@ pub(super) fn calculate_size(base: i32, size: SizeSpec, occupied: i32, min_size:
     let size = if size.percent {
         (f64::from(base) * 0.01 * size.size) as i32
     } else {
-        size.size as i32 + min_size - 1
+        (size.size as i32).saturating_add(min_size - 1)
     };
     constrain(size, min_size, max_size)
 }
@@ -438,7 +442,7 @@ impl<P: Borrow<PreviewOpts>> LayoutMeasure<P> {
     }
     fn visible_header_lines(&self) -> i32 {
         if self.header_visible {
-            self.header0_lines + self.header_lines
+            self.header0_lines.saturating_add(self.header_lines)
         } else {
             0
         }
@@ -455,14 +459,16 @@ impl<P: Borrow<PreviewOpts>> LayoutMeasure<P> {
             if self.has_header_window() {
                 extra += section_lines(self.borders.header);
             }
-            extra += self.visible_header_lines();
+            extra = extra.saturating_add(self.visible_header_lines());
             let (has_header_lines, shape) = self.determine_header_lines_shape();
             if has_header_lines {
-                extra += section_lines(shape);
+                extra = extra.saturating_add(section_lines(shape));
             }
         }
         if self.footer_lines > 0 {
-            extra += section_lines(self.borders.footer) + self.footer_lines;
+            extra = extra.saturating_add(
+                section_lines(self.borders.footer).saturating_add(self.footer_lines),
+            );
         }
         extra
     }
@@ -472,25 +478,21 @@ impl<P: Borrow<PreviewOpts>> LayoutMeasure<P> {
             // Use the initial item count for the content and the margins so
             // that a redraw after a reload cannot change the adaptive height.
             let layout = self.fit_layout(width, limit, opts, self.input_height(opts), items > 0);
-            let mut height = items + self.extra_lines(opts);
+            let mut height = items.saturating_add(self.extra_lines(opts));
             if let Some(opts) = opts.filter(|opts| opts.size.size > 0.0) {
                 let border = border_lines(opts.border(self.layout.kind));
                 if !opts.above_or_below() {
                     height = height.max(1 + border);
                 } else if opts.size.percent {
                     let scaled = f64::from(height) * 100.0 / (100.0 - opts.size.size);
-                    // Go's integer conversion of +Inf at 100% does not
-                    // increase the height; the minimum preview band wins.
-                    height = (height + 1 + border).max(if scaled.is_finite() {
-                        scaled as i32
-                    } else {
-                        i32::MIN
-                    });
+                    height = height.saturating_add(1 + border).max(scaled as i32);
                 } else {
-                    height += opts.size.size as i32 + border;
+                    height = height
+                        .saturating_add(opts.size.size as i32)
+                        .saturating_add(border);
                 }
             }
-            limit.min(height + (limit - layout.height))
+            limit.min(height.saturating_add(limit - layout.height))
         };
 
         let primary = self.primary_opts();
@@ -664,14 +666,14 @@ impl<P: Borrow<PreviewOpts>> LayoutMeasure<P> {
                     screen_width
                 };
                 if specs[i].percent {
-                    (f64::from(dimension) * specs[i].size * 0.01) as i32
+                    (f64::from(dimension) * specs[i].size * 0.01) as i128
                 } else {
-                    specs[i].size as i32
+                    specs[i].size as i64 as i128
                 }
             })
         };
-        let mut margin = resolve(self.layout.margin);
-        let mut padding = resolve(self.layout.padding);
+        let mut margin: [i128; 4] = resolve(self.layout.margin);
+        let mut padding: [i128; 4] = resolve(self.layout.padding);
         let side = 1 + self.borders.width;
         let fixed = match self.borders.outer {
             BorderShape::Horizontal => [1, 0, 1, 0],
@@ -692,14 +694,14 @@ impl<P: Borrow<PreviewOpts>> LayoutMeasure<P> {
         let mut adjust = |first: usize, maximum: i32, minimum: i32| {
             let second = first + 2;
             // Only the user-specified space can shrink; the outer border is fixed.
-            let desired = (maximum - minimum - fixed[first] - fixed[second]).max(0);
+            let desired = i128::from((maximum - minimum - fixed[first] - fixed[second]).max(0));
             let total = margin[first] + margin[second] + padding[first] + padding[second];
             for i in [first, second] {
                 if total > desired {
                     padding[i] = desired * padding[i] / total;
                     margin[i] = desired * margin[i] / total;
                 }
-                margin[i] += fixed[i];
+                margin[i] += i128::from(fixed[i]);
             }
         };
 
@@ -721,7 +723,7 @@ impl<P: Borrow<PreviewOpts>> LayoutMeasure<P> {
         // fits alongside the smallest preview and fixed outer border.
         if !self.has_header_window() && !self.has_header_lines_window() {
             let header = self.visible_header_lines();
-            if list_height + header + min_preview_height <= screen_height - fixed[0] - fixed[2] {
+            if header <= screen_height - fixed[0] - fixed[2] - list_height - min_preview_height {
                 list_height += header;
             }
         }
@@ -731,6 +733,8 @@ impl<P: Borrow<PreviewOpts>> LayoutMeasure<P> {
             screen_height,
             side_preview_height.max(list_height + min_preview_height),
         );
+        let margin = margin.map(|n| n as i32);
+        let padding = padding.map(|n| n as i32);
         LayoutSize {
             margin,
             padding,
@@ -785,7 +789,7 @@ impl<P: Borrow<PreviewOpts>> LayoutMeasure<P> {
             return self.header0_lines > 0;
         }
         if self.borders.header.visible() || self.header_first {
-            return self.header0_lines + self.header_lines > 0;
+            return self.visible_header_lines() > 0;
         }
         self.borders.input.visible()
     }
@@ -1047,7 +1051,8 @@ impl State {
         redraw_border: bool,
     ) {
         self.clear_num_lines_cache();
-        let (screen_width, screen_height) = (self.renderer.max_x(), self.renderer.max_y());
+        let screen_height = self.renderer.max_y();
+        let screen_width = self.renderer.max_x();
         let need_preview = self.need_preview_window();
         let primary = self.previews.primary();
         let (mut variant, mut layout) = self.measure_layout().window_layout(
@@ -1203,16 +1208,15 @@ impl State {
         };
         let mut header_height = 0;
         if has_header {
-            let lines = visible_header
-                - if has_header_lines {
-                    measure.header_lines
-                } else {
-                    0
-                };
+            let lines = if has_header_lines {
+                measure.header0_lines
+            } else {
+                visible_header
+            };
             if header == BorderShape::Inline {
                 add_inline(&mut available, lines, InlineRole::Header);
             } else {
-                header_height = constrain(border_lines(header) + lines, 0, available);
+                header_height = constrain(border_lines(header).saturating_add(lines), 0, available);
                 shrink += header_height;
                 if kind == LayoutType::Reverse {
                     shift += header_height;
@@ -1230,7 +1234,7 @@ impl State {
                 );
             } else {
                 header_lines_height = constrain(
-                    border_lines(header_lines_shape) + measure.header_lines,
+                    border_lines(header_lines_shape).saturating_add(measure.header_lines),
                     0,
                     available,
                 );
@@ -1246,8 +1250,11 @@ impl State {
             if footer == BorderShape::Inline {
                 add_inline(&mut available, measure.footer_lines, InlineRole::Footer);
             } else {
-                footer_height =
-                    constrain(border_lines(footer) + measure.footer_lines, 0, available);
+                footer_height = constrain(
+                    border_lines(footer).saturating_add(measure.footer_lines),
+                    0,
+                    available,
+                );
                 shrink += footer_height;
                 if kind != LayoutType::Reverse {
                     shift += footer_height;
