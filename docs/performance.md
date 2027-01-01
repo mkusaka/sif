@@ -229,7 +229,8 @@ with `--features profiling`. Use the same toolchain for compared Rust releases.
 | What scenarios exist? | `scripts/bench-interactive.py --list` |
 | When do the first items and the completed list appear? How much CPU and resident memory did the finder use? | `scripts/bench-interactive.py "$FZF" "$SIF" --scenario load --jsonl target/load.jsonl` |
 | How does ingestion scale beyond 1M records? | `scripts/bench-interactive.py "$FZF" "$SIF" --scenario load/plain --size 10000000` |
-| How does the real directory walker scale? | `scripts/bench-interactive.py "$FZF" "$SIF" --scenario load/walker --walker-size 1000000` |
+| How does the real directory walker scale? | `scripts/bench-interactive.py "$FZF" "$SIF" --scenario load/walker --walker-size 1000000` (use `--walker-shape=wide`, `deep` or `flat` for a different layout) |
+| How fast is traversal without building items or drawing the finder? | `cargo +ohm bench -j2 -p sif-core --features bench-internals --bench walker` |
 | When is each query result visible (loaded list, incremental/backtrack/paste/switch, different search modes, and while reading)? | `scripts/bench-interactive.py "$FZF" "$SIF" --scenario search` |
 | What do cursor motions, page motions, resize, multi-selection, preview, Unicode rewrap, reload, field changes, and accept cost? | `scripts/bench-interactive.py "$FZF" "$SIF" --scenario ui` |
 | When does `--filter --no-sort` emit its first record and finish draining? | `scripts/bench-interactive.py "$FZF" "$SIF" --scenario filter/stream` |
@@ -492,3 +493,81 @@ the final count, followed by a frame with the first rows and no reprint of the
 count. The driver now tracks both witnesses together. No count or screen
 assertion was removed; the repaired driver completed 120 repetitions of the
 previously failing 10k toggle-all fixture.
+
+## Directory walker
+
+```sh
+scripts/bench-interactive.py "$FZF" "$BASE" "$SIF" --scenario load/walker --runs 9
+scripts/bench-interactive.py "$FZF" "$SIF" --scenario load/walker --walker-shape=deep
+cargo +ohm bench -j2 -p sif-core --features bench-internals --bench walker
+PROFILE_BIN="$SIF" scripts/profile.sh --interactive load/walker
+```
+
+The default `sharded` fixture has 1,000 files per directory, `wide` has ten,
+`deep` adds a 32-directory chain to each shard, and `flat` puts all files in
+one directory. Criterion times traversal, path packing and counting the records
+without building finder items; it creates the fixtures outside the timed loop.
+
+| | fzf / fastwalk 1.0.14 | Previous sif | Current sif |
+| --- | --- | --- | --- |
+| Workers | Goroutines, 4–32 on Linux, 4/6/10 on macOS | Same limits, scoped threads per root | Same limits, caller participates; no pool for a flat root or single chain |
+| Directory queue | LIFO dispatcher with buffered work, enqueue and result channels | LIFO under one mutex; separate enqueue, completion and dequeue locks | LIFO with one lock to publish children, retire the completed job and claim the next one |
+| Directory reads | Linux: 8 KiB `getdents64` buffer; macOS: `opendir` / `readdir_r` | `std::fs::read_dir`, no stat for known `d_type` | Linux: reusable 32 KiB `getdents64` buffer; macOS: `opendir` / borrowed `readdir` records |
+| Sorting and paths | Pooled slice of dirent pointers, allocated names and joined paths | Owned name and joined path for each result | Reused name arena and sort records; append file prefix and name directly to a worker's output block |
+| Ingestion | Callback and chunk-list lock per record | Builder and list locks and event-state store per record | Same shared text arena as pipe input, two locks and one event-state store per block |
+
+Fastwalk does not use parent-relative directory opens: `readDir` opens the
+joined path, as sif still does. On both systems sif now uses parent-relative
+`statat` for the `DT_UNKNOWN` fallback, not for ordinary records. The few
+remaining full paths are for directory jobs and symlink handling. Keeping
+parent descriptors alive across queued jobs would add descriptor-lifetime
+and budget management; the regular-file workload does not need it. Sorted
+regular files, other entries, then directories are still visited in each
+parent; the interleaving among directories is not specified.
+
+### Results and limitations
+
+Apple Silicon/APFS, Rust 1.101.0, 100k files, nine interleaved trials against
+`beddef2` and the reference fzf. The host was heavily loaded. Wall times below are median / minimum /
+p95 in ms. Instructions are from a separate interleaved run, wrapping each
+finder with macOS `/usr/bin/time -l`; system calls are from a separate 10k-file
+Instruments File Activity capture, filtering to the traced finder PID and
+counting `getdirentries64` in `RawVirtualfilesystemCalls`.
+
+| Metric | fzf | Previous sif | Current sif |
+| --- | ---: | ---: | ---: |
+| Full list (ms) | 223 / 160 / 346 | 227 / 181 / 358 | 202 / 131 / 304 |
+| Finder CPU, median (ms) | 134 | 112 | 130 |
+| Retired instructions, median (millions) | 1,109 | 1,030 | 767 |
+| Involuntary context switches, median | 588 | 815 | 240 |
+| Directory opens / `getdirentries64` calls (10k files) | 11 / 51 | 11 / 51 | 11 / 51 |
+
+Five interleaved 10k-file trials per shape gave the following medians; the
+wide tree was faster than fzf but not the previous sif in this wall-time run.
+Deep trials use `--keep-right` so the filename witness remains visible.
+
+| Shape | Full list (ms), fzf / previous sif / current sif | Finder CPU (ms), same order |
+| --- | ---: | ---: |
+| Flat | 39.7 / 29.8 / 24.3 | 17.2 / 13.1 / 10.9 |
+| Wide | 65.3 / 42.4 / 49.1 | 54.5 / 50.8 / 48.2 |
+| Deep | 63.2 / 26.3 / 22.6 | 36.3 / 37.5 / 33.2 |
+
+The captures had no per-file `stat` calls. Linux syscall counts were not
+measured locally: with 32-byte dirents and full buffers, the 100k sharded
+fixture would take about 202 `getdents64` calls including EOF reads, versus
+502 with an 8 KiB buffer. The actual counts depend on the filesystem. The
+macOS CPU result is close to fzf but is higher than the old sif despite fewer
+instructions: the separate `time -l` run showed median user CPU falling
+from 30 to 10 ms and median system CPU rising from 70 to 100 ms. Samply's
+largest leaves were `getdirentries64` (35% before, 55% after) and contention
+in the ingestion callback (26% before, 25% after); the latter still occurs
+around batches rather than individual items. Percentages from separate
+captures are not absolute durations.
+
+Neither Rust queue waits on a timer for termination. Not spawning idle
+workers for flat roots or chains and combining queue transitions reduce
+scheduling overhead. The final count can still land after a coordinator
+coalescing sleep if it arrives just after a partial render, and `ReadFin`
+still joins the unparked poller. These are plausible contributors to the
+Ubuntu arm64 spread, not an attribution from APFS measurements. Re-run on an
+idle Linux runner before drawing conclusions about the Linux tail.
