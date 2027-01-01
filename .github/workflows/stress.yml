@@ -10,9 +10,15 @@ on:
       shards:
         description: Shards per run
         default: "12"
+      binary:
+        description: What to test. The original fzf is the control.
+        type: choice
+        options: [sif, fzf]
 
 permissions:
   contents: read
+
+run-name: Integration stress (${{ inputs.binary }})
 
 jobs:
   integration:
@@ -37,10 +43,18 @@ jobs:
       - run: |
           sudo apt-get update
           sudo apt-get install --yes zsh fish tmux
-      - run: cargo build --release --locked
+      - if: inputs.binary == 'sif'
+        run: cargo build --release --locked && cp target/release/sif subject
+      - if: inputs.binary == 'fzf'
+        run: |
+          commit=$(sed -n 's/^FZF_COMMIT=//p' scripts/integration.sh)
+          git init -q target/original
+          git -C target/original fetch -q --depth 1 https://github.com/junegunn/fzf "$commit"
+          git -C target/original checkout -q FETCH_HEAD
+          cd target/original && go build -o ../../subject .
       - name: Run the suite and fail on flaky tests too
         run: |
-          scripts/integration.sh target/release/sif -j "$SHARDS" -f "$FILTER" -o results.tsv
+          scripts/integration.sh ./subject -j "$SHARDS" -f "$FILTER" -o results.tsv
           ! grep -v 'pass$' results.tsv
         env:
           FILTER: ${{ inputs.filter }}
@@ -49,5 +63,5 @@ jobs:
       - uses: actions/upload-artifact@v6
         if: failure()
         with:
-          name: logs-${{ matrix.run }}
+          name: logs-${{ inputs.binary }}-${{ matrix.run }}
           path: target/integration/logs
