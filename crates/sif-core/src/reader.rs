@@ -12,7 +12,7 @@ use std::sync::mpsc::{Receiver, SyncSender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle, Scope};
 
-use memchr::memchr_iter;
+use memchr::{memchr_iter, memrchr};
 use sif_util::eventbox::EventBox;
 use sif_util::util_unix::Executor;
 
@@ -63,8 +63,9 @@ struct CommandState {
 
 /// Reads a source on the caller's thread, reporting coalesced events from a poller.
 /// `pusher` may be called concurrently while walking directories.
-pub struct Reader<P, S = ()> {
+pub struct Reader<P, S = (), B = fn(&[u8], u8) -> bool> {
     pusher: P,
+    batch: Option<B>,
     event_box: Arc<EventBox<Event<S>>>,
     executor: Executor,
     delim_nil: bool,
@@ -86,8 +87,29 @@ where
         delim_nil: bool,
         wait: bool,
     ) -> Self {
+        Self::with_batch(pusher, event_box, executor, delim_nil, wait, None)
+    }
+}
+
+impl<P, S, B> Reader<P, S, B>
+where
+    P: Fn(&[u8]) -> bool + Sync,
+    S: Send + 'static,
+    B: Fn(&[u8], u8) -> bool + Sync,
+{
+    /// Use `batch` for runs of complete, delimiter-terminated records from a read block.
+    /// Standalone and cross-block records still go to `pusher`.
+    pub(crate) fn with_batch(
+        pusher: P,
+        event_box: Arc<EventBox<Event<S>>>,
+        executor: Executor,
+        delim_nil: bool,
+        wait: bool,
+        batch: Option<B>,
+    ) -> Self {
         Self {
             pusher,
+            batch,
             event_box,
             executor,
             delim_nil,
@@ -225,7 +247,28 @@ where
                 Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
                 Err(_) => break,
             };
-            let bytes = &block[..n];
+            let mut bytes = &block[..n];
+            if let Some(batch) = &self.batch {
+                if !leftover.is_empty() {
+                    let Some(end) = memchr::memchr(delim, bytes) else {
+                        leftover.extend_from_slice(bytes);
+                        continue;
+                    };
+                    leftover.extend_from_slice(&bytes[..end]);
+                    self.push(state, &leftover);
+                    leftover.clear();
+                    bytes = &bytes[end + 1..];
+                }
+                if let Some(last) = memrchr(delim, bytes) {
+                    let (complete, incomplete) = bytes.split_at(last + 1);
+                    if batch(complete, delim) {
+                        state.store(NEW, Ordering::Release);
+                    }
+                    bytes = incomplete;
+                }
+                leftover.extend_from_slice(bytes);
+                continue;
+            }
             let mut start = 0;
             for end in memchr_iter(delim, bytes) {
                 let line = &bytes[start..end];

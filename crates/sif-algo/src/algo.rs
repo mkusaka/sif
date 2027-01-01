@@ -286,6 +286,35 @@ fn ascii_fuzzy_index(
     rune_fuzzy_index(input.runes().unwrap(), pattern, case_sensitive)
 }
 
+// Reject a foldable rune line without filling the DP's first row. Keep the
+// original full-line scoring scope on success; this is only a feasibility test.
+fn folded_ascii_subsequence(runes: &[char], query: Query<'_>) -> bool {
+    let mut runes = runes.iter().copied();
+    query.pattern.iter().copied().all(|needle| {
+        let upper = if query.case_sensitive {
+            needle
+        } else {
+            needle.to_ascii_uppercase()
+        };
+        runes.any(|c| {
+            c == needle
+                || c == upper
+                || may_fold_to_ascii(c) && {
+                    let c = if !query.case_sensitive && category(c) == Some(Upper) {
+                        to_lower(c)
+                    } else {
+                        c
+                    };
+                    (if query.normalize {
+                        normalize_rune(c)
+                    } else {
+                        c
+                    }) == needle
+                }
+        })
+    })
+}
+
 // A short-lived bump slice over the reusable score array. If a request does
 // not fit, use separate owned scratch without advancing the slab offset.
 struct Scratch<'a, T> {
@@ -587,12 +616,24 @@ fn fuzzy_match_v2_inner(
         return fuzzy_match_v2_single(scheme, query, bytes, query.pattern[0] as u8);
     }
     // Phase 1: reject impossible matches and narrow the scope.
-    let scope = ascii_fuzzy_index(
-        input,
-        query.pattern,
-        query.case_sensitive,
-        disable.rune_prefilter,
-    )?;
+    let scope = if !disable.rune_prefilter
+        && bytes.is_none()
+        && m > 1
+        && input.may_fold_to_ascii()
+        && query.pattern.iter().all(char::is_ascii)
+    {
+        if !folded_ascii_subsequence(input.runes().unwrap(), query) {
+            return None;
+        }
+        0..n
+    } else {
+        ascii_fuzzy_index(
+            input,
+            query.pattern,
+            query.case_sensitive,
+            disable.rune_prefilter,
+        )?
+    };
     if !disable.two
         && m == 2
         && let Some(bytes) = bytes
