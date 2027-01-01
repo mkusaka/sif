@@ -103,7 +103,7 @@ impl EventLoop<'_> {
                 }
             }
             ChangePointer | TransformPointer | BgTransformPointer => {
-                let width = sif_util::width::string_width(&value);
+                let width = sif_util::width::string_width(&value, sif_util::width::AmbiguousWidth::Narrow);
                 if width <= 2 {
                     if width != self.locked.decorations.pointer_len { self.locked.force_rerender_list(); }
                     self.locked.decorations.pointer = value;

@@ -13,6 +13,7 @@ impl EventLoop<'_> {
     pub fn do_preview_action(&mut self, action: &Action, pane: PaneId) -> bool {
         use ActionType::*;
         let context = self.locked.preview_context(self.locked.shared.config.tmux);
+        let primary_visible = self.locked.previews.primary().has_preview_window();
         let target = &mut self.locked.previews[pane];
         match action.t {
             TogglePreview | ShowPreview | HidePreview => {
@@ -47,7 +48,7 @@ impl EventLoop<'_> {
                 state.previews[pane].rendered.version = 0;
                 self.req(&[Req::PreviewRefresh]);
             }
-            Preview if !action.preview2 || self.locked.previews.primary().has_preview_window() => {
+            Preview if !action.preview2 || primary_visible => {
                 let target = &mut self.locked.previews[pane];
                 if !target.active {
                     target.forced = true;

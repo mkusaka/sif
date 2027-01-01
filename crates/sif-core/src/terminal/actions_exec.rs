@@ -6,7 +6,7 @@ use crate::actions::{Action, ActionType};
 use crate::events::ReloadCommand;
 
 use super::event_loop::EventLoop;
-use super::exec::{Become, CaptureCallback};
+use super::exec::{Become as PendingBecome, CaptureCallback};
 use super::list::track_key_for;
 use super::placeholder::has_preview_flags;
 use super::{Req, render::decode_runes};
@@ -37,26 +37,26 @@ impl EventLoop<'_> {
                     action.t == ExecuteSilent, false, false, None);
             }
             Become | Reload | ReloadSync => {
-                let become = action.t == Become;
-                if !become { self.locked.info.failed = None; }
+                let is_become = action.t == Become;
+                if !is_become { self.locked.info.failed = None; }
                 let (valid, list) = self.locked.build_plus_list(&action.a, false);
                 if !valid {
                     let flags = has_preview_flags(&action.a);
-                    if become || flags.slot && !flags.force_update { return true; }
+                    if is_become || flags.slot && !flags.force_update { return true; }
                 }
                 let query = self.locked.input.text.iter().collect::<String>();
                 let Ok(expanded) = self.locked.replace_placeholder(config, &action.a, false, &query, &list) else {
                     self.req(&[Req::Fatal]);
                     return true;
                 };
-                if become {
+                if is_become {
                     let Ok(tty_in) = config.tty_in.try_clone() else {
                         crate::functions::remove_files(&expanded.temp_files);
                         self.req(&[Req::Fatal]);
                         return true;
                     };
                     let env = self.locked.environ_impl(config, None);
-                    *shared.become_slot.lock().unwrap() = Some(Become {
+                    *shared.become_slot.lock().unwrap() = Some(PendingBecome {
                         executor: Arc::clone(&config.executor), tty_in, command: expanded, env,
                         proxy_script: config.proxy_script.clone(),
                     });

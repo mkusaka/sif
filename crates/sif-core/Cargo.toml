@@ -17,4 +17,5 @@ sif-tui.workspace = true
 libc = "0.2"
 memchr = "2"
 regex = "1"
+signal-hook = "0.4"
 unicode-normalization = "0.1"
