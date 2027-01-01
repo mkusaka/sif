@@ -5,8 +5,8 @@
 #
 # Every shard has its own tmux server, home directory and copy of the tests. Tests that fail are run
 # again one shard at a time; a test that then passes is reported as flaky, not hidden.
-# Needs: git, ruby 3.4+ (set RUBY to choose one), tmux, zsh; fish and nu tests are left out when the
-# shell is missing.
+# Needs: git, ruby 3.4+ (set RUBY to choose one), tmux, zsh. The tests of bash, fish and nu are left out,
+# with a note, when the shell is missing or too old.
 set -euo pipefail
 
 FZF_COMMIT=f344eab223f217f3ab2bad8005c4eedb19a96634
@@ -15,7 +15,7 @@ usage() { sed -n '2,10p' "$0" >&2; exit 2; }
 [[ $# -ge 1 ]] || usage
 binary=$(cd "$(dirname "$1")" && pwd)/$(basename "$1"); shift
 [[ -x $binary ]] || { echo "not executable: $binary" >&2; exit 2; }
-jobs=8 filter=. results=
+jobs=16 filter=. results=
 while getopts j:f:o: opt; do
   case $opt in
     j) jobs=$OPTARG ;;
@@ -48,14 +48,16 @@ cleanup() {
   for dir in "$tmp"/*/; do
     env -u TMUX TMUX_TMPDIR="$dir" tmux kill-server 2> /dev/null || true
   done
-  rm -rf "$tmp"
+  rm -rf "$tmp" /tmp/fzf-te[0-9][0-9]* "/tmp/fzf te"[0-9][0-9]
 }
 trap cleanup EXIT
 
 list_tests() {
   local skip='^$'
-  command -v fish > /dev/null || skip+='|^TestFish#'
-  command -v nu > /dev/null || skip+='|^TestNushell#'
+  skip_shell() { skip+="|^$1#"; echo "Leaving out $1: needs $2" >&2; }
+  bash -c '((BASH_VERSINFO[0] >= 5))' || skip_shell TestBash "bash 5"
+  command -v fish > /dev/null || skip_shell TestFish fish
+  command -v nu > /dev/null || skip_shell TestNushell nu
   (cd "$src" && "$ruby" -Itest -e '
     require "bundler/setup"; require "minitest"
     module Minitest; def self.autorun; end; end; Minitest.seed = 1
@@ -64,26 +66,31 @@ list_tests() {
   ') | grep -E "$filter" | grep -vE "$skip" | sort -u
 }
 
-# Tests that share fixed paths in /tmp or a fixed port stay together in one shard each.
+# Server tests share a fixed port, so they stay in one shard. Shell tests are the slowest: spread them
+# first, then everything else.
 assign() {
   awk -v n="$1" '
-    /^Test(Bash|Zsh|Fish|Nushell)#/ { print 0 "\t" $0; next }
-    /^TestExec#/                    { print 1 % n "\t" $0; next }
-    /^TestServer#|history/          { print 2 % n "\t" $0; next }
-    { k = n > 4 ? 1 + i++ % (n - 1) : i++ % n; print k "\t" $0 }'
+    /^TestServer#/ { print 0 "\t" $0; next }
+    /^Test(Bash|Zsh|Fish|Nushell)#/ { print i++ % n "\t" $0; next }
+    { rest[m++] = $0 }
+    END { for (k = 0; k < m; k++) print i++ % n "\t" rest[k] }'
 }
 
 run_shard() { # shard-name file-with-tests
-  local dir=$tmp/$1 pattern
+  local dir=$tmp/$1 id pattern
+  # Same length as the original, since the tests compare 80-column screens.
+  id=$(printf '%02d' "$1")
   mkdir -p "$dir/home"
   cp -R "$src" "$dir/fzf"
   cp "$binary" "$dir/fzf/bin/fzf"
   sed -i.bak "s#'/tmp/fzf#'$dir/fzf-#g" "$dir/fzf/test/lib/common.rb"
+  sed -i.bak -e "s#/tmp/fzf-test#/tmp/fzf-te$id#g" -e "s#/tmp/fzf\\(\\\\*\\) test#/tmp/fzf\\1 te$id#g" \
+    -e "s#/tmp/fzf-port#$dir/port#g" "$dir"/fzf/test/test_*.rb
   pattern=$(paste -sd'|' "$2")
   (
     cd "$dir/fzf"
     unset TMUX FZF_DEFAULT_OPTS FZF_DEFAULT_COMMAND
-    export HOME=$dir/home TMUX_TMPDIR=$dir TMPDIR=$dir TERM=xterm-256color LC_ALL=${LC_ALL:-en_US.UTF-8}
+    export PATH=$dir/fzf/bin:$PATH HOME=$dir/home TMUX_TMPDIR=$dir TMPDIR=$dir TERM=xterm-256color SHELL=$(command -v bash) LC_ALL=${LC_ALL:-en_US.UTF-8}
     touch "$HOME/.zshrc"
     tmux -f /dev/null new-session -d -x 80 -y 24
     "$ruby" -Itest -e 'Dir["./test/test_*.rb"].sort.each { |f| require f }' -- --verbose --name "/^(${pattern})\$/" > "$dir/log" 2>&1 || true
@@ -109,8 +116,8 @@ awk -F'\t' '$2 == "." || $2 == "S" { print $1 }' "$tmp/first" | sort -u > "$tmp/
 comm -23 "$tmp/all" "$tmp/ok" > "$tmp/failed"
 : > "$tmp/flaky"
 if [[ -s $tmp/failed && $(wc -l < "$tmp/failed") -le 40 ]]; then
-  run_shard retry "$tmp/failed"
-  awk -F'\t' '$2 == "." { print $1 }' "$tmp/retry/results" | sort -u > "$tmp/flaky"
+  run_shard 99 "$tmp/failed"
+  awk -F'\t' '$2 == "." { print $1 }' "$tmp/99/results" | sort -u > "$tmp/flaky"
   comm -23 "$tmp/failed" "$tmp/flaky" > "$tmp/still"
   mv "$tmp/still" "$tmp/failed"
 fi
