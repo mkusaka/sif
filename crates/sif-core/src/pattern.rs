@@ -350,7 +350,8 @@ impl Pattern {
     }
 
     pub fn transform_input(&self, item: &Item) -> Vec<Token> {
-        let tokens = tokenize(&item.text.to_bytes(), &self.options.delimiter);
+        let text = item.text.to_str();
+        let tokens = tokenize(text.as_bytes(), &self.options.delimiter);
         let mut selected = transform(&tokens, &self.options.nth);
         if !self.options.delimiter.is_awk()
             && let Some(last) = selected.last_mut()

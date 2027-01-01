@@ -25,7 +25,7 @@ use crate::{
     options::{NthTransform, Options},
     pattern::{Pattern, PatternOptions},
     reader::Reader,
-    tokenizer::{Delimiter, tokenize},
+    tokenizer::{Delimiter, strip_last_delimiter, tokenize_decoded_fields},
 };
 
 /// Builds records in source order, preserving ANSI state across record boundaries.
@@ -75,7 +75,7 @@ impl ItemBuilder {
     pub fn build(&mut self, bytes: &[u8]) -> Item {
         let orig_text = self.with_nth.as_ref().map(|_| Arc::from(bytes));
         let (mut text, offsets) = if let Some(transform) = &self.with_nth {
-            let mut tokens = tokenize(bytes, &self.delimiter);
+            let mut tokens = tokenize_decoded_fields(bytes, &self.delimiter);
             if self.ansi && tokens.len() > 1 {
                 let mut state = self.previous_state.clone();
                 for token in &mut tokens {
@@ -126,19 +126,9 @@ fn output_item(item: &Item, opts: &OutputOptions, print: &mut dyn FnMut(&[u8])) 
         }
     };
     if let Some(transform) = &opts.accept {
-        let tokens = tokenize(&original, &opts.delimiter);
+        let tokens = tokenize_decoded_fields(&original, &opts.delimiter);
         let transformed = transform(&tokens, item.index());
-        let decoded;
-        let text = if std::str::from_utf8(&transformed).is_ok() {
-            &transformed
-        } else {
-            decoded = to_chars(&transformed).to_str().into_owned().into_bytes();
-            &decoded
-        };
-        print(crate::tokenizer::strip_last_delimiter(
-            text,
-            &opts.delimiter,
-        ));
+        print(strip_last_delimiter(&transformed, &opts.delimiter));
     } else {
         print(&original);
     }
