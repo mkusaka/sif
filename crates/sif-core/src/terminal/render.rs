@@ -1015,10 +1015,17 @@ fn draw_highlighted(
             .map(|&(_, [_, end])| end)
             .max()
             .unwrap_or(0);
+        // As in fzf, the end of the match is only relative to a part if the line has any color
+        // span. It decides which side of an overlong part is cut.
+        let shifts = if buffer.line_colors.is_empty() {
+            [0; 3]
+        } else {
+            [0, right as i32, left as i32]
+        };
         let width = buffer.parts.trim(
             style,
             parts,
-            [0, right as i32, left as i32],
+            shifts,
             max_width,
             max_end,
             positions.is_some(),

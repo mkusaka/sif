@@ -330,3 +330,21 @@ fn header_line_in_its_own_window_shows_the_first_line_of_the_item() {
         assert!(!screen.contains(hidden), "{screen:?}");
     }
 }
+
+#[test]
+fn an_overlong_middle_without_colors_is_cut_on_the_left() {
+    let (term, output) = terminal(
+        Options {
+            layout: LayoutType::Reverse,
+            freeze_left: 2,
+            ..Options::default()
+        },
+        29,
+        3,
+    );
+    publish(&term, &[b"tab\tseparated\tline"]);
+    let mut screen = Screen::new(29, 3);
+    screen.apply(&draw(&term, &output));
+    // Same cells as fzf.
+    assert_eq!(screen.rows()[2], "> tab     separated..line");
+}
