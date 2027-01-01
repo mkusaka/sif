@@ -162,7 +162,13 @@ fn walker_modes_keep_hidden_files_and_unfollowed_file_symlinks() {
     fs::create_dir(&hidden).unwrap();
     fs::write(hidden.join("file"), []).unwrap();
     fs::write(dir.0.join(".hidden-file"), []).unwrap();
-    fs::write(dir.0.join(OsStr::from_bytes(b"invalid-\xff")), []).unwrap();
+    // Linux filesystems commonly support non-UTF-8 names; APFS rejects them.
+    let file_name = if cfg!(target_os = "linux") {
+        b"name-\xff"
+    } else {
+        b"name-x"
+    };
+    fs::write(dir.0.join(OsStr::from_bytes(file_name)), []).unwrap();
     symlink(".hidden-dir", dir.0.join("dir-link")).unwrap();
     symlink(".hidden-file", dir.0.join("file-link")).unwrap();
     symlink("missing", dir.0.join("broken-link")).unwrap();
@@ -174,7 +180,7 @@ fn walker_modes_keep_hidden_files_and_unfollowed_file_symlinks() {
         b".hidden-file".as_slice(),
         b"broken-link",
         b"file-link",
-        b"invalid-\xff",
+        file_name,
     ]
     .map(|name| dir.0.join(OsStr::from_bytes(name)));
     assert_eq!(walk_files_with(opts, &[], &[&dir.0]), expected);
