@@ -1,0 +1,750 @@
+use std::borrow::Borrow;
+use std::fs::File;
+use std::io;
+use std::os::fd::AsRawFd;
+
+use sif_tui::{
+    BorderShape, ColorPair, HeightFn, LightRenderer, LightWindow, Palette, Renderer, Window,
+    WindowType,
+};
+use sif_util::util::{constrain, string_width_with};
+
+use crate::ansi::extract_color;
+use crate::options::{
+    HeightSpec, InfoStyle, LabelOpts, LayoutType, Options, PreviewOpts, SizeSpec, WindowPosition,
+};
+
+use super::preview::{PaneId, PreviewVariant};
+use super::render::TextMetrics;
+use super::{Config, State, Terminal};
+
+const MIN_WIDTH: i32 = 4;
+const MIN_HEIGHT: i32 = 3;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum WindowId {
+    List,
+    Input,
+    Header,
+    HeaderLines,
+    Footer,
+}
+
+#[derive(Default)]
+pub(super) struct Windows {
+    pub outer_border: Option<LightWindow>,
+    pub list: Option<LightWindow>,
+    pub list_border: Option<LightWindow>,
+    pub input: Option<LightWindow>,
+    pub input_border: Option<LightWindow>,
+    pub header: Option<LightWindow>,
+    pub header_border: Option<LightWindow>,
+    pub header_lines: Option<LightWindow>,
+    pub header_lines_border: Option<LightWindow>,
+    pub footer: Option<LightWindow>,
+    pub footer_border: Option<LightWindow>,
+}
+
+impl Windows {
+    pub fn get(&self, id: WindowId) -> &LightWindow {
+        self.content(id).as_ref().expect("window has been laid out")
+    }
+
+    pub fn get_mut(&mut self, id: WindowId) -> &mut LightWindow {
+        self.content_mut(id)
+            .as_mut()
+            .expect("window has been laid out")
+    }
+
+    fn content(&self, id: WindowId) -> &Option<LightWindow> {
+        match id {
+            WindowId::List => &self.list,
+            WindowId::Input => &self.input,
+            WindowId::Header => &self.header,
+            WindowId::HeaderLines => &self.header_lines,
+            WindowId::Footer => &self.footer,
+        }
+    }
+
+    fn content_mut(&mut self, id: WindowId) -> &mut Option<LightWindow> {
+        match id {
+            WindowId::List => &mut self.list,
+            WindowId::Input => &mut self.input,
+            WindowId::Header => &mut self.header,
+            WindowId::HeaderLines => &mut self.header_lines,
+            WindowId::Footer => &mut self.footer,
+        }
+    }
+
+    pub fn input_id(&self) -> WindowId {
+        if self.input.is_some() {
+            WindowId::Input
+        } else {
+            WindowId::List
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Borders {
+    pub outer: BorderShape,
+    pub list: BorderShape,
+    pub input: BorderShape,
+    pub header: BorderShape,
+    pub header_lines: BorderShape,
+    pub footer: BorderShape,
+    pub width: i32,
+}
+
+impl Borders {
+    pub fn new(opts: &Options, fullscreen: bool, metrics: TextMetrics) -> Self {
+        use BorderShape::{Bottom, Inline, Line, None, Top};
+        let inline_supported =
+            opts.list_border_shape.has_top() && opts.list_border_shape.has_bottom();
+        let resolve = |shape, edge| match shape {
+            Inline if !inline_supported => edge,
+            Line => edge,
+            shape => shape,
+        };
+        Self {
+            outer: match opts.border_shape {
+                Line if fullscreen => None,
+                Line => Top,
+                shape => shape,
+            },
+            list: opts.list_border_shape,
+            input: resolve_input_border_shape(opts.layout, opts.input_border_shape),
+            header: resolve(
+                opts.header_border_shape,
+                if opts.layout == LayoutType::Reverse {
+                    Bottom
+                } else {
+                    Top
+                },
+            ),
+            header_lines: resolve(
+                opts.header_lines_shape,
+                if opts.layout == LayoutType::Default {
+                    Top
+                } else {
+                    Bottom
+                },
+            ),
+            footer: resolve(
+                opts.footer_border_shape,
+                if opts.layout == LayoutType::Reverse {
+                    Top
+                } else {
+                    Bottom
+                },
+            ),
+            width: if opts.unicode {
+                string_width_with("│", metrics.ambiguous)
+            } else {
+                1
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct LayoutState {
+    pub kind: LayoutType,
+    pub margin: [SizeSpec; 4],
+    pub padding: [SizeSpec; 4],
+    pub unicode: bool,
+    pub fullscreen: bool,
+    pub zoomed: bool,
+    pub area_lines: i32,
+    pub area_columns: i32,
+    pub list_row_reserved: bool,
+}
+
+impl LayoutState {
+    pub fn new(opts: &Options) -> Self {
+        Self {
+            kind: opts.layout,
+            margin: opts.margin,
+            padding: opts.padding,
+            unicode: opts.unicode,
+            fullscreen: !opts.height.auto
+                && (opts.height.size == 0.0 || opts.height.percent && opts.height.size == 100.0),
+            zoomed: false,
+            area_lines: 0,
+            area_columns: 0,
+            list_row_reserved: false,
+        }
+    }
+}
+
+/// Stable inputs used by layout calculations, also snapshotted once for the
+/// adaptive-height callback (which cannot borrow the renderer or the state).
+pub(super) struct LayoutMeasure<P> {
+    pub layout: LayoutState,
+    pub borders: Borders,
+    pub primary: P,
+    pub has_previewer: bool,
+    pub inputless: bool,
+    pub info_style: InfoStyle,
+    pub separator_auto: bool,
+    pub separator_len: i32,
+    pub scrollbar: bool,
+    pub header_visible: bool,
+    pub header_first: bool,
+    pub header_lines: i32,
+    pub header0_lines: i32,
+    pub footer_lines: i32,
+    pub needs_list_row: bool,
+}
+
+pub(super) struct Labels {
+    pub outer: BorderLabel,
+    pub list: BorderLabel,
+    pub input: BorderLabel,
+    pub header: BorderLabel,
+    pub footer: BorderLabel,
+}
+
+impl Labels {
+    pub fn new(opts: &Options, palette: &Palette, metrics: TextMetrics) -> Self {
+        let make = |opts: &LabelOpts, color| BorderLabel::new(opts.clone(), color, metrics);
+        Self {
+            outer: make(&opts.border_label, palette.col_border_label),
+            list: make(&opts.list_label, palette.col_list_label),
+            input: make(&opts.input_label, palette.col_input_label),
+            header: make(&opts.header_label, palette.col_header_label),
+            footer: make(&opts.footer_label, palette.col_footer_label),
+        }
+    }
+}
+
+pub(super) struct BorderLabel {
+    pub opts: LabelOpts,
+    pub printer: Option<LabelPrinter>,
+}
+
+impl BorderLabel {
+    pub fn new(opts: LabelOpts, color: ColorPair, metrics: TextMetrics) -> Self {
+        let printer = ansi_label_printer(opts.label.as_bytes(), color, false, metrics);
+        Self { opts, printer }
+    }
+}
+
+pub(super) struct LabelPrinter {
+    pub text: Vec<u8>,
+    pub runes: Vec<char>,
+    pub offsets: Vec<crate::AnsiOffset>,
+    pub color: ColorPair,
+    pub fill: bool,
+    pub width: i32,
+    pub plain: bool,
+}
+
+pub(super) fn ansi_label_printer(
+    text: &[u8],
+    color: ColorPair,
+    fill: bool,
+    metrics: TextMetrics,
+) -> Option<LabelPrinter> {
+    let text = text.split(|&b| b == b'\n').next().unwrap_or_default();
+    let (text, offsets, _) = extract_color(text, None, None);
+    let plain = offsets.is_empty() && !text.contains(&b'\t');
+    let width = if plain {
+        string_width_with(&text, metrics.ambiguous)
+    } else {
+        metrics.display_width_with_prefix(&text, 0)
+    };
+    (width > 0).then(|| LabelPrinter {
+        runes: text
+            .utf8_chunks()
+            .flat_map(|chunk| {
+                chunk
+                    .valid()
+                    .chars()
+                    .chain(std::iter::repeat_n('\u{fffd}', chunk.invalid().len()))
+            })
+            .collect(),
+        text: text.into_owned(),
+        offsets,
+        color,
+        fill,
+        width,
+        plain,
+    })
+}
+
+impl LabelPrinter {
+    pub fn draw(
+        &self,
+        renderer: &mut LightRenderer,
+        window: &mut LightWindow,
+        metrics: TextMetrics,
+        ellipsis: &str,
+        limit: i32,
+    ) {
+        todo!("ansiLabelPrinter.printFn")
+    }
+}
+
+pub(super) fn border_lines(shape: BorderShape) -> i32 {
+    i32::from(shape.has_top()) + i32::from(shape.has_bottom())
+}
+
+pub(super) fn border_columns(shape: BorderShape, border_width: i32) -> i32 {
+    (1 + border_width) * (i32::from(shape.has_left()) + i32::from(shape.has_right()))
+}
+
+pub(super) fn resolve_input_border_shape(layout: LayoutType, shape: BorderShape) -> BorderShape {
+    match shape {
+        BorderShape::Line if layout == LayoutType::Reverse => BorderShape::Bottom,
+        BorderShape::Line => BorderShape::Top,
+        _ => shape,
+    }
+}
+
+pub(super) fn input_border_faces_list(layout: LayoutType, shape: BorderShape) -> bool {
+    let shape = resolve_input_border_shape(layout, shape);
+    if layout == LayoutType::Reverse {
+        shape.has_bottom()
+    } else {
+        shape.has_top()
+    }
+}
+
+fn no_separator_for(style: InfoStyle, separator: bool) -> bool {
+    match style {
+        InfoStyle::Inline => true,
+        InfoStyle::Hidden | InfoStyle::InlineRight => !separator,
+        InfoStyle::Default | InfoStyle::Right => false,
+    }
+}
+
+pub(super) fn evaluate_height(height: HeightSpec, min_height: i32, term_height: i32) -> i32 {
+    if height.percent {
+        let size = if height.inverse {
+            100.0 - height.size
+        } else {
+            height.size
+        };
+        ((size * f64::from(term_height) / 100.0) as i32).max(min_height)
+    } else if height.inverse {
+        (f64::from(term_height) - height.size) as i32
+    } else {
+        height.size as i32
+    }
+}
+
+pub(super) fn initial_height_fn(
+    opts: &Options,
+    primary_previewer: bool,
+    fullscreen: bool,
+) -> HeightFn {
+    if fullscreen {
+        return Box::new(|height| height);
+    }
+    let (height, min_height) = (opts.height, opts.min_height);
+    let mut effective_min = MIN_HEIGHT + border_lines(opts.border_shape);
+    if primary_previewer && opts.preview.above_or_below() {
+        effective_min += 1 + border_lines(opts.preview.border(opts.layout));
+    }
+    let sep = opts.separator.as_ref().map_or_else(
+        || !input_border_faces_list(opts.layout, opts.input_border_shape),
+        |separator| !separator.is_empty(),
+    );
+    if opts.inputless || no_separator_for(opts.info_style, sep) {
+        effective_min -= 1;
+    }
+    Box::new(move |limit| limit.min(evaluate_height(height, min_height, limit).max(effective_min)))
+}
+
+pub(super) fn calculate_size(base: i32, size: SizeSpec, occupied: i32, min_size: i32) -> i32 {
+    let max_size = (base - occupied).max(min_size);
+    let size = if size.percent {
+        (f64::from(base) * 0.01 * size.size) as i32
+    } else {
+        size.size as i32 + min_size - 1
+    };
+    constrain(size, min_size, max_size)
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct LayoutSize {
+    pub margin: [i32; 4],
+    pub padding: [i32; 4],
+    pub width: i32,
+    pub height: i32,
+    pub min_list_height: i32,
+    pub min_preview_height: i32,
+}
+
+impl<P: Borrow<PreviewOpts>> LayoutMeasure<P> {
+    pub fn primary_opts(&self) -> &PreviewOpts {
+        self.primary.borrow()
+    }
+    fn visible_header_lines(&self) -> i32 {
+        if self.header_visible {
+            self.header0_lines + self.header_lines
+        } else {
+            0
+        }
+    }
+
+    fn extra_lines(&self, active: Option<&PreviewOpts>) -> i32 {
+        todo!("extraLines")
+    }
+
+    pub fn adaptive_height(&self, width: i32, items: i32, limit: i32) -> i32 {
+        todo!("adaptiveHeight")
+    }
+
+    pub fn separator_length(&self, active: Option<&PreviewOpts>) -> i32 {
+        if self.separator_auto && self.separated_by_border(active) {
+            0
+        } else {
+            self.separator_len
+        }
+    }
+
+    pub fn separated_by_border(&self, active: Option<&PreviewOpts>) -> bool {
+        todo!("separatedByBorder")
+    }
+
+    pub fn border_facing_input(&self, shape: BorderShape) -> bool {
+        shape == BorderShape::Inline
+            || if self.layout.kind == LayoutType::Reverse {
+                shape.has_top()
+            } else {
+                shape.has_bottom()
+            }
+    }
+
+    pub fn min_preview_size(&self, opts: &PreviewOpts) -> (i32, i32) {
+        let border = opts.border(self.layout.kind);
+        let bar = matches!(opts.position, WindowPosition::Left | WindowPosition::Right)
+            && self.scrollbar
+            && !border.has_right();
+        (
+            1 + border_columns(border, self.borders.width) + i32::from(bar),
+            1 + border_lines(border),
+        )
+    }
+
+    pub fn input_height(&self, active: Option<&PreviewOpts>) -> i32 {
+        if self.inputless {
+            0
+        } else {
+            2 + border_lines(self.borders.input)
+                - i32::from(no_separator_for(
+                    self.info_style,
+                    self.separator_length(active) > 0,
+                ))
+        }
+    }
+
+    pub fn compute_preview_size(
+        &self,
+        opts: &PreviewOpts,
+        size: SizeSpec,
+        layout: LayoutSize,
+    ) -> (i32, i32) {
+        if opts.above_or_below() {
+            return (
+                calculate_size(
+                    layout.height,
+                    size,
+                    layout.min_list_height,
+                    layout.min_preview_height,
+                ),
+                layout.min_preview_height,
+            );
+        }
+        let (minimum, _) = self.min_preview_size(opts);
+        let min_list_width = MIN_WIDTH
+            + 2 * i32::from(self.borders.list.has_left())
+            + i32::from(self.borders.list.has_right());
+        (
+            calculate_size(layout.width, size, min_list_width, minimum),
+            minimum,
+        )
+    }
+
+    pub fn fit_layout(
+        &self,
+        screen_width: i32,
+        screen_height: i32,
+        preview: Option<&PreviewOpts>,
+        input_height: i32,
+        reserve_list_row: bool,
+    ) -> LayoutSize {
+        todo!("fitLayout")
+    }
+
+    pub fn window_layout(
+        &self,
+        width: i32,
+        height: i32,
+        with_preview: bool,
+    ) -> (PreviewVariant, LayoutSize) {
+        todo!("windowLayout")
+    }
+
+    pub fn has_header_window(&self) -> bool {
+        if !self.header_visible {
+            return false;
+        }
+        if self.has_header_lines_window() {
+            return self.header0_lines > 0;
+        }
+        if self.borders.header.visible() || self.header_first {
+            return self.header0_lines + self.header_lines > 0;
+        }
+        self.borders.input.visible()
+    }
+
+    pub fn has_header_lines_window(&self) -> bool {
+        self.determine_header_lines_shape().0
+    }
+
+    pub fn determine_header_lines_shape(&self) -> (bool, BorderShape) {
+        todo!("determineHeaderLinesShape")
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum InlineRole {
+    Header,
+    HeaderLines,
+    Footer,
+}
+
+struct InlineSlot {
+    role: InlineRole,
+    window_type: WindowType,
+    content_lines: i32,
+}
+
+impl State {
+    pub fn measure_layout(&self) -> LayoutMeasure<&PreviewOpts> {
+        LayoutMeasure {
+            layout: self.layout,
+            borders: self.borders,
+            primary: &self.previews.primary().opts,
+            has_previewer: self.previews.primary().has_previewer(),
+            inputless: self.input.inputless,
+            info_style: self.info.style,
+            separator_auto: self.decorations.separator_auto,
+            separator_len: self
+                .decorations
+                .separator
+                .as_ref()
+                .map_or(0, |label| label.width),
+            scrollbar: !self.decorations.scrollbar.is_empty(),
+            header_visible: self.sections.header_visible,
+            header_first: self.sections.header_first,
+            header_lines: self.sections.header_lines as i32,
+            header0_lines: self.sections.header0.len() as i32,
+            footer_lines: self.sections.footer.len() as i32,
+            needs_list_row: self.needs_list_row(),
+        }
+    }
+
+    pub fn adaptive_height_fn(&self, tty: &File, items: i32) -> io::Result<HeightFn> {
+        let LayoutMeasure {
+            layout,
+            borders,
+            primary,
+            has_previewer,
+            inputless,
+            info_style,
+            separator_auto,
+            separator_len,
+            scrollbar,
+            header_visible,
+            header_first,
+            header_lines,
+            header0_lines,
+            footer_lines,
+            needs_list_row,
+        } = self.measure_layout();
+        let measure = LayoutMeasure {
+            layout,
+            borders,
+            primary: primary.clone(),
+            has_previewer,
+            inputless,
+            info_style,
+            separator_auto,
+            separator_len,
+            scrollbar,
+            header_visible,
+            header_first,
+            header_lines,
+            header0_lines,
+            footer_lines,
+            needs_list_row,
+        };
+        let tty = tty.try_clone()?;
+        let width = self.renderer.max_x();
+        Ok(Box::new(move |limit| {
+            let width =
+                sif_tui::light_unix::size(tty.as_raw_fd()).map_or(width, |size| size.columns);
+            measure.adaptive_height(width, items, limit)
+        }))
+    }
+
+    pub fn visible_header_lines(&self) -> i32 {
+        self.measure_layout().visible_header_lines()
+    }
+
+    pub fn visible_header_lines_in_list(&self) -> i32 {
+        if self.windows.header.is_some() || self.windows.header_lines.is_some() {
+            0
+        } else {
+            self.visible_header_lines()
+        }
+    }
+
+    pub fn visible_input_lines_in_list(&self) -> i32 {
+        if self.windows.input.is_some() || self.input.inputless {
+            0
+        } else if self.no_separator_line() {
+            1
+        } else {
+            2
+        }
+    }
+
+    pub fn no_separator_line(&self) -> bool {
+        self.input.inputless
+            || no_separator_for(
+                self.info.style,
+                self.separator_length(Some(self.previews.primary().active_opts())) > 0,
+            )
+    }
+
+    pub fn separator_length(&self, active: Option<&PreviewOpts>) -> i32 {
+        self.measure_layout().separator_length(active)
+    }
+
+    pub fn needs_list_row(&self) -> bool {
+        self.info.reading || self.info.count > 0
+    }
+
+    pub fn force_rerender_list(&mut self) {
+        self.list_cache.prev_lines.fill(Default::default());
+    }
+
+    fn inline_meta_for(&self, role: InlineRole) -> (bool, WindowType, bool) {
+        match role {
+            InlineRole::Header => (
+                self.layout.kind == LayoutType::Reverse,
+                WindowType::Header,
+                false,
+            ),
+            InlineRole::HeaderLines => (
+                self.layout.kind != LayoutType::Default,
+                WindowType::Header,
+                true,
+            ),
+            InlineRole::Footer => (
+                self.layout.kind != LayoutType::Reverse,
+                WindowType::Footer,
+                self.layout.kind != LayoutType::ReverseList,
+            ),
+        }
+    }
+
+    fn place_inline_section(&mut self, window: LightWindow, role: InlineRole) {
+        let slot = match role {
+            InlineRole::Header => &mut self.windows.header,
+            InlineRole::HeaderLines => &mut self.windows.header_lines,
+            InlineRole::Footer => &mut self.windows.footer,
+        };
+        *slot = Some(window);
+    }
+
+    fn place_inline_stack(&mut self, slots: &[InlineSlot], start_row: i32, on_top: bool) {
+        todo!("placeInlineStack")
+    }
+
+    pub fn resize_windows(
+        &mut self,
+        config: &Config,
+        changing: Option<PaneId>,
+        redraw_border: bool,
+    ) {
+        todo!("resizeWindows")
+    }
+}
+
+impl Terminal {
+    pub fn max_fit_and_pad(&self) -> (i32, i32) {
+        let state = self.0.state.lock().unwrap();
+        let screen_height = state.renderer.max_y();
+        let measure = state.measure_layout();
+        let (variant, layout) = measure.window_layout(
+            state.renderer.max_x(),
+            screen_height,
+            state.need_preview_window(),
+        );
+        let opts = state.previews.primary().opts_for(variant);
+        (
+            layout.height - measure.extra_lines(Some(opts)),
+            screen_height - layout.height,
+        )
+    }
+}
+
+pub(super) fn print_label_at(
+    renderer: &mut LightRenderer,
+    window: &mut LightWindow,
+    label: &BorderLabel,
+    metrics: TextMetrics,
+    ellipsis: &str,
+    row: i32,
+) {
+    let Some(printer) = &label.printer else {
+        return;
+    };
+    if window.height() == 0 {
+        return;
+    }
+    let width = window.width();
+    let col = match label.opts.column {
+        0 => (width - printer.width) / 2,
+        n if n < 0 => width + n + 1 - printer.width,
+        n => (n - 1).min(width - printer.width),
+    }
+    .max(0);
+    window.move_to(renderer, row, col);
+    printer.draw(renderer, window, metrics, ellipsis, width);
+}
+
+pub(super) fn print_label(
+    renderer: &mut LightRenderer,
+    window: Option<&mut LightWindow>,
+    label: &BorderLabel,
+    metrics: TextMetrics,
+    ellipsis: &str,
+    border_shape: BorderShape,
+    redraw_border: bool,
+) {
+    let Some(window) = window else {
+        return;
+    };
+    if window.height() == 0
+        || border_shape == BorderShape::Undefined
+        || !(border_shape.has_top() || border_shape.has_bottom())
+    {
+        return;
+    }
+    if redraw_border {
+        window.draw_h_border(renderer);
+    }
+    let row = if !border_shape.has_top() || label.opts.bottom && border_shape.has_bottom() {
+        window.height() - 1
+    } else {
+        0
+    };
+    print_label_at(renderer, window, label, metrics, ellipsis, row);
+}

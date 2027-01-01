@@ -88,7 +88,7 @@ pub(crate) fn restore(fd: RawFd, term: &libc::termios) -> io::Result<()> {
     }
 }
 
-pub(crate) fn size(fd: RawFd) -> io::Result<TermSize> {
+pub fn size(fd: RawFd) -> io::Result<TermSize> {
     let mut ws = std::mem::MaybeUninit::<libc::winsize>::uninit();
     // SAFETY: TIOCGWINSZ writes a winsize into the provided pointer on success.
     if unsafe { libc::ioctl(fd, libc::TIOCGWINSZ, ws.as_mut_ptr()) } != 0 {
