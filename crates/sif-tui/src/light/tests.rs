@@ -3,7 +3,7 @@ use std::os::{fd::OwnedFd, unix::net::UnixStream};
 
 pub(super) fn terminal(mouse: bool, fullscreen: bool) -> (LightRenderer, LightInput, UnixStream) {
     let (tty, peer) = UnixStream::pair().unwrap();
-    let (r, input) = LightRenderer::with_output(
+    let (r, mut input) = LightRenderer::with_output(
         File::from(OwnedFd::from(tty)),
         Box::new(io::sink()),
         EMPTY_THEME,
@@ -14,6 +14,7 @@ pub(super) fn terminal(mouse: bool, fullscreen: bool) -> (LightRenderer, LightIn
         fullscreen,
         Box::new(|h| h),
     );
+    input.esc_delay = super::input::DEFAULT_ESC_DELAY;
     (r, input, peer)
 }
 
@@ -42,8 +43,7 @@ impl Capture {
 #[test]
 fn light_renderer_sgr_deduplication() {
     let (mut r, _, _) = terminal(false, true);
-    r.width = 80;
-    r.height = 24;
+    r.dimensions.set((80, 24));
     r.theme.list_fg = ColorAttr::plain(Color::DEFAULT);
     r.theme.list_bg = ColorAttr::plain(Color::DEFAULT);
     let capture = Capture::attach(&r);
@@ -111,5 +111,118 @@ fn light_renderer_zoom() {
     assert_eq!(
         capture.written(),
         frame("\x1b[3A\r\x1b[0m") + "\x1b[?1049h" + &frame("\x1b[H") + "\x1b[?1049l"
+    );
+}
+
+/// Compare the renderer-owned portions of the Go binary's PTY session:
+/// startup queries, reserving a six-line region, and cleanup from row five.
+#[test]
+fn pty_startup_and_close_match_go() {
+    struct ReplyingPty {
+        capture: Capture,
+        master: File,
+    }
+    impl Write for ReplyingPty {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if memchr::memmem::find(bytes, b"\x1b[6n").is_some() {
+                self.master.write_all(
+                    if memchr::memmem::find(bytes, b"\x1b[?2004$p").is_some() {
+                        b"\x1b[5;1R\x1b[?2004;2$y\x1b[5;1R"
+                    } else {
+                        b"\x1b[5;1R"
+                    },
+                )?;
+            }
+            self.capture.write(bytes)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let (mut master, slave) = unix::open_test_pty(24, 80).unwrap();
+    let inspector = slave.try_clone().unwrap();
+    let orig = unix::termios(inspector.as_raw_fd()).unwrap();
+    let capture = Capture::default();
+    let (mut r, mut input) = LightRenderer::with_output(
+        slave,
+        Box::new(ReplyingPty {
+            capture: capture.clone(),
+            master: master.try_clone().unwrap(),
+        }),
+        EMPTY_THEME,
+        Palette::default(),
+        false,
+        8,
+        true,
+        false,
+        Box::new(|_| 6),
+    );
+    r.init(&mut input).unwrap();
+    let startup = if std::env::var("TERM_PROGRAM").as_deref() == Ok("Apple_Terminal") {
+        "\x1b[6n"
+    } else {
+        "\x1b[6n\x1b[?2004$p\x1b[6n"
+    };
+    assert_eq!(
+        capture.written(),
+        format!("\x1b[?2026h\x1b[?7l\x1b[?25l{startup}\x1b[0m\x1b[?25h\x1b[?7h\x1b[?2026l")
+    );
+    assert_eq!((r.max_x(), r.max_y()), (80, 6));
+    let raw = unix::termios(inspector.as_raw_fd()).unwrap();
+    assert_eq!(raw.c_lflag & (libc::ICANON | libc::ISIG | libc::ECHO), 0);
+    r.move_to(5, 2);
+    r.refresh_windows(&[]);
+    assert!(
+        capture
+            .written()
+            .contains("\x1b[J\n\n\n\n\n\x1b[5A\x1b[G\x1b[?2004h\x1b[K")
+    );
+    master.write_all(b"\x03").unwrap();
+    assert_eq!(input.get_char(false), EventType::CtrlC.as_event());
+    r.close();
+    assert!(capture.written().ends_with(
+        "\x1b[?2026h\x1b[?7l\x1b[?25l\x1b[5A\r\x1b[J\x1b[?2004l\x1b[?25h\x1b[?7h\x1b[?2026l"
+    ));
+    let restored = unix::termios(inspector.as_raw_fd()).unwrap();
+    // Darwin sets PENDIN when switching back to canonical mode. It is a
+    // kernel-managed flag and clears when the next input is processed.
+    #[cfg(target_os = "macos")]
+    let local = |flags| flags & !libc::PENDIN;
+    #[cfg(not(target_os = "macos"))]
+    let local = |flags| flags;
+    assert_eq!(
+        (
+            restored.c_iflag,
+            restored.c_oflag,
+            restored.c_cflag,
+            local(restored.c_lflag),
+            restored.c_cc
+        ),
+        (
+            orig.c_iflag,
+            orig.c_oflag,
+            orig.c_cflag,
+            local(orig.c_lflag),
+            orig.c_cc
+        )
+    );
+}
+
+#[test]
+fn print_cleanses_escape_bytes_before_decoding() {
+    let (mut r, _, _) = terminal(false, true);
+    let mut w = r.new_window(
+        0,
+        0,
+        40,
+        4,
+        WindowType::Base,
+        make_border_style(BorderShape::None, true),
+        false,
+    );
+    w.print(&mut r, b"\xc3\x1b\xa9\xff\r\n");
+    assert_eq!(
+        r.queued,
+        "\x1b[0mé\x1b[2m␍\x1b[0m\x1b[2m␊\x1b[0m".as_bytes()
     );
 }
