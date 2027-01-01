@@ -4,6 +4,7 @@ pub mod atexit;
 pub mod chars;
 pub mod concurrent_set;
 pub mod eventbox;
+mod kernels;
 pub mod util;
 #[cfg(unix)]
 pub mod util_unix;

@@ -116,7 +116,14 @@ fn serves_get_and_posts_bytes_over_tcp() {
         [vec![0xff]]
     );
     drop(listener);
-    assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
+    // A test that is forking a child right now can hold a copy of the socket until the child's exec.
+    let closed = (0..100).any(|_| {
+        TcpStream::connect(("127.0.0.1", port)).is_err() || {
+            std::thread::sleep(Duration::from_millis(20));
+            false
+        }
+    });
+    assert!(closed, "the port is still open");
 }
 
 #[test]

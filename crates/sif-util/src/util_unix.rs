@@ -240,11 +240,35 @@ fn executable(path: &Path) -> io::Result<()> {
     if code == 0 {
         return Ok(());
     }
-    let err = io::Error::last_os_error();
+    executable_fallback(io::Error::last_os_error(), metadata.permissions().mode())
+}
+
+fn executable_fallback(err: io::Error, mode: u32) -> io::Result<()> {
     match err.raw_os_error() {
-        Some(libc::ENOSYS | libc::EPERM) if metadata.permissions().mode() & 0o111 != 0 => Ok(()),
+        Some(libc::ENOSYS | libc::EPERM) if mode & 0o111 != 0 => Ok(()),
         Some(libc::ENOSYS | libc::EPERM) => Err(io::Error::from(io::ErrorKind::PermissionDenied)),
         _ => Err(err),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn executable_fallback_only_checks_mode_for_unsupported_access() {
+    // Simulate faccessat being unavailable or blocked by seccomp, without
+    // depending on the kernel, sandbox, running user, or process environment.
+    for code in [libc::ENOSYS, libc::EPERM] {
+        for mode in [0o644, 0o600, 0o000] {
+            let err = executable_fallback(io::Error::from_raw_os_error(code), mode).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+            assert_eq!(err.raw_os_error(), None);
+        }
+        for mode in [0o100, 0o010, 0o001, 0o755] {
+            assert!(executable_fallback(io::Error::from_raw_os_error(code), mode).is_ok());
+        }
+    }
+    for code in [libc::EACCES, libc::ENOENT, libc::EIO] {
+        let err = executable_fallback(io::Error::from_raw_os_error(code), 0o755).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(code));
     }
 }
 
@@ -324,6 +348,13 @@ fn shell_words(input: &str) -> Option<Vec<String>> {
         args.push(word);
     }
     Some(args)
+}
+
+#[cfg(test)]
+#[test]
+fn shell_words_keeps_backticks_literal_within_other_quoting() {
+    let parsed = shell_words(r#"sh 'a`b' "c`d" $(e`f)"#).unwrap();
+    assert_eq!(parsed, ["sh", "a`b", "c`d", "$(e`f)"]);
 }
 
 /// Kill the process group of a live child started with `setpgid = true`.

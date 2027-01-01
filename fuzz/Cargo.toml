@@ -1,0 +1,38 @@
+[package]
+name = "sif-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+sif-algo = { path = "../crates/sif-algo" }
+sif-util = { path = "../crates/sif-util" }
+unicode-segmentation = "=1.10.1"
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "matchers"
+path = "fuzz_targets/matchers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "chars"
+path = "fuzz_targets/chars.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "width"
+path = "fuzz_targets/width.rs"
+test = false
+doc = false
+bench = false
