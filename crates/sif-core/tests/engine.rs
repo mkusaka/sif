@@ -220,3 +220,19 @@ fn same_items_needs_the_same_order_and_revision() {
     assert!(list(&[7, 8], old).same_items(&pass(false, 7)));
     assert!(!pass(false, 7).same_items(&list(&[0, 1], old)));
 }
+
+#[test]
+fn only_short_results_are_cached() {
+    let full = chunk(0, CHUNK_SIZE);
+    let chunks: Chunks = vec![full; 98].into();
+    let of = |count| {
+        Merger::pass(
+            chunks.clone(),
+            false,
+            Revision::default(),
+            98 * CHUNK_SIZE - count,
+        )
+    };
+    assert!(of(0).cacheable() && of(99_999).cacheable());
+    assert!(!of(100_000).cacheable() && !of(100_001).cacheable());
+}
