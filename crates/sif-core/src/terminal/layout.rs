@@ -18,6 +18,7 @@ use crate::options::{
 use super::preview::{PaneId, PreviewVariant};
 use crate::result::{ColorOffset, color_offsets};
 
+use super::preview_render::ScrollPlaceholders;
 use super::render::{TextMetrics, decode_runes, print_colored_string};
 use super::{Config, State, Terminal};
 
@@ -1045,7 +1046,662 @@ impl State {
         changing: Option<PaneId>,
         redraw_border: bool,
     ) {
-        todo!("resizeWindows")
+        self.clear_num_lines_cache();
+        let (screen_width, screen_height) = (self.renderer.max_x(), self.renderer.max_y());
+        let need_preview = self.need_preview_window();
+        let primary = self.previews.primary();
+        let (mut variant, mut layout) = self.measure_layout().window_layout(
+            screen_width,
+            screen_height,
+            need_preview || primary.forced,
+        );
+        if primary.forced && primary.opts_for(variant).hidden {
+            if changing == Some(PaneId::Primary) {
+                // Only a one-off preview action can override hidden.
+                self.previews[PaneId::Primary].forced = false;
+                if !need_preview {
+                    (variant, layout) =
+                        self.measure_layout()
+                            .window_layout(screen_width, screen_height, false);
+                }
+            } else {
+                let primary = &mut self.previews[PaneId::Primary];
+                let opts = match variant {
+                    PreviewVariant::Main => &mut primary.opts,
+                    PreviewVariant::Alternative => primary.opts.alternative.as_deref_mut().unwrap(),
+                };
+                if variant == PreviewVariant::Alternative {
+                    opts.restore_hidden = true;
+                }
+                // Revealing a 'next' preview can replace the separator and
+                // change both the threshold and the effective margins.
+                opts.hidden = false;
+                (variant, layout) =
+                    self.measure_layout()
+                        .window_layout(screen_width, screen_height, true);
+            }
+        }
+
+        let mut redraw_border = redraw_border;
+        let unicode = self.layout.unicode;
+        let no_border = make_border_style(BorderShape::None, unicode);
+        if !redraw_border
+            && self.windows.list.is_some()
+            && (layout.width != self.layout.area_columns || layout.height != self.layout.area_lines)
+        {
+            // Erase the old frame, including rows now outside the border.
+            self.renderer
+                .new_window(
+                    0,
+                    0,
+                    screen_width,
+                    screen_height,
+                    WindowType::Base,
+                    no_border,
+                    false,
+                )
+                .erase(&mut self.renderer);
+            redraw_border = true;
+        }
+        self.list_cache.prev_lines = vec![Default::default(); screen_height.max(1) as usize];
+        self.last_list_height = -1;
+        self.windows = Windows {
+            outer_border: if redraw_border {
+                None
+            } else {
+                self.windows.outer_border.take()
+            },
+            ..Windows::default()
+        };
+        for pane in self.previews.iter_mut() {
+            pane.border = None;
+            pane.window = None;
+            pane.rendered.version = 0;
+        }
+
+        let Borders {
+            outer,
+            list,
+            input,
+            header,
+            footer,
+            width: bw,
+            ..
+        } = self.borders;
+        let side = 1 + bw;
+        let [top, right, bottom, left] = layout.margin;
+        if self.windows.outer_border.is_none() && outer.visible() {
+            self.windows.outer_border = Some(self.renderer.new_window(
+                top - i32::from(outer.has_top()),
+                left - side * i32::from(outer.has_left()),
+                screen_width - right - left + border_columns(outer, bw),
+                screen_height - top - bottom + border_lines(outer),
+                WindowType::Base,
+                make_border_style(outer, unicode),
+                true,
+            ));
+        }
+        let top = top + layout.padding[0];
+        let left = left + layout.padding[3];
+        let (mut width, height) = (layout.width, layout.height);
+        self.layout.area_lines = height;
+        self.layout.area_columns = width;
+
+        let measure = self.measure_layout();
+        let opts = self.previews.primary().opts_for(variant);
+        let position = opts.position;
+        let kind = self.layout.kind;
+        let header_first = self.sections.header_first;
+        let visible_header = measure.visible_header_lines();
+        let has_header = measure.has_header_window();
+        let has_footer = measure.footer_lines > 0;
+        let (has_header_lines, header_lines_shape) = measure.determine_header_lines_shape();
+        let has_input = !measure.inputless
+            && (input.visible()
+                || has_header
+                || has_header_lines
+                || position == WindowPosition::Next);
+        let input_height = if has_input {
+            constrain(measure.input_height(Some(opts)), 0, height)
+        } else {
+            0
+        };
+        let mut shift = if kind == LayoutType::Reverse {
+            input_height
+        } else {
+            0
+        };
+        let mut shrink = input_height;
+        let mut available = height - layout.min_list_height - layout.min_preview_height;
+        let mut inline_top = Vec::new();
+        let mut inline_bottom = Vec::new();
+        let mut add_inline = |available: &mut i32, lines, role| {
+            let (on_top, window_type, inner) = self.inline_meta_for(role);
+            // A section needs at least one content row and its divider.
+            let content_lines = if *available < 2 {
+                0
+            } else {
+                let lines = constrain(lines, 1, *available - 1);
+                *available -= lines + 1;
+                lines
+            };
+            let slot = InlineSlot {
+                role,
+                window_type,
+                content_lines,
+            };
+            let target = if on_top {
+                &mut inline_top
+            } else {
+                &mut inline_bottom
+            };
+            if inner {
+                target.push(slot);
+            } else {
+                target.insert(0, slot);
+            }
+        };
+        let mut header_height = 0;
+        if has_header {
+            let lines = visible_header
+                - if has_header_lines {
+                    measure.header_lines
+                } else {
+                    0
+                };
+            if header == BorderShape::Inline {
+                add_inline(&mut available, lines, InlineRole::Header);
+            } else {
+                header_height = constrain(border_lines(header) + lines, 0, available);
+                shrink += header_height;
+                if kind == LayoutType::Reverse {
+                    shift += header_height;
+                }
+                available -= header_height;
+            }
+        }
+        let mut header_lines_height = 0;
+        if has_header_lines {
+            if header_lines_shape == BorderShape::Inline {
+                add_inline(
+                    &mut available,
+                    measure.header_lines,
+                    InlineRole::HeaderLines,
+                );
+            } else {
+                header_lines_height = constrain(
+                    border_lines(header_lines_shape) + measure.header_lines,
+                    0,
+                    available,
+                );
+                shrink += header_lines_height;
+                if kind != LayoutType::Default {
+                    shift += header_lines_height;
+                }
+                available -= header_lines_height;
+            }
+        }
+        let mut footer_height = 0;
+        if has_footer {
+            if footer == BorderShape::Inline {
+                add_inline(&mut available, measure.footer_lines, InlineRole::Footer);
+            } else {
+                footer_height =
+                    constrain(border_lines(footer) + measure.footer_lines, 0, available);
+                shrink += footer_height;
+                if kind != LayoutType::Reverse {
+                    shift += footer_height;
+                }
+                available -= footer_height;
+            }
+        }
+        let inline_lines = |slots: &[InlineSlot]| {
+            slots
+                .iter()
+                .filter(|slot| slot.content_lines > 0)
+                .map(|slot| slot.content_lines + 1)
+                .sum::<i32>()
+        };
+        let (inline_top_lines, inline_bottom_lines) =
+            (inline_lines(&inline_top), inline_lines(&inline_bottom));
+
+        // The list uses a one-column allowance on its right for the scrollbar.
+        let has_list_border = list.visible();
+        let list_left = 2 * i32::from(list.has_left());
+        let mut inner_width = width - list_left - i32::from(list.has_right());
+        let mut stick_right = outer.has_right()
+            && !list.has_right()
+            && !input.has_right()
+            && (!self.sections.header_visible || !header.has_right() || visible_header == 0);
+        let separate_header = has_header && header != BorderShape::Inline;
+        let separate_header_lines = has_header_lines && header_lines_shape != BorderShape::Inline;
+        // With 'next', the input moves past the preview band while the list
+        // has the same geometry as an up/down preview of that size.
+        let input_top = |top, bottom, next_size| {
+            if (separate_header || separate_header_lines) && header_first {
+                let between = if has_header && has_header_lines {
+                    header_lines_height
+                } else {
+                    0
+                };
+                return match kind {
+                    LayoutType::Default => bottom + next_size + between,
+                    LayoutType::Reverse => top - input_height - next_size - between,
+                    LayoutType::ReverseList => bottom + next_size,
+                };
+            }
+            match kind {
+                LayoutType::Default => bottom + header_height + header_lines_height + next_size,
+                LayoutType::Reverse => top - shrink + footer_height - next_size,
+                LayoutType::ReverseList => bottom + header_height + next_size,
+            }
+        };
+
+        let (mut list_y, mut list_x, mut list_width, mut list_height) = (top, left, width, height);
+        let (mut next_size, mut left_gap) = (0, 0);
+        let mut preview_geometry = None;
+        let primary = self.previews.primary();
+        if (need_preview || primary.forced) && opts.size.size > 0.0 && !opts.hidden {
+            let size = if opts.drag_size > 0 {
+                SizeSpec {
+                    size: f64::from(opts.drag_size),
+                    percent: false,
+                }
+            } else {
+                opts.size
+            };
+            let (mut span, minimum) = measure.compute_preview_size(opts, size, layout);
+            let preview_border = opts.border(kind);
+            if opts.above_or_below() {
+                stick_right &= !preview_border.has_right();
+                span = constrain(span, minimum, minimum + available);
+            }
+            match position {
+                WindowPosition::Left => {
+                    stick_right = outer.has_right() && !has_list_border;
+                    list_x += span;
+                    list_width -= span;
+                    inner_width -= span;
+                    left_gap = i32::from(!has_list_border);
+                    preview_geometry = Some((top, left, span, height));
+                }
+                WindowPosition::Right => {
+                    stick_right = outer.has_right() && !preview_border.has_right();
+                    list_width -= span;
+                    inner_width -= span;
+                    preview_geometry = Some((
+                        top,
+                        left + width - span + i32::from(stick_right),
+                        span,
+                        height,
+                    ));
+                }
+                WindowPosition::Up | WindowPosition::Down | WindowPosition::Next => {
+                    if position == WindowPosition::Up
+                        || position == WindowPosition::Next && kind == LayoutType::Reverse
+                    {
+                        list_y += span;
+                    }
+                    list_height -= span;
+                    let mut preview_y = if position == WindowPosition::Up {
+                        top
+                    } else {
+                        top + height - span
+                    };
+                    if position == WindowPosition::Next {
+                        next_size = span;
+                        let border_top = list_y + shift;
+                        let border_bottom = border_top + list_height - shrink;
+                        // Without a list frame there are no inline sections or border rows.
+                        let y = input_top(border_top, border_bottom.max(border_top), span);
+                        preview_y = if kind == LayoutType::Reverse {
+                            y + input_height
+                        } else {
+                            y - span
+                        };
+                    }
+                    preview_geometry =
+                        Some((preview_y, left, width + i32::from(stick_right), span));
+                }
+                WindowPosition::Center => (),
+            }
+        }
+        let reserve_row = measure.needs_list_row;
+        self.layout.list_row_reserved = reserve_row;
+        if stick_right {
+            inner_width += 1;
+            if !matches!(
+                (position, preview_geometry),
+                (WindowPosition::Left, Some(_))
+            ) {
+                width += 1;
+                list_width += 1;
+            }
+        }
+        let list_window = |r: &mut LightRenderer| {
+            r.new_window(
+                list_y + shift + i32::from(list.has_top()) + inline_top_lines,
+                list_x + list_left + left_gap,
+                inner_width - left_gap,
+                list_height - shrink - border_lines(list) - inline_top_lines - inline_bottom_lines,
+                WindowType::List,
+                no_border,
+                true,
+            )
+        };
+        let border_window = |r: &mut LightRenderer| {
+            has_list_border.then(|| {
+                r.new_window(
+                    list_y + shift,
+                    list_x,
+                    list_width,
+                    list_height - shrink,
+                    WindowType::List,
+                    make_border_style(list, unicode),
+                    false,
+                )
+            })
+        };
+        if matches!(
+            (position, preview_geometry),
+            (WindowPosition::Left, Some(_))
+        ) {
+            self.windows.list = Some(list_window(&mut self.renderer));
+            self.windows.list_border = border_window(&mut self.renderer);
+        } else {
+            self.windows.list_border = border_window(&mut self.renderer);
+            self.windows.list = Some(list_window(&mut self.renderer));
+        }
+
+        let previous_variant = self.previews.primary().active_variant;
+        self.previews[PaneId::Primary].active_variant = variant;
+        if let Some((y, x, w, h)) = preview_geometry {
+            self.create_preview_windows(y, x, w, h);
+        }
+        self.update_preview_activity(config, changing, previous_variant);
+        if outer.has_right() && !stick_right && height > 0 {
+            // A previous scrollbar may have used this column before the padding.
+            self.renderer
+                .new_window(
+                    top,
+                    left + width,
+                    1,
+                    height,
+                    WindowType::Base,
+                    no_border,
+                    false,
+                )
+                .erase(&mut self.renderer);
+        }
+
+        let window = self.windows.get(WindowId::List);
+        let list_top = window.top();
+        let list_bottom = list_top + window.height();
+        if has_list_border {
+            self.place_inline_stack(&inline_top, list_top - inline_top_lines, true);
+            self.place_inline_stack(&inline_bottom, list_bottom + inline_bottom_lines - 1, false);
+        }
+        if self.decorations.scrollbar.is_empty() {
+            let window = self.windows.get_mut(WindowId::List);
+            for y in 0..window.height() {
+                window.move_to(&mut self.renderer, y, window.width() - 1);
+                window.print(&mut self.renderer, b" ");
+            }
+        }
+
+        let frame = self
+            .windows
+            .list_border
+            .as_ref()
+            .unwrap_or_else(|| self.windows.get(WindowId::List));
+        let (y, x, w) = (frame.top(), frame.left(), frame.width());
+        let end = y + frame.height();
+        if has_input {
+            let indent = side * i32::from(!input.has_left() && list.has_left());
+            let btop = input_top(y, end, next_size);
+            let (border, content) = self.create_section_windows(
+                btop,
+                x,
+                w,
+                input_height,
+                WindowType::Input,
+                input,
+                indent,
+            );
+            (self.windows.input_border, self.windows.input) = (Some(border), Some(content));
+        }
+        if separate_header {
+            let btop = if header_first {
+                match kind {
+                    LayoutType::Reverse => y - shrink + footer_height - next_size,
+                    LayoutType::ReverseList => end + input_height + next_size,
+                    LayoutType::Default => end + input_height + header_lines_height + next_size,
+                }
+            } else {
+                match kind {
+                    LayoutType::Reverse => y - header_height - header_lines_height,
+                    LayoutType::ReverseList => end,
+                    LayoutType::Default => end + header_lines_height,
+                }
+            };
+            let (border, content) = self.create_section_windows(
+                btop,
+                x,
+                w,
+                header_height,
+                WindowType::Header,
+                header,
+                0,
+            );
+            (self.windows.header_border, self.windows.header) = (Some(border), Some(content));
+        }
+        if separate_header_lines {
+            let btop = if header_first && self.sections.header0.is_empty() {
+                match kind {
+                    LayoutType::Default => end + input_height + next_size,
+                    LayoutType::Reverse => y - header_lines_height - input_height - next_size,
+                    LayoutType::ReverseList => y - header_lines_height,
+                }
+            } else if kind == LayoutType::Default {
+                end
+            } else {
+                y - header_lines_height
+            };
+            let (border, content) = self.create_section_windows(
+                btop,
+                x,
+                w,
+                header_lines_height,
+                WindowType::Header,
+                header_lines_shape,
+                0,
+            );
+            (self.windows.header_lines_border, self.windows.header_lines) =
+                (Some(border), Some(content));
+        }
+        if has_footer && footer != BorderShape::Inline {
+            let btop = match kind {
+                LayoutType::Reverse => end,
+                LayoutType::ReverseList => y - footer_height - header_lines_height,
+                LayoutType::Default => y - footer_height,
+            };
+            let (border, content) = self.create_section_windows(
+                btop,
+                x,
+                w,
+                footer_height,
+                WindowType::Footer,
+                footer,
+                0,
+            );
+            (self.windows.footer_border, self.windows.footer) = (Some(border), Some(content));
+        }
+
+        // Clear the column beside a left preview using each section's background.
+        if self.previews.primary().has_preview_window()
+            && position == WindowPosition::Left
+            && !has_list_border
+        {
+            for window in [
+                &mut self.windows.list,
+                &mut self.windows.header_border,
+                &mut self.windows.header_lines_border,
+                &mut self.windows.footer_border,
+                &mut self.windows.input_border,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                for y in 0..window.height() {
+                    window.move_to(&mut self.renderer, y, -1);
+                    window.print(&mut self.renderer, b" ");
+                }
+            }
+        }
+        // A list label on an edge owned by an inline section uses the section's background.
+        let adjacent = if self.labels.list.opts.bottom {
+            &inline_bottom
+        } else {
+            &inline_top
+        };
+        let custom_label = adjacent.first().map(|slot| {
+            let bg = self.palette.border_color(slot.window_type).bg();
+            let color = self
+                .palette
+                .col_list_label
+                .with_bg(sif_tui::ColorAttr::plain(bg));
+            BorderLabel::new(self.labels.list.opts.clone(), color, self.metrics)
+        });
+        let ellipsis = &self.decorations.ellipsis;
+        print_label(
+            &mut self.renderer,
+            self.windows.list_border.as_mut(),
+            custom_label.as_ref().unwrap_or(&self.labels.list),
+            self.metrics,
+            ellipsis,
+            list,
+            false,
+        );
+        print_label(
+            &mut self.renderer,
+            self.windows.outer_border.as_mut(),
+            &self.labels.outer,
+            self.metrics,
+            ellipsis,
+            outer,
+            false,
+        );
+        self.print_preview_labels(false);
+        for (border, label, shape) in [
+            (&mut self.windows.input_border, &self.labels.input, input),
+            (&mut self.windows.header_border, &self.labels.header, header),
+            (&mut self.windows.footer_border, &self.labels.footer, footer),
+        ] {
+            print_label(
+                &mut self.renderer,
+                border.as_mut(),
+                label,
+                self.metrics,
+                &self.decorations.ellipsis,
+                shape,
+                false,
+            );
+        }
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "section rectangle, style and alignment"
+    )]
+    fn create_section_windows(
+        &mut self,
+        top: i32,
+        left: i32,
+        width: i32,
+        height: i32,
+        window_type: WindowType,
+        shape: BorderShape,
+        indent: i32,
+    ) -> (LightWindow, LightWindow) {
+        let unicode = self.layout.unicode;
+        let border = self.renderer.new_window(
+            top,
+            left,
+            width,
+            height,
+            window_type,
+            make_border_style(shape, unicode),
+            true,
+        );
+        let no_border = make_border_style(BorderShape::None, unicode);
+        let y = border.top() + i32::from(shape.has_top());
+        let x = border.left() + indent + (self.borders.width + 1) * i32::from(shape.has_left());
+        let w = border.width() - border_columns(shape, self.borders.width) - indent
+            + i32::from(shape.has_right());
+        let w = w.min(self.windows.get(WindowId::List).width() + self.header_indent_impl(0, shape));
+        let h = border.height() - border_lines(shape);
+        // Alignment can leave columns outside the content; erase stale text.
+        if h > 0 {
+            if indent > 0 {
+                self.renderer
+                    .new_window(y, border.left(), indent, h, window_type, no_border, false)
+                    .erase(&mut self.renderer);
+            }
+            let gap = border.left() + border.width() - (x + w);
+            if gap > 0 && !shape.has_right() {
+                self.renderer
+                    .new_window(y, x + w, gap, h, window_type, no_border, false)
+                    .erase(&mut self.renderer);
+            }
+        }
+        let content = self
+            .renderer
+            .new_window(y, x, w, h, window_type, no_border, true);
+        (border, content)
+    }
+
+    // The pane targeted by change-preview-window applies its own scroll settings.
+    fn update_preview_activity(
+        &mut self,
+        config: &Config,
+        changing: Option<PaneId>,
+        previous: PreviewVariant,
+    ) {
+        let context = self.preview_context(config.tmux);
+        let placeholders = ScrollPlaceholders {
+            config,
+            last_action: &self.binding.last_action,
+            prompt: &self.input.prompt_string,
+        };
+        let (primary, secondary) = self.previews.split_mut();
+        let scroll_settings = |opts: &PreviewOpts| PreviewOpts {
+            follow: opts.follow,
+            scroll: opts.scroll.clone(),
+            ..PreviewOpts::default()
+        };
+        let was_active = primary.active;
+        primary.active = primary.should_run();
+        if was_active && !primary.active {
+            primary.discard();
+        } else if was_active && changing != Some(PaneId::Primary) {
+            let previous = scroll_settings(primary.opts_for(previous));
+            primary.update_preview_scroll(context, placeholders, &previous, false);
+        }
+        if let Some(second) = secondary {
+            let was_active = second.active;
+            second.active = primary.has_preview_window() && second.should_run();
+            if !second.active {
+                second.forced = false;
+                if was_active {
+                    second.discard();
+                }
+            } else if !was_active {
+                second.list_version = -1;
+            } else if changing != Some(PaneId::Secondary) {
+                let previous = scroll_settings(second.active_opts());
+                second.update_preview_scroll(context, placeholders, &previous, false);
+            }
+        }
     }
 }
 
