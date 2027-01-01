@@ -14,11 +14,15 @@ pub mod matcher;
 pub mod merger;
 pub mod options;
 pub mod pattern;
+pub mod proxy;
+mod proxy_unix;
 pub mod reader;
 pub mod result;
 pub mod server;
 pub mod shellwords;
+pub mod tmux;
 pub mod tokenizer;
+pub mod zellij;
 
 pub use ansi::{AnsiOffset, AnsiState};
 pub use chunklist::Chunk;

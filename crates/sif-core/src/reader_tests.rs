@@ -54,6 +54,15 @@ fn read_from_command() {
 }
 
 fn walk_files(ignores: &[String], roots: &[&Path]) -> Vec<PathBuf> {
+    let opts = WalkerOpts {
+        file: true,
+        follow: true,
+        ..WalkerOpts::default()
+    };
+    walk_files_with(opts, ignores, roots)
+}
+
+fn walk_files_with(opts: WalkerOpts, ignores: &[String], roots: &[&Path]) -> Vec<PathBuf> {
     let files = Mutex::new(Vec::new());
     let reader = Reader::new(
         |data: &[u8]| {
@@ -72,11 +81,6 @@ fn walk_files(ignores: &[String], roots: &[&Path]) -> Vec<PathBuf> {
         .iter()
         .map(|root| root.to_str().unwrap().to_owned())
         .collect();
-    let opts = WalkerOpts {
-        file: true,
-        follow: true,
-        ..WalkerOpts::default()
-    };
     assert!(
         reader.read_files(&AtomicU8::new(READY), &roots, opts, ignores),
         "file walk failed"
@@ -152,6 +156,57 @@ fn read_files_skips_ancestor_symlinks() {
 }
 
 #[test]
+fn walker_modes_keep_hidden_files_and_unfollowed_file_symlinks() {
+    let dir = TestDir::new();
+    let hidden = dir.0.join(".hidden-dir");
+    fs::create_dir(&hidden).unwrap();
+    fs::write(hidden.join("file"), []).unwrap();
+    fs::write(dir.0.join(".hidden-file"), []).unwrap();
+    // Linux filesystems commonly support non-UTF-8 names; APFS rejects them.
+    let file_name = if cfg!(target_os = "linux") {
+        b"name-\xff"
+    } else {
+        b"name-x"
+    };
+    fs::write(dir.0.join(OsStr::from_bytes(file_name)), []).unwrap();
+    symlink(".hidden-dir", dir.0.join("dir-link")).unwrap();
+    symlink(".hidden-file", dir.0.join("file-link")).unwrap();
+    symlink("missing", dir.0.join("broken-link")).unwrap();
+    let opts = WalkerOpts {
+        file: true,
+        ..WalkerOpts::default()
+    };
+    let expected = [
+        b".hidden-file".as_slice(),
+        b"broken-link",
+        b"file-link",
+        file_name,
+    ]
+    .map(|name| dir.0.join(OsStr::from_bytes(name)));
+    assert_eq!(walk_files_with(opts, &[], &[&dir.0]), expected);
+    let opts = WalkerOpts {
+        dir: true,
+        hidden: true,
+        follow: true,
+        ..WalkerOpts::default()
+    };
+    let dirs: Vec<_> = walk_files_with(opts, &[], &[&dir.0])
+        .into_iter()
+        .map(|p| p.into_os_string())
+        .collect();
+    let mut root = dir.0.as_os_str().to_owned();
+    root.push("/");
+    assert_eq!(
+        dirs,
+        [
+            root,
+            dir.0.join(".hidden-dir/").into_os_string(),
+            dir.0.join("dir-link/").into_os_string()
+        ]
+    );
+}
+
+#[test]
 fn feed_preserves_bytes_and_block_boundaries() {
     for (delimiter, nul) in [(b'\n', false), (0, true)] {
         let results = Mutex::new(Vec::new());
@@ -185,7 +240,7 @@ fn terminate_and_restart_reaps_command_group() {
         false,
         true,
     );
-    let (ready, started) = mpsc::channel();
+    let (ready, started) = mpsc::sync_channel(0);
     thread::scope(|s| {
         s.spawn(|| {
             reader.restart(

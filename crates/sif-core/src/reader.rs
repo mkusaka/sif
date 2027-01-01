@@ -10,7 +10,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::{Receiver, SyncSender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle, Scope};
 
@@ -165,7 +165,7 @@ where
         );
     }
 
-    pub fn restart(&self, command: &ReloadCommand, ready: Option<Sender<()>>) {
+    pub fn restart(&self, command: &ReloadCommand, ready: Option<SyncSender<()>>) {
         let poller = self.start_event_poller();
         let success = self.read_from_command(
             &poller.state,
@@ -184,7 +184,7 @@ where
         ignores: &[String],
         init_cmd: &str,
         init_env: Option<&[String]>,
-        ready: Option<Sender<()>>,
+        ready: Option<SyncSender<()>>,
     ) {
         let poller = self.start_event_poller();
         let signal = || signal_ready(ready);
@@ -197,7 +197,7 @@ where
         } else if !init_cmd.is_empty() {
             self.read_from_command(&poller.state, init_cmd, init_env, signal)
         } else if io::stdin().is_terminal() {
-            let cmd = std::env::var("FZF_DEFAULT_COMMAND").unwrap_or_default();
+            let cmd = std::env::var_os("FZF_DEFAULT_COMMAND").unwrap_or_default();
             if cmd.is_empty() {
                 signal();
                 self.read_files(&poller.state, roots, opts, ignores)
@@ -276,14 +276,15 @@ where
     fn read_from_command(
         &self,
         event: &AtomicU8,
-        command: &str,
+        command: impl AsRef<OsStr>,
         environ: Option<&[String]>,
         ready: impl FnOnce(),
     ) -> bool {
+        let command = command.as_ref();
         let mut state = self.command.lock().unwrap();
         assert!(state.pid.is_none(), "a reader source is already active");
         self.killed.store(false, Ordering::Release);
-        state.command = Some(command.into());
+        state.command = Some(command.to_string_lossy().into_owned());
         state.wake = None;
         let Ok(mut cmd) = self.executor.exec_command(command, true) else {
             ready();
@@ -342,7 +343,7 @@ where
     }
 }
 
-fn signal_ready(sender: Option<Sender<()>>) {
+fn signal_ready(sender: Option<SyncSender<()>>) {
     if let Some(sender) = sender {
         let _ = sender.send(());
     }
@@ -383,13 +384,7 @@ pub(crate) fn read_cancellable(
     if fds[1].revents != 0 {
         return Ok(0);
     }
-    // SAFETY: The descriptor is borrowed and buf is writable for its length.
-    let n = unsafe { libc::read(src.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
-    if n < 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(n as usize)
-    }
+    sif_util::read(src, buf)
 }
 
 pub fn trim_path(mut path: &[u8]) -> &[u8] {
@@ -451,6 +446,34 @@ struct Job {
     visit: bool,
 }
 
+struct ActiveJob<'a> {
+    queue: &'a Mutex<(Vec<Job>, usize)>,
+    wake: &'a Condvar,
+}
+
+impl Drop for ActiveJob<'_> {
+    fn drop(&mut self) {
+        let mut pending = self.queue.lock().unwrap();
+        pending.1 -= 1;
+        if pending.1 == 0 {
+            self.wake.notify_all();
+        }
+    }
+}
+
+fn walker_workers() -> usize {
+    let cpus = thread::available_parallelism().map_or(4, usize::from);
+    if cfg!(target_os = "macos") {
+        match cpus {
+            ..=8 => 4,
+            9..=10 => 6,
+            _ => 10,
+        }
+    } else {
+        cpus.clamp(4, 32)
+    }
+}
+
 impl<P: Fn(&[u8]) + Sync> Walker<'_, P> {
     fn walk(&mut self, root: &Path) -> bool {
         let Ok(meta) = fs::metadata(root) else {
@@ -474,7 +497,7 @@ impl<P: Fn(&[u8]) + Sync> Walker<'_, P> {
         if !meta.is_dir() {
             return true;
         }
-        let workers = thread::available_parallelism().map_or(4, |n| n.get().clamp(4, 10));
+        let workers = walker_workers();
         let queue = Mutex::new((
             vec![Job {
                 path: root.into(),
@@ -506,6 +529,7 @@ impl<P: Fn(&[u8]) + Sync> Walker<'_, P> {
                         break;
                     };
                     drop(pending);
+                    let _job = ActiveJob { queue, wake };
                     if !self.killed.load(Ordering::Acquire) {
                         self.read_dir(job, |job| {
                             let mut pending = queue.lock().unwrap();
@@ -513,11 +537,6 @@ impl<P: Fn(&[u8]) + Sync> Walker<'_, P> {
                             pending.1 += 1;
                             wake.notify_one();
                         });
-                    }
-                    let mut pending = queue.lock().unwrap();
-                    pending.1 -= 1;
-                    if pending.1 == 0 {
-                        wake.notify_all();
                     }
                 }
             });
@@ -581,9 +600,11 @@ impl<P: Fn(&[u8]) + Sync> Walker<'_, P> {
             return false;
         }
         if is_dir {
-            let base = Path::new(OsStr::from_bytes(trimmed))
-                .file_name()
-                .map_or(trimmed, OsStrExt::as_bytes);
+            let base = if trimmed == b"/" {
+                trimmed
+            } else {
+                trimmed.rsplit(|&byte| byte == b'/').next().unwrap()
+            };
             if (!self.opts.hidden && base.starts_with(b".") && base != b"..")
                 || self.ignores.contains(trimmed, base)
             {
