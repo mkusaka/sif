@@ -44,9 +44,16 @@ bundle=$(dirname "$ruby")/bundle
 
 # Short path: tests look at 80-column screens, and Unix socket paths are limited.
 tmp=$(mktemp -d /tmp/sif.XXXXXX)
+# Some tests leave a finder behind that is stopped when its terminal goes away, whichever binary is
+# tested. Every process of a shard has the shard's directory in its environment.
+reap() { # directory
+  ps axeww -o pid=,command= | grep -F "TMUX_TMPDIR=$1" | grep -v grep | awk '{ print $1 }' |
+    grep -vx "$$" | xargs kill -9 2> /dev/null || true
+}
 cleanup() {
   for dir in "$tmp"/*/; do
     env -u TMUX TMUX_TMPDIR="$dir" tmux kill-server 2> /dev/null || true
+    reap "${dir%/}"
   done
   rm -rf "$tmp" /tmp/fzf-te[0-9][0-9]* "/tmp/fzf te"[0-9][0-9]
 }
