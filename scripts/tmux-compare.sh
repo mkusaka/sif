@@ -61,7 +61,7 @@ scenario() { # name input options steps...
       if ! diff "$tmp/$name.a/step-$step" "$tmp/$name.b/step-$step" > "$tmp/diff"; then
         status=1
         echo "DIFFERENT $name, step $step: $keys"
-        diff "$tmp/$name.a/step-$step" "$tmp/$name.b/step-$step" | cat -v | head -12
+        diff "$tmp/$name.a/step-$step" "$tmp/$name.b/step-$step" | cat -v | cut -c1-150 | head -6
       fi
       step=$((step + 1))
     done

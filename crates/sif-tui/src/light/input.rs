@@ -60,7 +60,8 @@ impl LightInput {
     }
 
     fn wait_readable(&self, timeout: Duration) -> bool {
-        unix::poll(self.shared.tty.as_raw_fd(), None, Some(timeout)).is_ok_and(|(ready, _)| ready)
+        unix::wait_readable(self.shared.tty.as_raw_fd(), None, Some(timeout))
+            .is_ok_and(|(ready, _)| ready)
     }
 
     fn getch(&self, cancellable: bool, nonblock: bool) -> Result<u8, ReadError> {
@@ -81,7 +82,7 @@ impl LightInput {
             }
         } else if cancellable && let Ok((reader, writer)) = UnixStream::pair() {
             *self.cancel.0.lock().unwrap() = Some(writer);
-            let result = unix::poll(fd, Some(reader.as_raw_fd()), None);
+            let result = unix::wait_readable(fd, Some(reader.as_raw_fd()), None);
             self.cancel.0.lock().unwrap().take();
             match result {
                 Ok((_, true)) => return Err(ReadError::Cancelled),
