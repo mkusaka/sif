@@ -176,7 +176,7 @@ fn orig_text_and_transformed() {
         );
         let chunk = Arc::new(Chunk::new(vec![Item {
             text: to_chars(b"junegunn"),
-            orig_text: Some(Arc::from(&b"junegunn.choi"[..])),
+            orig_text: Some(b"junegunn.choi".as_slice().into()),
             colors: None,
         }]));
         let chunks = [Arc::clone(&chunk)];

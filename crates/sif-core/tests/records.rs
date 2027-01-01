@@ -106,7 +106,7 @@ fn string_ptr() {
     let orig = b"\x1b[34mfoo";
     let text = b"\x1b[34mbar";
     let mut item = Item {
-        orig_text: Some(Arc::from(&orig[..])),
+        orig_text: Some(orig.as_slice().into()),
         text: to_chars(text),
         colors: None,
     };

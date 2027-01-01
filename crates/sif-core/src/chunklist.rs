@@ -110,7 +110,7 @@ impl ChunkSnapshot {
         self.pinned.len() + count_items(&self.chunks)
     }
     pub fn header(&self, n: usize) -> Vec<Item> {
-        self.items().take(n).map(Item::uncached_copy).collect()
+        self.items().take(n).map(Item::detached_copy).collect()
     }
     pub fn body(&self, n: usize) -> Chunks {
         let skip = n.saturating_sub(self.pinned.len());
@@ -228,7 +228,7 @@ impl<B> ChunkList<B> {
                 .flat_map(|c| c.items())
                 .chain(&self.filling)
                 .take(n.min(remaining_headers))
-                .map(Item::uncached_copy),
+                .map(Item::detached_copy),
         );
         while n != 0 {
             let Some(first) = self.chunks.pop_front() else {

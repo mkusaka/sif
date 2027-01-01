@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     io::{self, Write},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -7,7 +8,7 @@ use std::{
 use sif_algo::Scheme;
 use sif_tui::{Attr, Color, EventType};
 use sif_util::{
-    chars::{Chars, TextArena, to_chars},
+    chars::{ByteSlice, Chars, TextArena, to_chars},
     eventbox::EventBox,
     slab::make_slab,
     util_unix::Executor,
@@ -52,9 +53,9 @@ impl ItemBuilder {
         }
     }
 
-    fn process(&mut self, bytes: &[u8]) -> (Chars, Vec<AnsiOffset>) {
+    fn process<'a>(&mut self, bytes: &'a [u8]) -> (Cow<'a, [u8]>, Vec<AnsiOffset>) {
         if !self.ansi {
-            return (to_chars(bytes), Vec::new());
+            return (Cow::Borrowed(bytes), Vec::new());
         }
         self.previous_state = self.state.take();
         let (text, mut offsets, mut state) =
@@ -71,7 +72,7 @@ impl ItemBuilder {
             state.lbg = Color::DEFAULT;
         }
         self.state = state;
-        (to_chars(text), offsets)
+        (text, offsets)
     }
 
     pub(crate) fn set_transform(&mut self, with_nth: Option<NthTransform>) {
@@ -82,18 +83,23 @@ impl ItemBuilder {
     pub(crate) fn rebuild(&mut self, item: &Item) -> Item {
         self.index = item.index();
         if let Some(raw) = &item.orig_text {
-            self.build_with_original(raw, Some(Arc::clone(raw)))
+            self.build_with_original(raw, Some(raw.clone()), None::<fn() -> Chars>)
         } else {
             self.build(&item.text.to_bytes())
         }
     }
 
     pub fn build(&mut self, bytes: &[u8]) -> Item {
-        let orig_text = self.keep_original.then(|| Arc::from(bytes));
-        self.build_with_original(bytes, orig_text)
+        let orig_text = self.keep_original.then(|| ByteSlice::from(bytes));
+        self.build_with_original(bytes, orig_text, None::<fn() -> Chars>)
     }
 
-    fn build_with_original(&mut self, bytes: &[u8], orig_text: Option<Arc<[u8]>>) -> Item {
+    fn build_with_original(
+        &mut self,
+        bytes: &[u8],
+        orig_text: Option<ByteSlice>,
+        arena_view: Option<impl FnOnce() -> Chars>,
+    ) -> Item {
         let (mut text, offsets) = if let Some(transform) = &self.with_nth {
             let mut tokens = tokenize_decoded_fields(bytes, &self.delimiter);
             if self.ansi && tokens.len() > 1 {
@@ -112,7 +118,8 @@ impl ItemBuilder {
                 }
             }
             let transformed = transform(&tokens, self.index);
-            let (mut text, offsets) = self.process(&transformed);
+            let (text, offsets) = self.process(&transformed);
+            let mut text = to_chars(text);
             let end = offsets
                 .iter()
                 .filter(|a| a.color.bg.0 >= 0)
@@ -122,7 +129,13 @@ impl ItemBuilder {
             text.trim_trailing_whitespaces(end);
             (text, offsets)
         } else {
-            self.process(bytes)
+            let (text, offsets) = self.process(bytes);
+            // When ANSI left the record unchanged, reuse the input block.
+            let text = match (text, arena_view) {
+                (Cow::Borrowed(_), Some(view)) => view(),
+                (text, _) => to_chars(text),
+            };
+            (text, offsets)
         };
         self.set_index(&mut text);
         Item {
@@ -137,23 +150,104 @@ impl ItemBuilder {
         self.index = self.index.wrapping_add(1);
     }
 
-    fn push_block(&mut self, list: &mut ChunkList<()>, bytes: &[u8], delim: u8) {
-        let arena = (!self.ansi && !self.keep_original).then(|| TextArena::new(bytes));
+    pub(crate) fn push_block(&mut self, list: &mut ChunkList<()>, bytes: &[u8], delim: u8) {
+        let arena = TextArena::new(bytes);
         let mut start = 0;
-        for end in memchr::memchr_iter(delim, bytes) {
-            let item = if let Some(arena) = &arena {
+        if !self.ansi && !self.keep_original {
+            for end in memchr::memchr_iter(delim, bytes) {
                 let mut text = arena.view(start..end);
                 self.set_index(&mut text);
-                Item {
+                list.push_built_item(Item {
                     text,
                     orig_text: None,
                     colors: None,
-                }
-            } else {
-                self.build(&bytes[start..end])
+                });
+                start = end + 1;
+            }
+        } else {
+            for end in memchr::memchr_iter(delim, bytes) {
+                let original = self.keep_original.then(|| arena.raw(start..end));
+                let item = self.build_with_original(
+                    &bytes[start..end],
+                    original,
+                    Some(|| arena.view(start..end)),
+                );
+                list.push_built_item(item);
+                start = end + 1;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chunklist::CHUNK_SIZE;
+
+    #[test]
+    fn batched_records_match_single_push_across_tail_and_rebuild() {
+        let records: &[&[u8]] = &[
+            b"\x1b[41mold: header",
+            b"",
+            b"snow: \xe9\x9b\xaa ",
+            b"bad: \xff ",
+            b"\x1b[mnew: text",
+        ];
+        let transform = || -> NthTransform {
+            Box::new(|tokens, _| {
+                tokens
+                    .last()
+                    .map_or_else(Vec::new, |t| t.text.to_bytes().into_owned())
+            })
+        };
+        for (ansi, with_nth) in [(false, false), (true, false), (false, true), (true, true)] {
+            let builder = || {
+                ItemBuilder::new(
+                    ansi,
+                    Delimiter::Literal(b":".to_vec()),
+                    with_nth.then(transform),
+                )
             };
-            list.push_built_item(item);
-            start = end + 1;
+            let (mut batched, mut single) = (builder(), builder());
+            let mut batch_list = ChunkList::new_unbuilt();
+            batch_list.header_lines = 2;
+            batch_list.tail = 4;
+            let mut expected = Vec::new();
+            for n in [7, CHUNK_SIZE + 5, CHUNK_SIZE + 6] {
+                let mut block = Vec::new();
+                for i in expected.len()..expected.len() + n {
+                    let record = records[i % records.len()];
+                    block.extend_from_slice(record);
+                    block.push(0);
+                    expected.push(single.build(record));
+                }
+                batched.push_block(&mut batch_list, &block, 0);
+            }
+            let snapshot = batch_list.snapshot(4).0;
+            let take = || {
+                expected
+                    .iter()
+                    .take(2)
+                    .chain(&expected[expected.len() - 4..])
+            };
+            let compare = |a: &Item, b: &Item| {
+                assert_eq!(a.index(), b.index());
+                assert_eq!(a.text.to_bytes(), b.text.to_bytes());
+                assert_eq!(a.original_bytes(), b.original_bytes());
+                assert_eq!(a.colors(), b.colors());
+            };
+            assert_eq!(snapshot.count(), 6);
+            for (a, b) in snapshot.items().zip(take()) {
+                compare(a, b);
+            }
+            let (mut rebuilt, mut oracle) = (builder(), builder());
+            rebuilt.set_transform(None);
+            oracle.set_transform(None);
+            batch_list.remap_items(|item| rebuilt.rebuild(item));
+            for ((a, b), before) in batch_list.items().zip(take()).zip(snapshot.items()) {
+                compare(a, &oracle.rebuild(b));
+                compare(before, b);
+            }
         }
     }
 }
