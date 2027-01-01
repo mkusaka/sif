@@ -87,3 +87,93 @@ fn selection_order() {
         );
     }
 }
+
+fn publish(term: &Terminal, revision: Revision, final_: bool, rows: &[&[u8]]) {
+    let chunks = vec![Arc::new(Chunk::new(
+        rows.iter()
+            .enumerate()
+            .map(|(index, row)| Item::new(row, index as i32))
+            .collect(),
+    ))]
+    .into();
+    let mut merger = Merger::pass(chunks, false, revision, 0);
+    merger.final_ = final_;
+    let merger = Arc::new(merger);
+    term.update_list(
+        MatchResult {
+            merger: Some(Arc::clone(&merger)),
+            pass_merger: Some(merger),
+            ..MatchResult::default()
+        },
+        None,
+    );
+}
+
+#[test]
+fn wait_keeps_pending_actions_until_the_final_result() {
+    use crate::actions::{Action, ActionType};
+
+    let term = super::super::test_terminal(Options::default());
+    {
+        let mut state = term.0.state.lock().unwrap();
+        state.info.reading_sync = true;
+        block_wait(&term.0, &mut state, &[Action::new(ActionType::Down).into()]);
+        assert!(state.list_held());
+    }
+    publish(&term, Revision::default(), false, &[b"one"]);
+    {
+        let state = term.0.state.lock().unwrap();
+        assert!(state.wait.blocked && state.wait.searching);
+        assert_eq!(state.wait.pending.len(), 1);
+        assert!(!state.search.pending_req_list);
+    }
+    publish(&term, Revision::default(), true, &[b"one", b"two"]);
+    let state = term.0.state.lock().unwrap();
+    assert!(!state.wait.blocked && !state.wait.searching);
+    assert_eq!(state.wait.pending.len(), 1);
+    assert_eq!(state.wait.pending[0].action.t, ActionType::Down);
+    assert!(state.search.pending_req_list);
+    assert!(state.wait.feedback.is_none());
+    assert_eq!(state.info.progress, 100);
+}
+
+#[test]
+fn reload_sync_restores_selection_order_by_id() {
+    let term = super::super::test_terminal(Options {
+        id_nth: vec![Range::new(1, 1)],
+        multi: 3,
+        ..Options::default()
+    });
+    let mut revision = Revision::default();
+    publish(&term, revision, true, &[b"A old", b"B old", b"C old"]);
+    {
+        let mut state = term.0.state.lock().unwrap();
+        state.tracking.sync = true;
+        for index in [1, 0, 2] {
+            let item = state.list.merger.get(index).unwrap();
+            let item = OwnedItemRef::new(&state.list.merger, item);
+            assert!(state.select_item(item));
+        }
+    }
+    revision.bump_major();
+    publish(&term, revision, false, &[b"A new"]);
+    {
+        let state = term.0.state.lock().unwrap();
+        assert!(state.list.selected.is_empty());
+        assert_eq!(state.selection.pending.len(), 3);
+    }
+    term.update_count(2, true, None);
+    publish(&term, revision, true, &[b"A new", b"B new"]);
+    let state = term.0.state.lock().unwrap();
+    let order: Vec<_> = state
+        .list
+        .sort_selected()
+        .into_iter()
+        .map(|selected| {
+            let item = selected.item.as_ref();
+            (item.index(), item.item.as_bytes(false).into_owned())
+        })
+        .collect();
+    assert_eq!(order, [(1, b"B new".to_vec()), (0, b"A new".to_vec())]);
+    assert!(state.selection.pending.is_empty());
+}
