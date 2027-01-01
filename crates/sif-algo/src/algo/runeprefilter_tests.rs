@@ -356,7 +356,11 @@ fn folded_ascii_subsequence_admits_every_v2_fold() {
     let scheme = Scheme::default();
     for raw in scalars(128) {
         for case_sensitive in [false, true] {
-            let c = if !case_sensitive && scheme.class(raw) == Upper { to_lower(raw) } else { raw };
+            let c = if !case_sensitive && scheme.class(raw) == Upper {
+                to_lower(raw)
+            } else {
+                raw
+            };
             for normalize in [false, true] {
                 let c = if normalize { normalize_rune(c) } else { c };
                 if c.is_ascii() {
@@ -368,7 +372,10 @@ fn folded_ascii_subsequence_admits_every_v2_fold() {
                         forward: true,
                         with_pos: false,
                     };
-                    assert!(folded_ascii_subsequence(&[raw, '漢', raw], query), "{raw:?} -> {c:?}");
+                    assert!(
+                        folded_ascii_subsequence(&[raw, '漢', raw], query),
+                        "{raw:?} -> {c:?}"
+                    );
                     assert!(!folded_ascii_subsequence(&[raw, '漢'], query));
                 }
             }

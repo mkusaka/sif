@@ -291,16 +291,26 @@ fn ascii_fuzzy_index(
 fn folded_ascii_subsequence(runes: &[char], query: Query<'_>) -> bool {
     let mut runes = runes.iter().copied();
     query.pattern.iter().copied().all(|needle| {
-        let upper = if query.case_sensitive { needle } else { needle.to_ascii_uppercase() };
+        let upper = if query.case_sensitive {
+            needle
+        } else {
+            needle.to_ascii_uppercase()
+        };
         runes.any(|c| {
-            c == needle || c == upper || may_fold_to_ascii(c) && {
-                let c = if !query.case_sensitive && category(c) == Some(Upper) {
-                    to_lower(c)
-                } else {
-                    c
-                };
-                (if query.normalize { normalize_rune(c) } else { c }) == needle
-            }
+            c == needle
+                || c == upper
+                || may_fold_to_ascii(c) && {
+                    let c = if !query.case_sensitive && category(c) == Some(Upper) {
+                        to_lower(c)
+                    } else {
+                        c
+                    };
+                    (if query.normalize {
+                        normalize_rune(c)
+                    } else {
+                        c
+                    }) == needle
+                }
         })
     })
 }
@@ -617,7 +627,12 @@ fn fuzzy_match_v2_inner(
         }
         0..n
     } else {
-        ascii_fuzzy_index(input, query.pattern, query.case_sensitive, disable.rune_prefilter)?
+        ascii_fuzzy_index(
+            input,
+            query.pattern,
+            query.case_sensitive,
+            disable.rune_prefilter,
+        )?
     };
     if !disable.two
         && m == 2

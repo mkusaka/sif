@@ -144,7 +144,11 @@ impl ItemBuilder {
             let item = if let Some(arena) = &arena {
                 let mut text = arena.view(start..end);
                 self.set_index(&mut text);
-                Item { text, orig_text: None, colors: None }
+                Item {
+                    text,
+                    orig_text: None,
+                    colors: None,
+                }
             } else {
                 self.build(&bytes[start..end])
             };

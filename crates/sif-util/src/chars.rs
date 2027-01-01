@@ -4,7 +4,10 @@ use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::fmt;
 use std::ops::Range;
-use std::sync::{Arc, atomic::{AtomicU32, Ordering::Relaxed}};
+use std::sync::{
+    Arc,
+    atomic::{AtomicU32, Ordering::Relaxed},
+};
 
 use crate::kernels::{continuation_bits, trim_right_end, trimmed_len};
 
@@ -32,7 +35,11 @@ pub struct TextArena<'a> {
 
 impl<'a> TextArena<'a> {
     pub fn new(input: &'a [u8]) -> Self {
-        Self { input, ascii: input.is_ascii(), backing: OnceCell::new() }
+        Self {
+            input,
+            ascii: input.is_ascii(),
+            backing: OnceCell::new(),
+        }
     }
 
     /// Panics if the range is outside this arena.
@@ -45,11 +52,14 @@ impl<'a> TextArena<'a> {
             return to_chars(bytes);
         };
         let backing = self.backing.get_or_init(|| Arc::new(self.input.to_vec()));
-        Chars::new(Text::SharedAscii(AsciiSlice {
-            arena: Arc::clone(backing),
-            start: range.start as u32,
-            end,
-        }), false)
+        Chars::new(
+            Text::SharedAscii(AsciiSlice {
+                arena: Arc::clone(backing),
+                start: range.start as u32,
+                end,
+            }),
+            false,
+        )
     }
 }
 
@@ -427,16 +437,26 @@ impl Chars {
             self.text = if prefix.is_ascii() {
                 Text::Bytes([prefix.as_bytes(), bytes].concat().into_boxed_slice())
             } else {
-                Text::Runes(prefix.chars().chain(bytes.iter().copied().map(char::from)).collect())
+                Text::Runes(
+                    prefix
+                        .chars()
+                        .chain(bytes.iter().copied().map(char::from))
+                        .collect(),
+                )
             };
         } else {
             match &mut self.text {
-                Text::Runes(runes) => *runes = prefix.chars().chain(runes.iter().copied()).collect(),
+                Text::Runes(runes) => {
+                    *runes = prefix.chars().chain(runes.iter().copied()).collect()
+                }
                 Text::Invalid(invalid) => {
                     invalid.bytes = [prefix.as_bytes(), &invalid.bytes]
                         .concat()
                         .into_boxed_slice();
-                    invalid.runes = prefix.chars().chain(invalid.runes.iter().copied()).collect();
+                    invalid.runes = prefix
+                        .chars()
+                        .chain(invalid.runes.iter().copied())
+                        .collect();
                 }
                 Text::Bytes(_) | Text::SharedAscii(_) => unreachable!("handled byte storage"),
             }
@@ -1543,7 +1563,10 @@ mod tests {
             let invalid = arena.view(8..13);
             assert!(!invalid.is_bytes());
             assert_eq!(invalid.to_bytes().as_ref(), b"tail\xff");
-            assert!(arena.backing.get().is_none(), "no copy until the first ASCII view");
+            assert!(
+                arena.backing.get().is_none(),
+                "no copy until the first ASCII view"
+            );
             (arena.view(2..7), arena.view(8..12), arena.view(0..0))
         };
         let retained = shared.clone();
