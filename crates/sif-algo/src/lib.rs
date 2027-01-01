@@ -2,6 +2,7 @@
 
 pub mod algo;
 pub mod indexbyte2;
+mod kernels;
 pub mod normalize;
 mod runeindex;
 mod unicode;

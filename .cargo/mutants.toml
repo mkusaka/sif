@@ -1,0 +1,6 @@
+# Select a ported crate and module with -p and -f. Do not set examine_globs
+# here; it would be unioned with the job's -f filter.
+test_workspace = false
+skip_calls_defaults = false
+minimum_test_timeout = 20.0
+additional_cargo_args = ["--locked"]
