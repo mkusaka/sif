@@ -448,8 +448,8 @@ fn the_search_loop_never_returns_a_stale_result() {
     let caches = [(); 2].map(|()| Arc::new(ChunkCache::new()));
     let events = Arc::new(EventBox::<Event>::new());
     let matcher = Matcher::new(false, 2, Arc::clone(&events));
-    let requests = (0..32).flat_map(|i| [i, i]).chain((0..32).rev());
-    for bits in requests {
+    // In a Gray code neighbors differ in one bit, so a wrongly kept result would be used.
+    for bits in (0..64).flat_map(|i| [i % 32, i % 32]).map(|i| i ^ i >> 1) {
         let bit = |n: u32| bits >> n & 1 == 1;
         // Each bit changes one thing that a kept result depends on.
         let options = PatternOptions {
