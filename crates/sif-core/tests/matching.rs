@@ -190,8 +190,8 @@ proptest! {
         records in prop::collection::vec("[abB:/ é]{0,12}", 1..40),
         query in "[abBé]{1,3}|[!^']?[abB]{1,2}[$']?( \\| b)?( [!^]?[ab:/é]{1,2}){0,2}",
         (extended, fuzzy, v1, full, normalize) in any::<(bool, bool, bool, bool, bool)>(),
-        nth in prop::sample::select(vec![None, Some((1, 1)), Some((2, 0)), Some((-1, -1))]),
-        denied in prop::collection::hash_set(0..40i32, 0..4),
+        nth in prop::sample::select(vec![None, None, None, Some((1, 1)), Some((2, 0)), Some((-1, -1))]),
+        denied in prop_oneof![Just(Default::default()), prop::collection::hash_set(0..40i32, 0..4)],
         start_index in prop::sample::select(vec![0usize, 0, 7]),
         last in prop::sample::select(vec![
             Criterion::Length, Criterion::Chunk, Criterion::Pathname, Criterion::Begin, Criterion::End,

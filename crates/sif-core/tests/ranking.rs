@@ -399,3 +399,36 @@ fn matcher_keeps_latest_request() {
         m.stop();
     }
 }
+
+#[test]
+fn criteria_measure_the_match() {
+    const MAX: u16 = u16::MAX;
+    let item = Item::new(b"src/foo bar", 0);
+    let point = |item: &Item, offsets: &[[i32; 2]], criterion| {
+        build_points(item, &mut offsets.to_vec(), 9, &[Score, criterion])[2]
+    };
+    for (offsets, chunk, pathname, begin, end) in [
+        (&[[4, 7]][..], 7, 1, 7, MAX - 38228),
+        (&[[1, 2]], 7, MAX, 2, MAX - 10922),
+        (&[[8, 9]], 3, 5, 9, MAX - 49151),
+        (&[[8, 9], [5, 6]], 11, 2, 6, MAX - 49151),
+        // Terms that match nothing, such as inverse ones, have no place.
+        (&[[0, 0], [4, 7]], 7, 1, 7, MAX - 38228),
+        (&[[0, 0]], MAX, MAX, MAX, MAX),
+        (&[], MAX, MAX, MAX, MAX),
+    ] {
+        assert_eq!(point(&item, offsets, Length), 11);
+        assert_eq!(point(&item, offsets, Chunk), chunk, "{offsets:?}");
+        assert_eq!(point(&item, offsets, Pathname), pathname, "{offsets:?}");
+        assert_eq!(point(&item, offsets, Begin), begin, "{offsets:?}");
+        assert_eq!(point(&item, offsets, End), end, "{offsets:?}");
+    }
+    // Leading white space does not count.
+    let item = Item::new(b"  a\\ab ", 0);
+    assert_eq!(point(&item, &[[4, 6]], Length), 4);
+    assert_eq!(point(&item, &[[4, 6]], Begin), 4);
+    assert_eq!(point(&item, &[[4, 6]], End), MAX - 52428);
+    assert_eq!(point(&item, &[[4, 6]], Pathname), 1);
+    assert_eq!(point(&item, &[[4, 6]], Chunk), 4);
+    assert_eq!(point(&item, &[[1, 3]], Begin), 2);
+}
