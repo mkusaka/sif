@@ -698,26 +698,39 @@ fn fuzzy_match_v2_inner(
     let mut c = Scratch::take(&mut pool, width * m, 0);
     h[..width].copy_from_slice(&h0[f0..=last]);
     c[..width].copy_from_slice(&c0[f0..=last]);
-    for row in 1..m {
-        let mut in_gap = false;
-        let mut left = 0;
-        for col in first[row]..=last {
-            let i = row * width + col - f0;
-            let diag = i - width - 1;
-            (h[i], c[i]) = score_cell(
-                text[col] == query.pattern[row],
-                (h[diag], c[diag]),
-                bonuses[col],
-                |n| bonuses[col + 1 - n as usize],
-                left,
-                &mut in_gap,
-            );
-            left = h[i];
-            if row == m - 1 && query.wins(left, best) {
-                (best, best_at) = (left, col);
-            }
-        }
+    let (mut prev_h, mut next_h) = h.split_at_mut(width);
+    let (mut prev_c, mut next_c) = c.split_at_mut(width);
+    let (&last_needle, interior) = query.pattern[1..].split_last().unwrap();
+    for (&col, &needle) in first[1..].iter().zip(interior) {
+        let (row_h, rest_h) = next_h.split_at_mut(width);
+        let (row_c, rest_c) = next_c.split_at_mut(width);
+        let start = col - f0;
+        fill_v2_row::<false>(
+            &mut row_h[start..],
+            &mut row_c[start..],
+            &prev_h[start - 1..width - 1],
+            &prev_c[start - 1..width - 1],
+            &text[col..=last],
+            &bonuses,
+            col,
+            needle,
+            query.forward,
+        );
+        (prev_h, next_h, prev_c, next_c) = (row_h, rest_h, row_c, rest_c);
     }
+    let col = first[m - 1];
+    let start = col - f0;
+    let (best, best_at) = fill_v2_row::<true>(
+        &mut next_h[start..],
+        &mut next_c[start..],
+        &prev_h[start - 1..width - 1],
+        &prev_c[start - 1..width - 1],
+        &text[col..=last],
+        &bonuses,
+        col,
+        last_needle,
+        query.forward,
+    );
     // Phase 4: the start when not backtracking is the first possible start.
     let (start, positions) = if query.with_pos {
         backtrace(&first, best_at, last, offset, |row, col| {
@@ -728,6 +741,41 @@ fn fuzzy_match_v2_inner(
         (offset + f0, None)
     };
     matched(start, offset + best_at + 1, best.into(), positions)
+}
+
+#[inline]
+fn fill_v2_row<const LAST: bool>(
+    h: &mut [i16],
+    c: &mut [i16],
+    diag_h: &[i16],
+    diag_c: &[i16],
+    text: &[char],
+    bonuses: &[i16],
+    col: usize,
+    needle: char,
+    forward: bool,
+) -> (i16, usize) {
+    let mut in_gap = false;
+    let mut left = 0;
+    let (mut best, mut best_at) = (0, 0);
+    let previous = diag_h.iter().copied().zip(diag_c.iter().copied());
+    let current = h.iter_mut().zip(c);
+    let input = text.iter().copied().zip(&bonuses[col..]);
+    for (i, (((h, c), diag), (ch, &bonus))) in current.zip(previous).zip(input).enumerate() {
+        (*h, *c) = score_cell(
+            ch == needle,
+            diag,
+            bonus,
+            |n| bonuses[col + i + 1 - n as usize],
+            left,
+            &mut in_gap,
+        );
+        left = *h;
+        if LAST && (left > best || (!forward && left == best)) {
+            (best, best_at) = (left, col + i);
+        }
+    }
+    (best, best_at)
 }
 
 fn calculate_score(
