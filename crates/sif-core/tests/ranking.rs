@@ -1,0 +1,401 @@
+use std::{
+    sync::Arc,
+    thread,
+    time::{Duration, Instant},
+};
+
+use sif_core::chunklist::Chunks;
+use sif_core::constants::{EventType, PROGRESS_MIN_DURATION};
+use sif_core::events::Event;
+use sif_core::matcher::{MatchRequest, Matcher, report_progress};
+use sif_core::options::Criterion::*;
+use sif_core::pattern::{Pattern, PatternOptions};
+use sif_core::result::{build_points, color_offsets, radix_sort_results as radix};
+use sif_core::{AnsiOffset, AnsiState, Item, Merger, RankedItem, Revision};
+use sif_tui::{Attr, Color, ColorPair, DARK256};
+use sif_util::{
+    chars::{runes_to_chars, to_chars},
+    eventbox::EventBox,
+};
+
+fn rank(points: [u16; 4], item: u32) -> RankedItem {
+    RankedItem {
+        points,
+        item,
+        chunk: 0,
+    }
+}
+
+#[test]
+fn offset_sort() {
+    let mut offsets = [[3, 5], [2, 7], [1, 3], [2, 9]];
+    offsets.sort();
+    assert_eq!(offsets, [[1, 3], [2, 7], [2, 9], [3, 5]]);
+}
+
+#[test]
+fn rank_comparison() {
+    let a = rank([3, 0, 0, 0], 5);
+    let b = rank([2, 0, 0, 0], 7);
+    let c = rank([3, 0, 0, 0], 6);
+    let d = rank([1, 2, 0, 0], 3);
+    let e = rank([1, 3, 0, 0], 2);
+    let z = rank([0; 4], 0);
+    for tac in [false, true] {
+        assert!(!a.precedes(b, tac));
+        assert!(a.precedes(c, false));
+        assert!(d.precedes(e, tac));
+        assert!(z.precedes(z, false));
+    }
+}
+
+#[test]
+fn result_rank() {
+    let item = Item::new(b"foo", 1);
+    let make = |item: &Item, offs: &mut [[i32; 2]], score, slot| {
+        rank(build_points(item, offs, score, &[Score, Length]), slot)
+    };
+    let a = make(&item, &mut [], 2, item.index() as u32);
+    assert_eq!(a.points, [0, 0, 3, u16::MAX - 2]);
+    assert_eq!(a.item, 1);
+    let b = make(&Item::new(b"foo", 0), &mut [], 2, 0);
+    let sort = |a: &mut [RankedItem]| a.sort_by(|a, b| a.compare(*b, false));
+    let mut xs = [a, b];
+    sort(&mut xs);
+    assert_eq!(xs, [b, a]);
+    let mut xs = [b, a, a, b];
+    sort(&mut xs);
+    assert_eq!(xs, [b, b, a, a]);
+    let item = Item::new(b"", 2);
+    let c = make(&item, &mut [[1, 3], [5, 7]], 3, 2);
+    let d = make(&item, &mut [[1, 2], [6, 7]], 4, 2);
+    let e = make(&item, &mut [[1, 3], [5, 7]], 5, 2);
+    let f = make(&item, &mut [[1, 2], [6, 7]], 6, 2);
+    let mut xs = [a, b, c, d, e, f];
+    sort(&mut xs);
+    assert_eq!(xs, [f, e, d, c, b, a]);
+}
+
+#[test]
+fn chunk_tiebreak() {
+    let item = Item::new(b"hello foobar goodbye", 1);
+    for (offset, word) in [
+        ([8, 9], "foobar"),
+        ([7, 18], "foobar goodbye"),
+        ([0, 1], "hello"),
+        ([5, 7], "hello foobar"),
+    ] {
+        let pts = build_points(&item, &mut [offset], 100, &[Score, Chunk]);
+        assert_eq!((pts[3], pts[2]), (u16::MAX - 100, word.len() as u16));
+    }
+}
+
+#[test]
+fn color_offset() {
+    let colors = [
+        ([0, 20], 1, 5, Attr::UNDEFINED),
+        ([22, 27], 2, 6, Attr::BOLD),
+        ([30, 32], 3, 7, Attr::UNDEFINED),
+        ([33, 40], 4, 8, Attr::BOLD),
+    ]
+    .map(|(offset, fg, bg, attr)| AnsiOffset {
+        offset,
+        color: AnsiState {
+            fg: Color(fg),
+            bg: Color(bg),
+            attr,
+            ..Default::default()
+        },
+    });
+    let item = Item {
+        colors: Some(Arc::from(colors)),
+        ..Default::default()
+    };
+    let offsets = [[5, 15], [10, 12], [25, 35]];
+    let none = Attr::UNDEFINED;
+    let bold = Attr::BOLD;
+    let underline = Attr::UNDERLINE;
+    let pair = |fg, bg, attr| ColorPair::new(Color(fg), Color(bg), attr);
+    let base = pair(89, 189, none);
+    let col_match = pair(99, 199, none);
+    let colors = color_offsets(
+        &item,
+        &offsets,
+        &[],
+        &DARK256,
+        base,
+        col_match,
+        none,
+        none,
+        none,
+        false,
+    );
+    let expected = [
+        ([0, 5], pair(1, 5, none)),
+        ([5, 15], col_match),
+        ([15, 20], pair(1, 5, none)),
+        ([22, 25], pair(2, 6, bold)),
+        ([25, 27], col_match.with_attr(bold)),
+        ([27, 30], col_match),
+        ([30, 32], col_match),
+        ([32, 33], col_match),
+        ([33, 35], col_match.with_attr(bold)),
+        ([35, 40], pair(4, 8, bold)),
+    ];
+    for (i, (offset, color)) in expected.into_iter().enumerate() {
+        assert_eq!((colors[i].offset, colors[i].color), (offset, color));
+    }
+    let nth = [[37, 39], [42, 45]];
+    let reg = pair(-1, -1, none);
+    let ul = pair(-1, -1, underline);
+    for (attr, overlay) in [
+        (Attr::REGULAR, none),
+        (Attr::STRIKE_THROUGH, none),
+        (Attr::REGULAR, underline),
+        (Attr::STRIKE_THROUGH, bold),
+    ] {
+        let colors = color_offsets(
+            &item, &offsets, &nth, &DARK256, reg, ul, none, attr, overlay, false,
+        );
+        let nth_attrs = bold | (attr & !Attr::REGULAR) | overlay;
+        let expected = [
+            ([0, 5], pair(1, 5, none)),
+            ([5, 15], pair(1, 5, underline)),
+            ([15, 20], pair(1, 5, none)),
+            ([22, 25], pair(2, 6, bold)),
+            ([25, 27], pair(2, 6, bold | underline)),
+            ([27, 30], ul),
+            ([30, 32], pair(3, 7, underline)),
+            ([32, 33], ul),
+            ([33, 35], pair(4, 8, bold | underline)),
+            ([35, 37], pair(4, 8, bold)),
+            ([37, 39], pair(4, 8, nth_attrs)),
+            ([39, 40], pair(4, 8, bold)),
+        ];
+        for (i, (offset, color)) in expected.into_iter().enumerate() {
+            assert_eq!((colors[i].offset, colors[i].color), (offset, color));
+        }
+    }
+}
+
+fn rng(state: &mut u64, n: u32) -> u32 {
+    *state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+    (*state >> 32) as u32 % n
+}
+
+#[test]
+fn radix_sort_results() {
+    let mut state = 42;
+    for n in [128, 256, 500, 1000] {
+        for tac in [false, true] {
+            let mut ranks: Vec<_> = (0..n)
+                .map(|i| rank(std::array::from_fn(|_| rng(&mut state, 256) as u16), i))
+                .collect();
+            for _ in 0..n / 4 {
+                let j = rng(&mut state, n) as usize;
+                let k = rng(&mut state, n) as usize;
+                ranks[j].points = ranks[k].points;
+            }
+            let mut expected = ranks.clone();
+            expected.sort_by(|a, b| a.compare(*b, tac));
+            radix(&mut ranks, tac, &mut Vec::new());
+            assert_eq!(ranks, expected, "n={n} tac={tac}");
+        }
+    }
+}
+
+#[test]
+fn pathname_tiebreak() {
+    for (text, offset, expected) in [
+        ("x/foo/foo.txt", [6, 9], 1),
+        ("x/foo/aa.txt", [2, 5], u16::MAX),
+        ("一x/foo/foo.txt", [7, 10], 1),
+        ("一x/foo/aa.txt", [3, 6], u16::MAX),
+    ] {
+        for mut chars in [
+            to_chars(text),
+            runes_to_chars(text.chars().collect::<Vec<_>>()),
+        ] {
+            chars.index = 1;
+            let pts = build_points(
+                &Item {
+                    text: chars,
+                    ..Default::default()
+                },
+                &mut [offset],
+                100,
+                &[Score, Pathname],
+            );
+            assert_eq!((pts[3], pts[2]), (u16::MAX - 100, expected), "{text}");
+        }
+    }
+}
+
+#[test]
+fn empty_merger() {
+    let m = Merger::empty(Revision::default());
+    assert_eq!(m.len(), 0);
+    assert!(m.is_empty());
+    assert!(m.get(0).is_none());
+    assert_eq!(m.iter().count(), 0);
+}
+
+#[test]
+fn merger_same_items() {
+    let make = |xs: &[i32]| {
+        let chunks: Chunks = Arc::from([Arc::new(sif_core::Chunk::new(
+            xs.iter().map(|&i| Item::new(b"", i)).collect(),
+        ))]);
+        Merger::new(
+            chunks,
+            (0..xs.len() as u32).map(|i| rank([0; 4], i)).collect(),
+            true,
+            false,
+            Revision::default(),
+            0,
+            3,
+        )
+    };
+    let m = make(&[0, 1, 2]);
+    assert!(m.same_items(&make(&[0, 1, 2])));
+    assert!(!m.same_items(&make(&[0, 2, 1])));
+    assert!(!m.same_items(&make(&[0, 1])));
+    let mut reloaded = make(&[0, 1, 2]);
+    reloaded.revision.bump_major();
+    assert!(!m.same_items(&reloaded));
+}
+
+fn lists() -> (Chunks, Vec<Vec<RankedItem>>, Vec<RankedItem>) {
+    let mut state = 81;
+    let chunks: Chunks = (0..4)
+        .map(|_| {
+            Arc::new(sif_core::Chunk::new(
+                (0..rng(&mut state, 20))
+                    .map(|_| {
+                        Item::new(
+                            rng(&mut state, u32::MAX).to_string().as_bytes(),
+                            rng(&mut state, i32::MAX as u32) as i32,
+                        )
+                    })
+                    .collect(),
+            ))
+        })
+        .collect();
+    let lists: Vec<Vec<_>> = chunks
+        .iter()
+        .enumerate()
+        .map(|(c, chunk)| {
+            (0..chunk.items().len())
+                .map(|i| RankedItem {
+                    chunk: c as u32,
+                    item: i as u32,
+                    points: [0; 4],
+                })
+                .collect()
+        })
+        .collect();
+    let flat = lists.iter().flatten().copied().collect();
+    (chunks, lists, flat)
+}
+
+#[test]
+fn merger_unsorted() {
+    let (chunks, mut lists, mut flat) = lists();
+    let key = |r: &RankedItem| r.resolve(&chunks).index();
+    for list in &mut lists {
+        list.sort_by_key(key);
+    }
+    flat.sort_by_key(key);
+    let m = Merger::from_lists(chunks, lists, false, false, Revision::default());
+    assert_eq!(m.len(), flat.len());
+    for (i, r) in flat.into_iter().enumerate() {
+        assert_eq!(m.get(i).unwrap().rank, r);
+    }
+}
+
+#[test]
+fn merger_sorted() {
+    let (chunks, mut lists, mut flat) = lists();
+    let key = |r: &RankedItem| (r.sort_key(), r.resolve(&chunks).index());
+    for list in &mut lists {
+        list.sort_by_key(key);
+    }
+    flat.sort_by_key(key);
+    let m = Merger::from_lists(
+        Arc::clone(&chunks),
+        lists.clone(),
+        true,
+        false,
+        Revision::default(),
+    );
+    assert_eq!(m.len(), flat.len());
+    for (i, r) in flat.iter().enumerate() {
+        assert_eq!(m.get(i).unwrap().rank, *r);
+    }
+    let m = Merger::from_lists(chunks, lists, true, false, Revision::default());
+    for (i, r) in flat.into_iter().enumerate().rev() {
+        assert_eq!(m.get(i).unwrap().rank, r);
+    }
+}
+
+#[test]
+fn matcher_progress_does_not_block() {
+    let events = Arc::new(EventBox::<Event>::new());
+    let started = Instant::now() - 2 * PROGRESS_MIN_DURATION;
+    let key = EventType::SearchProgress;
+    report_progress(&events, started, 1, 4);
+    assert!(events.peek(key));
+    events.wait(|pending| {
+        let (send, recv) = std::sync::mpsc::channel();
+        let events = Arc::clone(&events);
+        thread::spawn(move || {
+            report_progress(&events, started, 2, 4);
+            send.send(()).unwrap();
+        });
+        recv.recv_timeout(Duration::from_secs(1))
+            .expect("progress update blocked on the coordinator");
+        assert!(matches!(pending.get(&key),Some(Event::SearchProgress(p)) if *p == 0.25));
+    });
+}
+
+#[test]
+fn matcher_keeps_latest_request() {
+    for cancel_last in [false, true] {
+        let cache = Arc::default();
+        let events = Arc::new(EventBox::<Event>::new());
+        let mut m = Matcher::new(false, 1, Arc::clone(&events));
+        let request = |q| {
+            MatchRequest::new(
+                Chunks::default(),
+                Arc::new(Pattern::new(
+                    q,
+                    PatternOptions::default(),
+                    Arc::clone(&cache),
+                )),
+                false,
+            )
+        };
+        m.cancel_scan();
+        m.reset(request("old"), !cancel_last);
+        m.reset(
+            MatchRequest {
+                final_: true,
+                header_lines: 1,
+                revision: Revision { minor: 1, major: 0 },
+                ..request("new")
+            },
+            cancel_last,
+        );
+        m.resume_scan();
+        events.wait(|pending| {
+            let Event::SearchFin(result) = pending.remove(&EventType::SearchFin).unwrap() else {
+                panic!("incorrect event")
+            };
+            assert_eq!(result.query, "new");
+            assert_eq!(result.header_lines, 1);
+            assert!(result.is_final());
+            assert_eq!(result.merger.unwrap().revision.minor, 1);
+        });
+        m.stop();
+    }
+}
