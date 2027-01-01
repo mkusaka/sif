@@ -723,32 +723,31 @@ impl LockedState<'_> {
         else {
             return Vec::new();
         };
-        let Ok(mut cmd) = config.executor.exec_command(&expanded.command, false) else {
-            remove_files(&expanded.temp_files);
-            return Vec::new();
-        };
-        command_env(&mut cmd, &self.environ_impl(config, None));
-        if let Some(info) = info.filter(|info| !info.is_empty()) {
-            cmd.env("FZF_INFO", OsStr::from_bytes(info));
+        let mut cmd = config.executor.exec_command(&expanded.command, false);
+        if let Ok(cmd) = &mut cmd {
+            command_env(cmd, &self.environ_impl(config, None));
+            if let Some(info) = info.filter(|info| !info.is_empty()) {
+                cmd.env("FZF_INFO", OsStr::from_bytes(info));
+            }
+            if background {
+                cmd.stdout(Stdio::null()).stderr(Stdio::null());
+            } else {
+                if let Ok(tty) = tty_in(&config.tty_default) {
+                    cmd.stdin(tty);
+                }
+                if !is_tty(&io::stdout())
+                    && let Ok(tty) = tty_out(&config.tty_default)
+                {
+                    cmd.stdout(tty);
+                }
+                if !is_tty(&io::stderr())
+                    && let Ok(tty) = tty_out(&config.tty_default)
+                {
+                    cmd.stderr(tty);
+                }
+            }
         }
         let was_executing = shared.executing.swap(true, Ordering::AcqRel);
-        if !background {
-            if let Ok(tty) = tty_in(&config.tty_default) {
-                cmd.stdin(tty);
-            }
-            if !is_tty(&io::stdout())
-                && let Ok(tty) = tty_out(&config.tty_default)
-            {
-                cmd.stdout(tty);
-            }
-            if !is_tty(&io::stderr())
-                && let Ok(tty) = tty_out(&config.tty_default)
-            {
-                cmd.stderr(tty);
-            }
-        } else {
-            cmd.stdout(Stdio::null()).stderr(Stdio::null());
-        }
 
         self.unlock();
         let acquired_ui = self.ui.is_none();
@@ -759,7 +758,9 @@ impl LockedState<'_> {
             self.relock();
             self.renderer.pause(true);
             self.unlock();
-            let _ = cmd.status();
+            if let Ok(mut cmd) = cmd {
+                let _ = cmd.status();
+            }
             self.relock();
             self.renderer.resume(true, false);
             self.full_redraw();
@@ -769,14 +770,16 @@ impl LockedState<'_> {
             std::thread::scope(|scope| {
                 let (done, result) = mpsc::sync_channel(1);
                 scope.spawn(move || {
-                    let output = if capture {
-                        start_capture(cmd).map_or_else(
+                    let output = match cmd {
+                        Ok(cmd) if capture => start_capture(cmd).map_or_else(
                             |_| Vec::new(),
                             |(child, out)| finish_capture(child, out, first_line_only),
-                        )
-                    } else {
-                        let _ = cmd.status();
-                        Vec::new()
+                        ),
+                        Ok(mut cmd) => {
+                            let _ = cmd.status();
+                            Vec::new()
+                        }
+                        Err(_) => Vec::new(),
                     };
                     let _ = done.send(output);
                 });
@@ -792,12 +795,12 @@ impl LockedState<'_> {
                         let output = result.recv().unwrap_or_default();
                         self.relock();
                         self.renderer.resume(false, false);
-                        if info.is_none() {
-                            self.print_prompt();
-                            if matches!(self.info.style, InfoStyle::Inline | InfoStyle::InlineRight)
-                            {
-                                self.print_info();
-                            }
+                        self.print_prompt();
+                        // An info command is already inside print_info; don't invoke it recursively.
+                        if info.is_none()
+                            && matches!(self.info.style, InfoStyle::Inline | InfoStyle::InlineRight)
+                        {
+                            self.print_info();
                         }
                         output
                     }
