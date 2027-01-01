@@ -3,6 +3,7 @@
 
 from pathlib import Path
 import runpy
+from tempfile import TemporaryDirectory
 import unittest
 
 
@@ -40,6 +41,20 @@ class LoadWitnesses(unittest.TestCase):
                     self.assertLessEqual(counted, listed)
                 else:
                     self.assertLessEqual(listed, counted)
+
+
+class WalkerFixtures(unittest.TestCase):
+    def test_names_count_and_shape(self):
+        with TemporaryDirectory() as directory:
+            for shape, depth, leaf_dirs in [
+                ('sharded', 1, 2), ('wide', 1, 101), ('deep', 33, 2), ('flat', 0, 1),
+            ]:
+                with self.subTest(shape=shape):
+                    root = BENCH['fixture'](Path(directory), 'walker', 1001, shape)
+                    files = [p for p in root.rglob('*') if p.is_file()]
+                    self.assertEqual(sorted(p.name for p in files), [f'r{i:08d}' for i in range(1001)])
+                    self.assertEqual({len(p.relative_to(root).parts) - 1 for p in files}, {depth})
+                    self.assertEqual(len({p.parent for p in files}), leaf_dirs)
 
 
 if __name__ == '__main__':
