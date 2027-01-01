@@ -66,24 +66,24 @@ pub fn run_interactive(mut opts: Options, native_pane: &NativePaneEnv) -> io::Re
     let mut chunks = ChunkList::new_unbuilt();
     chunks.tail = tail;
     chunks.header_lines = header_lines;
-    let ingestion = Arc::new(Mutex::new(Ingestion {
-        builder: item_builder(&opts, None),
-        chunks,
-    }));
+    let ingestion = Arc::new(Ingestion {
+        builder: Mutex::new(BlockBuilder {
+            builder: item_builder(&opts, None),
+            pending: Vec::new(),
+        }),
+        chunks: Mutex::new(chunks),
+    });
     let pusher = {
         let ingestion = Arc::clone(&ingestion);
         Box::new(move |bytes: &[u8]| {
-            let mut ingestion = ingestion.lock().unwrap();
-            let item = ingestion.builder.build(bytes);
-            ingestion.chunks.push_built_item(item);
+            ingestion.push(bytes);
             true
         }) as Pusher
     };
     let batch = {
         let ingestion = Arc::clone(&ingestion);
         Box::new(move |bytes: &[u8], delim| {
-            let Ingestion { builder, chunks } = &mut *ingestion.lock().unwrap();
-            builder.push_block(chunks, bytes, delim);
+            ingestion.push_block(bytes, delim);
             true
         }) as BatchPusher
     };
@@ -288,8 +288,38 @@ type BatchPusher = Box<dyn Fn(&[u8], u8) -> bool + Sync + Send>;
 
 /// Shared between ingestion and snapshot publication; the matcher only reads immutable chunks.
 struct Ingestion {
+    // If both locks are needed, take the builder first. This also makes a field
+    // change wait for any in-flight block to publish with the old representation.
+    builder: Mutex<BlockBuilder>,
+    chunks: Mutex<ChunkList<()>>,
+}
+
+struct BlockBuilder {
     builder: ItemBuilder,
-    chunks: ChunkList<()>,
+    pending: Vec<Item>,
+}
+
+impl Ingestion {
+    fn push(&self, bytes: &[u8]) {
+        let mut builder = self.builder.lock().unwrap();
+        let item = builder.builder.build(bytes);
+        self.chunks.lock().unwrap().push_built_item(item);
+    }
+
+    fn push_block(&self, bytes: &[u8], delim: u8) {
+        let BlockBuilder { builder, pending } = &mut *self.builder.lock().unwrap();
+        if builder.is_plain() {
+            // Keep the fast path single-pass; tokenizing and parsing ANSI are
+            // the expensive work that needs to stay off the snapshot lock.
+            builder.push_block(&mut self.chunks.lock().unwrap(), bytes, delim);
+            return;
+        }
+        builder.build_block(bytes, delim, |item| pending.push(item));
+        let mut chunks = self.chunks.lock().unwrap();
+        for item in pending.drain(..) {
+            chunks.push_built_item(item);
+        }
+    }
 }
 
 struct Coordinator<'a> {
@@ -298,7 +328,7 @@ struct Coordinator<'a> {
     events: Arc<CoordinatorEvents>,
     reader: Arc<Reader<Pusher, SearchRequest, BatchPusher>>,
     matcher: Matcher,
-    ingestion: Arc<Mutex<Ingestion>>,
+    ingestion: Arc<Ingestion>,
     snapshot: ChunkSnapshot,
     input_revision: Revision,
     snapshot_revision: Revision,
@@ -417,9 +447,9 @@ impl Coordinator<'_> {
         self.header_updated = false;
         self.start_tick = self.ticks;
         {
-            let mut ingestion = self.ingestion.lock().unwrap();
-            ingestion.chunks.clear();
-            ingestion.builder = item_builder(self.opts, self.applied_with_nth.as_ref());
+            let mut builder = self.ingestion.builder.lock().unwrap();
+            self.ingestion.chunks.lock().unwrap().clear();
+            builder.builder = item_builder(self.opts, self.applied_with_nth.as_ref());
         }
         self.input_revision.bump_major();
         self.current_files = std::mem::take(&mut command.temp_files);
@@ -480,12 +510,9 @@ impl Coordinator<'_> {
     fn take_snapshot(&mut self) -> ChunkSnapshot {
         #[cfg(feature = "profiling")]
         let _span = sif_util::trace::span("snapshot");
-        let (snapshot, changed) = self
-            .ingestion
-            .lock()
-            .unwrap()
-            .chunks
-            .snapshot(self.opts.tail.max(0) as usize);
+        let (snapshot, changed) =
+            sif_util::trace_measure!("snapshot_wait", self.ingestion.chunks.lock().unwrap())
+                .snapshot(self.opts.tail.max(0) as usize);
         if changed {
             self.input_revision.bump_minor();
         }
@@ -580,7 +607,7 @@ impl Coordinator<'_> {
         if changed {
             self.pattern_cache.clear();
             self.chunk_cache = Arc::new(ChunkCache::new());
-            self.ingestion.lock().unwrap().chunks.header_lines = self.header_lines;
+            self.ingestion.chunks.lock().unwrap().header_lines = self.header_lines;
             self.input_revision.bump_minor();
             self.snapshot_revision.bump_minor();
         }
@@ -596,11 +623,12 @@ impl Coordinator<'_> {
                     remap_snapshot(&mut self.snapshot, &mut builder);
                     builder = item_builder(self.opts, Some(&spec));
                 }
-                let mut ingestion = self.ingestion.lock().unwrap();
-                ingestion.chunks.remap_items(|item| builder.rebuild(item));
-                ingestion.builder = builder;
+                let mut building = self.ingestion.builder.lock().unwrap();
+                let mut chunks = self.ingestion.chunks.lock().unwrap();
+                chunks.remap_items(|item| builder.rebuild(item));
+                building.builder = builder;
                 if keep_snapshot && same_input {
-                    self.snapshot = ingestion.chunks.snapshot(self.opts.tail.max(0) as usize).0;
+                    self.snapshot = chunks.snapshot(self.opts.tail.max(0) as usize).0;
                 }
             });
             self.applied_with_nth = Some(spec);

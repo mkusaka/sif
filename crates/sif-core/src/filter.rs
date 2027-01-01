@@ -151,13 +151,21 @@ impl ItemBuilder {
     }
 
     pub(crate) fn push_block(&mut self, list: &mut ChunkList<()>, bytes: &[u8], delim: u8) {
+        self.build_block(bytes, delim, |item| list.push_built_item(item));
+    }
+
+    pub(crate) fn is_plain(&self) -> bool {
+        !self.ansi && !self.keep_original
+    }
+
+    pub(crate) fn build_block(&mut self, bytes: &[u8], delim: u8, mut push: impl FnMut(Item)) {
         let arena = TextArena::new(bytes);
         let mut start = 0;
-        if !self.ansi && !self.keep_original {
+        if self.is_plain() {
             for end in memchr::memchr_iter(delim, bytes) {
                 let mut text = arena.view(start..end);
                 self.set_index(&mut text);
-                list.push_built_item(Item {
+                push(Item {
                     text,
                     orig_text: None,
                     colors: None,
@@ -172,7 +180,7 @@ impl ItemBuilder {
                     original,
                     Some(|| arena.view(start..end)),
                 );
-                list.push_built_item(item);
+                push(item);
                 start = end + 1;
             }
         }
