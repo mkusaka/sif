@@ -3,6 +3,8 @@
 use std::fmt;
 use std::io;
 
+use sif_util::width::{AmbiguousWidth, graphemes};
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Attr(pub i32);
 
@@ -1356,12 +1358,31 @@ pub fn wrap_line(
     tabstop: i32,
     wrap_sign_width: i32,
 ) -> Vec<WrappedLine> {
-    wrap_line_internal(
+    wrap_line_with(
         input.as_ref(),
         prefix_length,
         initial_max,
         tabstop,
         wrap_sign_width,
+        AmbiguousWidth::Narrow,
+    )
+}
+
+pub(crate) fn wrap_line_with(
+    input: &[u8],
+    prefix_length: i32,
+    initial_max: i32,
+    tabstop: i32,
+    wrap_sign_width: i32,
+    ambiguous: AmbiguousWidth,
+) -> Vec<WrappedLine> {
+    wrap_line_internal(
+        input,
+        prefix_length,
+        initial_max,
+        tabstop,
+        wrap_sign_width,
+        ambiguous,
         true,
     )
     .0
@@ -1380,6 +1401,7 @@ pub fn wrapped_line_count(
         initial_max,
         tabstop,
         wrap_sign_width,
+        AmbiguousWidth::Narrow,
         false,
     )
     .1
@@ -1391,6 +1413,7 @@ fn wrap_line_internal(
     initial_max: i32,
     tabstop: i32,
     wrap_sign_width: i32,
+    ambiguous: AmbiguousWidth,
     render: bool,
 ) -> (Vec<WrappedLine>, usize) {
     let mut lines = Vec::new();
@@ -1408,7 +1431,7 @@ fn wrap_line_internal(
     let mut max_width = initial_max;
     let cont_max = (initial_max - wrap_sign_width).max(1);
     let mut width = 0;
-    for (cluster, mut w) in crate::width::graphemes(input) {
+    for (cluster, mut w) in graphemes(input, ambiguous) {
         match cluster {
             b"\t" => w = tabstop - (prefix + width) % tabstop,
             b"\r" => w = 1,

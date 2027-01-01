@@ -501,6 +501,7 @@ impl Terminal {
                 height,
             ),
         };
+        renderer.set_ambiguous_width(metrics.ambiguous);
         if opts.inputless {
             renderer.hide_cursor();
         }

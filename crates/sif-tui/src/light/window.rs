@@ -72,15 +72,15 @@ impl LightWindow {
         color: ColorPair,
     ) {
         self.move_to(r, row, 0);
-        let hw = width::rune_width(line);
+        let hw = width::rune_width(line, r.ambiguous);
         let mut available = self.width;
         let mut buf = [0; 4];
         if let Some(left) = left {
             self.cprint(r, color, left.encode_utf8(&mut buf).as_bytes());
-            available -= width::rune_width(left);
+            available -= width::rune_width(left, r.ambiguous);
         }
         if let Some(right) = right {
-            available -= width::rune_width(right);
+            available -= width::rune_width(right, r.ambiguous);
         }
         let available = available.max(0);
         self.cprint(
@@ -136,7 +136,7 @@ impl LightWindow {
             self.outer_horizontal(r, true, color);
         }
         if !horizontal_only && (shape.has_left() || shape.has_right()) {
-            let vw = width::rune_width(self.border.left);
+            let vw = width::rune_width(self.border.left, r.ambiguous);
             for y in 0..self.height {
                 // Corner rows are already painted by the horizontal lines.
                 if (y == 0 && shape.has_top()) || (y == self.height - 1 && shape.has_bottom()) {
@@ -153,12 +153,13 @@ impl LightWindow {
     fn fill_text(&mut self, r: &mut LightRenderer, text: &[u8], reset: &str) -> FillReturn {
         let mut source = text.split(|&b| b == b'\n').peekable();
         while let Some(line) = source.next() {
-            let lines = wrap_line(
+            let lines = wrap_line_with(
                 line,
                 self.posx,
                 self.width,
                 self.tabstop,
                 self.wrap_sign_width,
+                r.ambiguous,
             );
             let last_line = source.peek().is_none();
             for (i, line) in lines.iter().enumerate() {
@@ -177,7 +178,7 @@ impl LightWindow {
                         let mut sign = self.wrap_sign.as_bytes();
                         let mut width = self.wrap_sign_width;
                         if width > self.width {
-                            (sign, width) = width::truncate(sign, self.width);
+                            (sign, width) = width::truncate(sign, self.width, r.ambiguous);
                         }
                         r.queued.extend_from_slice(DIM.as_bytes());
                         r.text(sign, reset);
@@ -272,7 +273,7 @@ impl Window for LightWindow {
             return;
         }
         let color = r.palette.border_color(window_type);
-        let width = width::rune_width(b.right);
+        let width = width::rune_width(b.right, r.ambiguous);
         for row in top_content..=bottom_content {
             self.vertical(r, row, width, color);
         }

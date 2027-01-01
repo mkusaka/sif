@@ -659,7 +659,17 @@ impl PaneShared {
                     let interrupt = reader.try_clone()?;
                     cmd.stdout(OwnedFd::from(writer.try_clone()?))
                         .stderr(OwnedFd::from(writer));
-                    let child = cmd.spawn()?;
+                    let child = cmd.spawn().map_err(|err| {
+                        let reason = if err.kind() == io::ErrorKind::InvalidInput {
+                            "invalid argument".into()
+                        } else {
+                            sif_util::syscall_message(&err)
+                        };
+                        io::Error::new(
+                            err.kind(),
+                            format!("fork/exec {}: {reason}", cmd.get_program().display()),
+                        )
+                    })?;
                     Ok((child, reader, interrupt))
                 })();
                 match start {
@@ -681,8 +691,7 @@ impl PaneShared {
             let (mut child, reader, _ticket) = match started {
                 Ok(started) => started,
                 Err(err) => {
-                    let shell = request.command.executor.shell().display();
-                    let message = format!("failed to run {shell}: {err}");
+                    let message = sif_util::syscall_message(&err);
                     send(
                         false,
                         PreviewResult {

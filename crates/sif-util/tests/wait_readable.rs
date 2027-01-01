@@ -7,6 +7,17 @@ use std::thread;
 use std::time::Duration;
 
 #[test]
+fn selects_a_descriptor_above_fd_setsize() {
+    let (left, mut right) = std::os::unix::net::UnixStream::pair().unwrap();
+    let high = rustix::io::fcntl_dupfd_cloexec(&left, libc::FD_SETSIZE as i32).unwrap();
+    right.write_all(b"ready").unwrap();
+    assert_eq!(
+        sif_util::wait_readable(Some(high.as_fd()), None, Some(Duration::ZERO)).unwrap(),
+        (true, false)
+    );
+}
+
+#[test]
 fn sees_data_and_the_end_of_a_named_pipe() {
     let path = std::env::temp_dir().join(format!("sif-wait-{}", std::process::id()));
     let _ = fs::remove_file(&path);

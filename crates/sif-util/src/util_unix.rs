@@ -63,7 +63,7 @@ impl Executor {
         let mut shell = if self.shell.as_bytes().contains(&b'/') {
             PathBuf::from(&self.shell)
         } else {
-            look_path(&self.shell)?
+            look_path(&self.shell).map_err(|err| exec_lookup_error(&self.shell, err, false))?
         };
         if !shell.as_os_str().as_bytes().contains(&b'/') {
             // A bare relative result (execerrdot=0) is already resolved. Do
@@ -120,7 +120,10 @@ impl Executor {
         command: impl AsRef<OsStr>,
     ) -> io::Result<Infallible> {
         let shell = look_path(&self.shell).unwrap_or_else(|error| {
-            eprintln!("fzf (become): exec: {:?}: {error}", self.shell);
+            eprintln!(
+                "fzf (become): {}",
+                exec_lookup_error(&self.shell, error, true)
+            );
             std::process::exit(127);
         });
         let shell = CString::new(shell.as_os_str().as_bytes())?;
@@ -151,6 +154,35 @@ impl Executor {
         unsafe { libc::execve(shell.as_ptr(), argv.as_ptr(), envp.as_ptr()) };
         Err(io::Error::last_os_error())
     }
+}
+
+/// Format an OS error in the style used by Go's syscall package.
+pub fn syscall_message(error: &io::Error) -> String {
+    let message = error.to_string();
+    if error.raw_os_error().is_some() {
+        message
+            .split(" (os error ")
+            .next()
+            .unwrap()
+            .to_ascii_lowercase()
+    } else {
+        message
+    }
+}
+
+fn exec_lookup_error(shell: &OsStr, error: io::Error, explicit: bool) -> io::Error {
+    let reason = syscall_message(&error);
+    let reason = if explicit
+        && shell.as_bytes().contains(&b'/')
+        && matches!(
+            error.kind(),
+            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+        ) {
+        format!("stat {}: {reason}", shell.display())
+    } else {
+        reason
+    };
+    io::Error::new(error.kind(), format!("exec: {shell:?}: {reason}"))
 }
 
 /// Replace the child's environment with raw Unix `KEY=VALUE` entries.

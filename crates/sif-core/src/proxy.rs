@@ -250,6 +250,7 @@ fn copy_proxy_output(
     output: Option<Sender<Vec<u8>>>,
     sep: u8,
     done: &AtomicBool,
+    cancel: &UnixStream,
 ) -> io::Result<()> {
     let mut pipe = BufReader::new(pipe);
     let mut record = Vec::new();
@@ -294,7 +295,7 @@ fn copy_proxy_output(
                         Err(err) => return Err(err),
                     }
                 }
-                thread::sleep(PIPE_POLL);
+                sif_util::wait_readable(Some(pipe.get_ref().as_fd()), Some(cancel.as_fd()), None)?;
             }
             Err(err) => return Err(err),
         }
@@ -463,7 +464,8 @@ fn run_proxy_in(
     let output_sender = opts.output.clone();
     let input_receiver = opts.input.take();
     thread::scope(|scope| {
-        let output_worker = scope.spawn(|| copy_proxy_output(pipe, output_sender, sep, &done));
+        let output_worker =
+            scope.spawn(|| copy_proxy_output(pipe, output_sender, sep, &done, &cancelled));
         let input_worker = input.as_ref().map(|input| {
             scope.spawn(|| copy_proxy_input(&input.0, input_receiver, print_sep, &done, &cancelled))
         });

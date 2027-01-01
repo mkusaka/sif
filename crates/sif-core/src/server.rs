@@ -239,10 +239,7 @@ fn serve<A: Send + 'static, L: AsFd + Send + 'static, C: Connection>(
                         io::ErrorKind::Interrupted
                             | io::ErrorKind::WouldBlock
                             | io::ErrorKind::ConnectionAborted
-                    ) =>
-                {
-                    ()
-                }
+                    ) => {}
                 // Do not spin if a persistent accept failure (e.g. EMFILE)
                 // leaves the listening socket readable.
                 Err(_) if !wait_retry(cancel) => break,

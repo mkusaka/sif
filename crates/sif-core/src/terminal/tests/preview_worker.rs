@@ -125,6 +125,18 @@ fn preview_worker_streams_clears_and_preserves_bytes() {
 }
 
 #[test]
+fn preview_worker_cancels_after_output_eof() {
+    let worker = Worker::new();
+    let canceled = worker.enqueue(1, "printf 'done\\n'; exec sleep 15 >&- 2>&-");
+    let output = worker.next_display(|event| event.result.spinner.is_empty());
+    assert_eq!(output.result.lines.as_ref(), [Arc::from(&b"done\n"[..])]);
+    worker.enqueue(2, "printf latest");
+    canceled.cancel();
+    let output = worker.next_display(|event| event.generation == 2);
+    assert_eq!(output.result.lines.as_ref(), [Arc::from(&b"latest"[..])]);
+}
+
+#[test]
 fn preview_worker_cancels_and_coalesces_pending_commands() {
     let worker = Worker::new();
     let canceled = worker.enqueue(1, "printf 'first\\n'; exec sleep 15");

@@ -1,5 +1,15 @@
 use super::super::tests::terminal;
 use super::*;
+use std::thread;
+
+#[test]
+fn stopped_cancel_handle_prevents_subsequent_reads() {
+    let (_, mut input, _peer) = terminal(false, true);
+    let cancel = input.cancel_handle();
+    cancel.stop();
+    assert_eq!(input.get_char(true).event_type, Invalid);
+    assert_eq!(input.get_char(true).event_type, Invalid);
+}
 
 #[test]
 fn light_renderer() {
@@ -8,7 +18,7 @@ fn light_renderer() {
     let canceller = thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_secs(1);
         loop {
-            if cancel.0.lock().unwrap().is_some() {
+            if cancel.0.lock().unwrap().wake.is_some() {
                 cancel.cancel();
                 return;
             }
