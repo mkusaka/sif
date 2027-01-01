@@ -96,8 +96,12 @@ run_shard() { # shard-name file-with-tests
     "$ruby" -Itest -e 'Dir["./test/test_*.rb"].sort.each { |f| require f }' -- --verbose --name "/^(${pattern})\$/" > "$dir/log" 2>&1 || true
     tmux kill-server 2> /dev/null || true
   )
-  grep -oE '^Test[A-Za-z]+#test_[^ ]+ = [0-9.]+ s = .' "$dir/log" |
-    awk '{ print $1 "\t" $NF "\t" $3 }' > "$dir/results" || true
+  # Minitest writes the test name before running it and the timing/status
+  # afterward. Child diagnostics can split these onto different lines.
+  awk '
+    /^Test[A-Za-z]+#test_[^ ]+ = / { name=$1; sub(/^[^ ]+ = /, "") }
+    name && /^[0-9]+\.[0-9]+ s = [.SFE]$/ { print name "\t" $4 "\t" $1; name="" }
+  ' "$dir/log" > "$dir/results"
 }
 
 list_tests > "$tmp/all"

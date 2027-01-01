@@ -151,8 +151,10 @@ class Finder:
                     struct.pack('HHHH', rows, cols, 0, 0))
 
     def sample(self, force=False):
+        if not self.with_children:
+            return
         now = CLOCK()
-        if self.with_children and (force or now >= self.next_sample):
+        if force or now >= self.next_sample:
             if (sample := usage(self.pid)) is not None:
                 previous = self.usage or sample
                 self.usage = tuple(max(a, b) for a, b in zip(previous, sample))
@@ -171,7 +173,7 @@ class Finder:
             if remaining <= 0:
                 raise TimeoutError(f'missing {marker.pattern!r}; tty tail: {self.log[-500:]!r}')
             try:
-                data = self.screen.read(min(remaining, .01))
+                data = self.screen.read(min(remaining, .01) if self.with_children else remaining)
             except (OSError, EOFError) as error:
                 raise EOFError(f'finder exited; tty tail: {self.log[-500:]!r}') from error
             self.log = (self.log + data)[-4096:]
@@ -319,7 +321,6 @@ def interactive(command, scenario, n, path, directory, args):
                 if group == 'startup':
                     metrics['prompt_ms'] = elapsed(f.start, f.until(b'> '))
                     return metrics
-                f.sample()
                 first = f.until(ROW)
                 metrics['first_list_ms'] = elapsed(f.start, first)
                 if name == 'loading':
@@ -361,13 +362,13 @@ def interactive(command, scenario, n, path, directory, args):
                         metrics[f'{label}_ms'] = f.key(key, count_marker(count(n, divisor), n))
                 elif group == 'ui':
                     if name in ('scroll', 'wrap'):
-                        # A wrap toggle changes geometry; advancing several rows also
-                        # introduces new text past the original screen edge.
                         if name == 'wrap':
                             f.pending = b''
                             start = CLOCK()
-                            f.resize(24, 50)
-                            metrics['rewrap_ms'] = elapsed(start, f.until('東京'.encode()))
+                            # Narrower columns force rewrapping. Extra height
+                            # exposes a record that cannot be on the old frame.
+                            f.resize(72, 60)
+                            metrics['rewrap_ms'] = elapsed(start, f.until(b'r00000008'))
                         else:
                             metrics['down_ms'] = f.key(b'\x1b[B', rb_pointer(1))
                     elif name == 'page':
@@ -475,7 +476,7 @@ def cases(args):
         elif group == 'load' or name == 'stream':
             sizes = args.size or [100_000, 1_000_000] + ([10_000_000] if args.large else [])
         else:
-            sizes = (args.size or [1_000_000 if name in ('toggle-all', 'accept-many') else 100_000])[:1]
+            sizes = args.size or [1_000_000 if name in ('toggle-all', 'accept-many') else 100_000]
         for n in sizes:
             yield scenario, n
 
