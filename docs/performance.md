@@ -254,8 +254,10 @@ with `--features profiling`. Use the same toolchain for compared Rust releases.
   Walk loads default to 100k files; increase `--walker-size` explicitly when
   disk/inode cost is acceptable. File/command loads and streaming default to
   100k and 1M records; `--large` adds 10M. Search/UI default to 100k except
-  toggle-all and accept-many (1M). No corpus generation time is included. The
-  timings reflect warm filesystem caches, not a controlled cold disk.
+  toggle-all and accept-many (1M). Use `--threads` for the same explicit worker
+  limit, or omit it to compare each finder's defaults. No corpus generation
+  time is included. The timings reflect warm filesystem caches, not a
+  controlled cold disk.
 - The PTY handles terminal queries, sends real key/resize events, and drains
   the rendered bytes. It waits for the closing synchronized-update sequence
   after the relevant marker. Final search markers require the expected count,
@@ -322,12 +324,79 @@ attribution, not comparison with unprofiled wall-time runs.
 To check exclusion from normal builds (use the same profile and toolchain):
 
 ```sh
+export CARGO_TARGET_DIR=target/performance/exclusion
 cargo +1.101.0 build --release -j2
-mkdir -p target/performance
-cp target/release/sif target/performance/sif-default
+cp "$CARGO_TARGET_DIR/release/sif" "$CARGO_TARGET_DIR/sif-default"
 cargo +1.101.0 build --release -j2 --no-default-features
-cmp target/performance/sif-default target/release/sif
-! nm target/release/sif | grep -E 'sif_util.*trace|ScanCounters'
-! strings target/release/sif | grep -F SIF_TRACE
+cmp "$CARGO_TARGET_DIR/sif-default" "$CARGO_TARGET_DIR/release/sif"
+! nm "$CARGO_TARGET_DIR/sif-default" | grep -E 'sif_util.*trace|ScanCounters'
+! strings "$CARGO_TARGET_DIR/sif-default" | grep -F SIF_TRACE
 nm "$TRACE_SIF" | grep 'sif_util.*trace' | head
 ```
+
+On the Apple Silicon run below, both release builds were byte-identical
+(3,397,344 bytes). Neither contained trace symbols or the `SIF_TRACE` string;
+setting the environment variable did not create a file. The feature build
+emitted trace symbols and produced JSON consumed by the summary script.
+
+### Outside-in baseline
+
+Apple Silicon, Rust 1.101.0, reference fzf from the revision in
+[the porting guide](porting.md). Five interleaved trials per scenario on the
+synthetic fixtures, with the toolchain/worker machine shared. Values are
+medians, `fzf / sif`; the script also prints the p95 and minimum. The initial
+calibration was 0.029 ms for an echo and 0.085 ms for a synthetic frame; the
+corresponding p95 values were 3.359 and 4.277 ms. A quieter repeat measured
+0.013 / 0.042 ms (median) and 0.060 / 0.379 ms (p95). Treat sub-millisecond
+samples and the busy-machine tails accordingly.
+
+| Workload | First list (ms) | Full count (ms) | Finder CPU (ms) | Peak RSS (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| Plain, 100k | 36.28 / 23.47 | 44.04 / 23.56 | 13.53 / 8.49 | 17.95 / 13.03 |
+| Plain, 1M | 37.81 / 46.46 | 87.67 / 46.51 | 81.02 / 40.35 | 103.25 / 98.20 |
+| ANSI, 1M | 43.38 / 56.19 | 407.59 / 286.57 | 501.91 / 231.89 | 210.11 / 172.75 |
+| `--with-nth`, 1M | 36.98 / 60.42 | 608.29 / 408.37 | 587.28 / 307.37 | 239.25 / 134.39 |
+| `--nth`, 1M | 36.89 / 45.93 | 95.32 / 52.06 | 72.16 / 39.75 | 103.11 / 98.17 |
+| `--read0`, 1M | 39.33 / 52.32 | 78.57 / 52.60 | 72.60 / 39.78 | 103.20 / 98.20 |
+| `--tail`, 1M | 40.05 / 39.14 | 93.20 / 47.14 | 74.43 / 34.41 | 98.66 / 51.41 |
+| `--header-lines`, 1M | 32.66 / 40.74 | 111.65 / 52.41 | 79.20 / 38.49 | 103.16 / 98.25 |
+| `--tac`, 1M | 94.19 / 48.26 | 94.34 / 48.83 | 78.68 / 38.83 | 103.16 / 98.22 |
+| Command, 1M (live sampling) | 48.19 / 44.58 | 250.68 / 110.70 | 90.03 / 40.74 | 103.36 / 98.19 |
+| Walker, 100k files | 57.42 / 59.03 | 87.49 / 91.85 | 170.73 / 154.45 | 25.47 / 16.86 |
+| Plain, 10M (one opt-in pair) | 35.48 / 57.33 | 688.33 / 493.99 | 565.47 / 340.66 | 953.06 / 949.33 |
+
+| Workload | Median ms, fzf / sif |
+| --- | ---: |
+| Empty startup | 22.28 / 17.07 |
+| Fuzzy, final character `q` | 2.27 / 4.75 |
+| Exact, final character `q` | 4.05 / 5.18 |
+| Multi-term, final term | 2.50 / 2.59 |
+| Path / history schemes, second character | 2.76 / 4.22; 2.14 / 3.29 |
+| No-sort, second character | 2.26 / 4.24 |
+| Backspace from `zxq` | 0.47 / 0.55 |
+| Paste `zxq` / switch to `vyk` | 4.85 / 4.88; 1.51 / 2.67 |
+| Type while loading, partial / final | 11.64 / 14.13; 238.73 / 197.12 |
+| Scroll / page down / page up | 0.13 / 0.09; 0.49 / 0.28; 0.33 / 0.22 |
+| Resize / Unicode rewrap | 1.48 / 0.48; 6.47 / 2.29 |
+| Preview start / page | 14.34 / 13.90; 0.35 / 0.29 |
+| Reload / change-with-nth | 49.60 / 31.15; 40.22 / 23.99 |
+| Toggle all / accept all, 1M | 188.74 / 183.29; 3026.92 / 3101.63 |
+| Streaming filter, 1M, first output / drain | 7.79 / 7.61; 334.16 / 256.49 |
+
+### Three slow spots on repeat
+
+The comparison above is intentionally unprofiled. The slowest search cases
+varied, so the search measurements were repeated with nine interleaved trials
+and `--with-nth` with five. These are the three worst distinct scenarios in
+that repeat. Trace measurements come from separate `SIF_TRACE` trials and
+locate work on the Rust side, not the reason for fzf's timing.
+
+| Scenario | Repeat median, fzf / sif | Trace evidence |
+| --- | ---: | --- |
+| Loaded fuzzy search, second character, 100k | 2.08 / 3.63 ms (1.75×) | The `x` result took 4.23 ms from decode to flush in the trace: 3.54 ms scanning, 0.21 ms sorting and 0.25 ms in the relevant render batches. |
+| Switch to unrelated `vyk`, 100k | 2.63 / 4.45 ms (1.69×) | From the paste commit to the result flush, 3.16 of 3.50 ms was worker scan. The switch back to `zx` hit the whole-result cache (98 chunks avoided). |
+| First list with `--with-nth`, 1M | 38.15 / 60.74 ms (1.59×) | One trace had 29.31 ms in terminal initialization, a 10.08 ms snapshot before the first list render, and 22.58 ms in that frame's flush. Block building totalled 292.71 ms over the load; the full count still completed sooner than fzf's. These spans overlap. |
+
+The initially slower `q` step in fuzzy search reversed in the repeat
+(3.00 / 2.63 ms). The no-sort `x` step narrowed to 3.41 / 4.38 ms. Neither
+initial ratio on its own is a stable regression estimate.

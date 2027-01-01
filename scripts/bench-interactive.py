@@ -233,8 +233,9 @@ class Finder:
             except OSError as error:
                 if error.errno != errno.EIO:
                     raise
+                time.sleep(.001)
             except EOFError:
-                pass
+                time.sleep(.001)
         if self.status not in allowed:
             raise ValueError(f'finder exited {self.status}; tty tail: {self.log[-500:]!r}')
         return CLOCK()
@@ -505,6 +506,7 @@ def main():
     parser.add_argument('--scenario', action='append', help='group or name (repeatable; default: all)')
     parser.add_argument('--list', action='store_true')
     parser.add_argument('--runs', type=int, default=5)
+    parser.add_argument('--threads', type=int, help='set the same matcher worker limit in both binaries')
     parser.add_argument('--size', type=int, action='append', help='override corpus sizes; >=128')
     parser.add_argument('--walker-size', type=int, default=100_000)
     parser.add_argument('--large', action='store_true', help='also load/stream 10M records')
@@ -523,6 +525,8 @@ def main():
         parser.error('provide at least one finder executable or --calibrate')
     if args.runs < 1 or args.walker_size < 128 or any(n < 128 for n in args.size or []):
         parser.error('need positive runs and at least 128 records')
+    if args.threads is not None and args.threads < 1:
+        parser.error('thread count must be positive')
     binaries = [str(Path(x).resolve()) for x in args.binaries]
     if len(set(binaries)) != len(binaries):
         parser.error('executable paths must be distinct')
@@ -550,6 +554,8 @@ def main():
                 for run in range(args.runs):
                     for binary in binaries[::1 if run % 2 == 0 else -1]:
                         command = [*shlex.split(args.launcher or ''), binary]
+                        if args.threads is not None:
+                            command.append(f'--threads={args.threads}')
                         try:
                             if name == 'stream':
                                 metrics = streaming(command, n, path, args.timeout)
