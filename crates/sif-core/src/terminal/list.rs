@@ -7,17 +7,16 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use sif_tui::{Renderer, Window};
-use sif_util::eventbox::Events;
+use sif_tui::{EventType, Renderer, Window};
 use sif_util::util::constrain;
 
 use crate::constants::PROGRESS_MIN_DURATION;
-use crate::options::{LayoutType, Options};
+use crate::options::{LayoutType, Options, TRACK_DISABLED};
 use crate::pattern::Pattern;
 use crate::tokenizer::{join_tokens, strip_last_delimiter, tokenize, transform};
 use crate::{Chunk, Item, ItemRef, MatchResult, Merger, Range, RankedItem};
 
-use super::event_loop::Invocation;
+use super::event_loop::{Invocation, LoopEvent};
 use super::layout::WindowId;
 use super::{Config, Req, ReqEvent, Shared, State, Terminal};
 
@@ -75,7 +74,7 @@ pub(super) struct WaitState {
     pub blocked_at: Option<Instant>,
     pub pending: Vec<Invocation>,
     pub searching: bool,
-    feedback: Option<Arc<AtomicBool>>,
+    pub(super) feedback: Option<Arc<AtomicBool>>,
 }
 
 /// Keep the last displayed list available for full redraws while tracking or
@@ -677,6 +676,215 @@ impl Terminal {
     /// The coordinator supplies the pattern that produced this result, not a
     /// reconstruction from the currently editable query or current nth fields.
     pub fn update_list(&self, result: MatchResult, display_pattern: Option<Arc<Pattern>>) {
-        todo!("UpdateList")
+        let final_ = result.is_final();
+        let (Some(merger), Some(pass_merger)) = (result.merger, result.pass_merger) else {
+            assert!(result.cancelled, "completed match must carry both mergers");
+            return;
+        };
+        let shared = &self.0;
+        let mut guard = shared.state.lock().unwrap();
+        let state = &mut *guard;
+        let wait_was_blocked = state.wait.blocked;
+        let mut wake_up = false;
+        if final_ {
+            state.wait.searching = false;
+            if state.wait.blocked {
+                state.unblock_wait();
+                wake_up = !state.wait.pending.is_empty();
+                // Do not display the intermediate cursor before replaying motions.
+                state.search.pending_req_list |= wake_up;
+            }
+            state.info.progress = 100;
+        }
+        let revision = merger.revision;
+        let compatible = state.search.revision.compatible(revision);
+        let mut prev_index = None;
+        if compatible && !state.tracking.track.disabled() {
+            prev_index = if state.list.merger.is_empty() {
+                merger.first().map(|item| item.index())
+            } else {
+                state.list.current_index()
+            };
+        }
+        // Keep the target across results from before change-header-lines.
+        if result.header_lines == state.sections.header_lines
+            && let Some(index) = state.selection.target_index.take()
+        {
+            prev_index = Some(index);
+        }
+        state.search.result_query = result.query;
+        state.list.merger = Arc::clone(if state.list.raw {
+            &pass_merger
+        } else {
+            &merger
+        });
+        state.list.result_merger = merger;
+        state.list.display_pattern = display_pattern;
+        state.search.pass_merger = pass_merger;
+        state.list.match_map.clear();
+        if state.list.raw {
+            state.list.match_map.extend(
+                state
+                    .list
+                    .result_merger
+                    .iter()
+                    .map(|item| (item.index(), item.rank)),
+            );
+        }
+        if state.search.revision != revision {
+            if compatible {
+                let min = state.list.result_merger.min_index;
+                let max = state.list.result_merger.max_index;
+                state.list.selected.retain(|&index, _| match min.cmp(&max) {
+                    std::cmp::Ordering::Less => (min..max).contains(&index),
+                    std::cmp::Ordering::Greater => index >= min || index < max,
+                    std::cmp::Ordering::Equal => false,
+                });
+            } else {
+                state.search.excluded = Default::default();
+                if state.tracking.sync
+                    && !state.tracking.id_nth.is_empty()
+                    && state.selection.multi > 0
+                    && !state.list.selected.is_empty()
+                {
+                    state.selection.pending = state
+                        .list
+                        .selected
+                        .drain()
+                        .map(|(_, selected)| {
+                            let key = track_key_for(
+                                selected.item.as_ref(),
+                                &state.tracking.id_nth,
+                                &shared.config,
+                            );
+                            (key, selected)
+                        })
+                        .collect();
+                }
+                state.list.selected.clear();
+                state.clear_num_lines_cache();
+            }
+            state.search.revision = revision;
+            state.selection.version += 1;
+            if state
+                .search
+                .before_with_nth
+                .is_some_and(|before| revision.after(before))
+            {
+                state.search.before_with_nth = None;
+                state.clear_num_lines_cache();
+                state.force_rerender_list();
+                if state.selection.multi > 0 && !state.list.selected.is_empty() {
+                    let matches = state.list.result_merger.to_map();
+                    state
+                        .list
+                        .selected
+                        .retain(|index, _| matches.contains_key(index));
+                }
+            }
+        }
+        let mut send_event = |event: EventType| {
+            state.search.pending_req_list = true;
+            shared.channels.send(LoopEvent::Internal(event.as_event()));
+        };
+        if state.search.trigger_load {
+            state.search.trigger_load = false;
+            send_event(EventType::Load);
+        }
+        let track_was_blocked = state.tracking.blocked;
+        if !state.tracking.key.is_empty() && (!state.tracking.sync || !state.info.reading) {
+            let tracking = &mut state.tracking;
+            let found = state.list.merger.iter().enumerate().find(|&(_, item)| {
+                *tracking.key_cache.entry(item.index()).or_insert_with(|| {
+                    track_key_for(item, &tracking.id_nth, &shared.config) == tracking.key
+                })
+            });
+            if let Some((position, item)) = found {
+                state.list.cy = position as i32;
+                if tracking.track.current() {
+                    tracking.track.index = Some(item.index());
+                }
+            }
+            if found.is_some() || !state.info.reading {
+                state.unblock_track();
+            }
+        } else if let Some(index) = prev_index.filter(|&index| index >= 0) {
+            let pos = state.list.cy - state.list.offset;
+            let count = state.list.merger.len() as i32;
+            if let Some(position) = state.list.merger.find_index(index) {
+                state.list.cy = position as i32;
+                state.list.offset = state.list.cy - pos;
+            } else if state.tracking.track.current() {
+                state.tracking.track = TRACK_DISABLED;
+                state.list.cy = pos;
+                state.list.offset = 0;
+            } else if state.list.cy > count {
+                state.list.cy = count - count.min(state.max_items()) + pos;
+            }
+        }
+        if !state.list_held() {
+            state.vset(state.list.cy);
+        }
+        if !state.info.reading && !state.selection.pending.is_empty() {
+            for item in state.list.merger.iter() {
+                let key = track_key_for(item, &state.tracking.id_nth, &shared.config);
+                if let Some(selected) = state.selection.pending.remove(&key) {
+                    state.list.selected.insert(
+                        item.index(),
+                        SelectedItem {
+                            order: selected.order,
+                            item: OwnedItemRef::new(&state.list.merger, item),
+                        },
+                    );
+                }
+                if state.selection.pending.is_empty() {
+                    break;
+                }
+            }
+            state.selection.pending.clear();
+        }
+        let mut need_activation = false;
+        let mut send_if_bound = |kind: EventType| {
+            if state.binding.keymap.contains_key(&kind.into()) {
+                state.search.pending_req_list = true;
+                shared.channels.send(LoopEvent::Internal(kind.as_event()));
+            }
+        };
+        if !state.info.reading {
+            match state.list.result_merger.len() {
+                0 => {
+                    send_if_bound(EventType::Zero);
+                    need_activation = state.suppress
+                        && !shared.config.has_result_actions
+                        && !shared.config.has_load_actions
+                        && shared.config.has_focus_actions;
+                }
+                1 => send_if_bound(EventType::One),
+                _ => {}
+            }
+        }
+        if shared.config.has_result_actions {
+            send_if_bound(EventType::Result);
+            if !state.info.reading {
+                send_if_bound(EventType::ResultFinal);
+            }
+        }
+        let update_list = !state.list_held() && !state.search.pending_req_list;
+        let update_prompt =
+            track_was_blocked && !state.tracking.blocked || wait_was_blocked && !state.wait.blocked;
+        drop(guard);
+        if wake_up {
+            shared.channels.send(LoopEvent::Wake);
+        }
+        shared.request(Req::Info);
+        if update_list {
+            shared.request(Req::List);
+        }
+        if update_prompt {
+            shared.request(Req::Prompt);
+        }
+        if need_activation {
+            shared.request(Req::Activate);
+        }
     }
 }

@@ -2,7 +2,6 @@ use super::*;
 use crate::Revision;
 
 #[test]
-#[ignore = "body pending"]
 fn header_change_keeps_target_across_older_result() {
     let words = [
         "src/main/java/com/example/service/UserService.java",
@@ -27,6 +26,8 @@ fn header_change_keeps_target_across_older_result() {
         ..Options::default()
     });
     term.0.state.lock().unwrap().selection.target_index = Some(1);
+    // The excluded first row is restored just before it becomes a header.
+    // The second item should stay focused after the header change.
     for n in [0, 1] {
         let merger = Arc::new(Merger::pass(
             Arc::clone(&chunks),
