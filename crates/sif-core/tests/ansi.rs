@@ -451,3 +451,34 @@ fn each_attribute_alone_makes_a_state_colored() {
     let other = interpret_code(b"\x1b]8;;http://a\x1b\\", None);
     assert_ne!(linked, other, "another link with the same address");
 }
+
+#[test]
+fn links_and_line_clears_keep_the_previous_style() {
+    let red_on_blue = interpret_code(b"\x1b[31;44m", None);
+    let linked = interpret_code(b"\x1b]8;id=1;http://a\x07", Some(&red_on_blue));
+    assert_eq!(
+        (linked.fg, linked.bg, linked.lbg),
+        (Color(1), Color(4), Color::DEFAULT)
+    );
+    let url = linked.url.as_ref().unwrap();
+    assert_eq!(
+        (&*url.params, &*url.uri),
+        (b"id=1".as_slice(), b"http://a".as_slice())
+    );
+    assert_eq!(
+        interpret_code(b"\x1b]8;;\x1b\\", Some(&linked)),
+        red_on_blue
+    );
+
+    for clear in [b"\x1b[K".as_slice(), b"\x1b[0K"] {
+        let state = interpret_code(clear, Some(&red_on_blue));
+        assert_eq!(
+            (state.fg, state.bg, state.lbg),
+            (Color(1), Color(4), Color(4))
+        );
+        assert_eq!(interpret_code(clear, None), AnsiState::default());
+    }
+    for other in [b"\x1b[1K".as_slice(), b"\x1b[2J", b"\x1b(B", b"\n"] {
+        assert_eq!(interpret_code(other, Some(&red_on_blue)), red_on_blue);
+    }
+}
