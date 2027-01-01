@@ -19,6 +19,7 @@ mod actions_preview;
 pub mod bench_support;
 mod event_loop;
 mod exec;
+mod interrupt;
 mod layout;
 mod list;
 mod placeholder;

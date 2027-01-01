@@ -490,6 +490,7 @@ impl Shared {
     }
 
     fn start_signals(self: &Arc<Self>) -> io::Result<SignalWorker> {
+        let interrupt = super::interrupt::InterruptLatch::register(Arc::clone(self))?;
         let mut signals = Signals::new([SIGINT, SIGTERM, SIGHUP])?;
         if !self
             .state
@@ -506,7 +507,9 @@ impl Shared {
         let worker = thread::spawn(move || {
             for signal in signals.forever() {
                 let req = match signal {
-                    SIGINT if shared.executing.load(Ordering::Acquire) => continue,
+                    // The child might already have exited by the time this
+                    // worker is scheduled. Use the state at signal delivery.
+                    SIGINT if !interrupt.take() => continue,
                     SIGWINCH => Req::Resize,
                     SIGCONT => Req::Reinit,
                     _ => Req::Quit,
