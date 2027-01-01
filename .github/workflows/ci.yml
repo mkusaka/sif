@@ -72,7 +72,9 @@ jobs:
           python3 scripts/bench-interactive.py target/debug/sif --runs 1 --size 128 --walker-size 128 --calibrate --jsonl target/performance-smoke.jsonl
           SIF_TRACE=target/trace-smoke.json python3 scripts/bench-interactive.py target/debug/sif --scenario search/fuzzy --runs 1 --size 128
           scripts/trace-summary.py target/trace-smoke.json --require read --require scan_worker --require result_final --require bytes_written
+          bash -n scripts/profile.sh
           bash -n scripts/profile-pty.sh
+          python3 scripts/profile-summary.py --help >/dev/null
 
   integration:
     runs-on: ubuntu-24.04

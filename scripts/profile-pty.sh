@@ -60,6 +60,9 @@ python3 "$root/scripts/bench-interactive.py" "$binary" --scenario "$scenario" --
 if [[ ${PROFILE_SAMPLER:-samply} == samply ]]; then
   test -s "$out/profile.json"
   printf 'Profile: %s\n' "$out/profile.json"
+  if [[ -s "$out/profile.syms.json" ]]; then
+    python3 "$root/scripts/profile-summary.py" "$out/profile.json" "$binary"
+  fi
 else
   test -d "$out/profile.trace"
   printf 'Profile: %s\n' "$out/profile.trace"
