@@ -76,16 +76,36 @@ pub struct Token {
     pub prefix_length: i32,
 }
 
-fn regex_matches<'a>(re: &'a Regex, text: &'a [u8]) -> impl Iterator<Item = (usize, usize)> + 'a {
+fn regex_matches<'a>(re: &'a Regex, raw: &'a [u8]) -> impl Iterator<Item = (usize, usize)> + 'a {
+    // Go's regexp engine sees each invalid byte as U+FFFD. Match against
+    // that rune view, but split the original byte slices at the matched bounds.
+    let mut decoded = Vec::new();
+    let mut origins = Vec::new();
+    if std::str::from_utf8(raw).is_err() {
+        let mut offset = 0;
+        for chunk in raw.utf8_chunks() {
+            let valid = chunk.valid().as_bytes();
+            decoded.extend_from_slice(valid);
+            origins.extend(offset..offset + valid.len());
+            offset += valid.len();
+            for _ in chunk.invalid() {
+                decoded.extend_from_slice("\u{fffd}".as_bytes());
+                origins.extend([offset; 3]);
+                offset += 1;
+            }
+        }
+        origins.push(raw.len());
+    }
     // Go advances by a decoded rune after a zero-width match, including
     // when the match is adjacent to a previous, non-empty match.
     let mut at = 0;
     let mut previous_end = None;
     std::iter::from_fn(move || {
+        let text = if origins.is_empty() { raw } else { &decoded };
         while at <= text.len() {
             let m = re.find_at(text, at)?;
             if m.is_empty() {
-                let valid = text[m.end()..]
+                let valid = text[m.end()..text.len().min(m.end() + 4)]
                     .utf8_chunks()
                     .next()
                     .and_then(|c| c.valid().chars().next());
@@ -97,7 +117,11 @@ fn regex_matches<'a>(re: &'a Regex, text: &'a [u8]) -> impl Iterator<Item = (usi
                 at = m.end();
             }
             previous_end = Some(m.end());
-            return Some((m.start(), m.end()));
+            return Some(if origins.is_empty() {
+                (m.start(), m.end())
+            } else {
+                (origins[m.start()], origins[m.end()])
+            });
         }
         None
     })
@@ -108,11 +132,12 @@ pub fn tokenize(text: &[u8], delimiter: &Delimiter) -> Vec<Token> {
     let mut prefix_length = 0;
     let mut push = |part: &[u8], prefix: &mut i32| {
         let text = Arc::new(to_chars(part));
+        let prefix_length = *prefix;
+        *prefix = prefix.wrapping_add(text.len() as i32);
         tokens.push(Token {
-            prefix_length: *prefix,
-            text: Arc::clone(&text),
+            prefix_length,
+            text,
         });
-        *prefix += text.len() as i32;
     };
     match delimiter {
         Delimiter::Awk => {

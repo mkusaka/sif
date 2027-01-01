@@ -1,3 +1,9 @@
+use std::{
+    cmp::Reverse,
+    collections::{BinaryHeap, HashMap},
+    sync::Mutex,
+};
+
 use crate::chunklist::{CHUNK_SIZE, Chunks, count_items};
 use crate::result::{ItemRef, RankedItem};
 
@@ -29,6 +35,7 @@ pub struct Merger {
     chunks: Chunks,
     ranks: Vec<RankedItem>,
     pass_start: Option<usize>,
+    merge: Option<Mutex<MergeState>>,
     count: usize,
     sorted: bool,
     tac: bool,
@@ -36,6 +43,25 @@ pub struct Merger {
     pub revision: Revision,
     pub min_index: i32,
     pub max_index: i32,
+}
+
+type Priority = Reverse<(u64, i32, usize)>;
+
+#[derive(Debug)]
+struct MergeState {
+    lists: Vec<std::vec::IntoIter<RankedItem>>,
+    // Heap entries point to the current head of each worker's list.
+    heap: BinaryHeap<Priority>,
+    merged: Vec<RankedItem>,
+}
+
+fn priority(chunks: &Chunks, rank: RankedItem, list: usize, sorted: bool, tac: bool) -> Priority {
+    let index = rank.resolve(chunks).index();
+    Reverse((
+        if sorted { rank.sort_key() } else { 0 },
+        if sorted && tac { !index } else { index },
+        list,
+    ))
 }
 
 impl Merger {
@@ -57,6 +83,7 @@ impl Merger {
             count: ranks.len(),
             ranks,
             pass_start: None,
+            merge: None,
             sorted,
             tac,
             final_: false,
@@ -73,6 +100,7 @@ impl Merger {
             chunks,
             ranks: Vec::new(),
             pass_start: Some(start),
+            merge: None,
             sorted: false,
             tac,
             final_: false,
@@ -80,6 +108,41 @@ impl Merger {
             min_index: min.wrapping_add(start as i32),
             max_index: max,
         }
+    }
+
+    pub fn from_lists(
+        chunks: Chunks,
+        lists: Vec<Vec<RankedItem>>,
+        sorted: bool,
+        tac: bool,
+        revision: Revision,
+    ) -> Self {
+        let (min, max) = index_bounds(&chunks);
+        let mut merger = Self::new(chunks, Vec::new(), sorted, tac, revision, min, max);
+        let mut lists = lists.into_iter().filter(|l| !l.is_empty());
+        let first = lists.next().unwrap_or_default();
+        let Some(second) = lists.next() else {
+            merger.count = first.len();
+            merger.ranks = first;
+            return merger;
+        };
+        let lists: Vec<_> = [first, second]
+            .into_iter()
+            .chain(lists)
+            .map(Vec::into_iter)
+            .collect();
+        merger.count = lists.iter().map(ExactSizeIterator::len).sum();
+        let heap = lists
+            .iter()
+            .enumerate()
+            .map(|(i, r)| priority(&merger.chunks, r.as_slice()[0], i, sorted, tac))
+            .collect();
+        merger.merge = Some(Mutex::new(MergeState {
+            lists,
+            heap,
+            merged: Vec::new(),
+        }));
+        merger
     }
 
     pub fn len(&self) -> usize {
@@ -112,6 +175,19 @@ impl Merger {
                 item: item as u32,
                 points: [0; 4],
             }
+        } else if let Some(state) = &self.merge {
+            let mut state = state.lock().unwrap();
+            while state.merged.len() <= index {
+                let Reverse((_, _, list)) = state.heap.pop().expect("valid result index");
+                let rank = state.lists[list].next().expect("nonempty merge list");
+                if let Some(&next) = state.lists[list].as_slice().first() {
+                    state
+                        .heap
+                        .push(priority(&self.chunks, next, list, self.sorted, self.tac));
+                }
+                state.merged.push(rank);
+            }
+            state.merged[index]
         } else {
             self.ranks[index]
         };
@@ -152,6 +228,10 @@ impl Merger {
         self.iter()
             .map(|r| r.index())
             .eq(other.iter().map(|r| r.index()))
+    }
+
+    pub fn to_map(&self) -> HashMap<i32, ItemRef<'_>> {
+        self.iter().map(|r| (r.index(), r)).collect()
     }
 
     pub fn cacheable(&self) -> bool {

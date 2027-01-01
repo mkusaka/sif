@@ -2,12 +2,34 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::mpsc::{Receiver, Sender};
 
-use sif_tui::tui::{BorderShape, ColorTheme, EMPTY_THEME, Event, NO_COLOR_THEME};
+use sif_tui::tui::{BorderShape, ColorTheme, EMPTY_THEME, NO_COLOR_THEME};
 
-use crate::actions::Keymap;
+use crate::actions::{BindingEvent, Keymap};
 use crate::constants::DEFAULT_JUMP_LABELS;
 use crate::tokenizer::{Delimiter, Range, Token};
 
+mod arguments;
+mod parsers;
+#[cfg(test)]
+mod tests;
+mod validation;
+
+pub use arguments::{
+    apply_preset, parse_args, parse_options, parse_options_with_env, parse_shell_words,
+};
+pub(crate) use parsers::parse_float;
+pub use parsers::{
+    delimiter_regexp, first_line, nth_transformer, parse_algo, parse_border, parse_height,
+    parse_info_style, parse_label_position, parse_layout, parse_margin, parse_marker_multi_line,
+    parse_preview_window, parse_scheme, parse_size, parse_theme, parse_tiebreak,
+    parse_tmux_options, parse_walker_opts, split_nth, str_lines,
+};
+pub use validation::{
+    border_columns, border_lines, input_border_faces_list, no_separator_line, post_process_options,
+    resolve_input_border_shape, validate_options, validate_sign, validate_spinner,
+};
+
+pub const USAGE: &str = include_str!("options_usage.txt");
 pub const DEFAULT_BORDER_SHAPE: BorderShape = BorderShape::Rounded;
 pub const DEFAULT_INFO_PREFIX: &str = " < ";
 pub const DEFAULT_TTY_DEVICE: &str = "/dev/tty";
@@ -111,18 +133,8 @@ pub fn track_current(index: i32) -> TrackOption {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HistoryOptions {
-    pub path: String,
-    pub max_size: usize,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ListenAddress {
-    pub host: String,
-    pub port: u16,
-    pub path: String,
-}
+pub use crate::history::History;
+pub use crate::server::{ListenAddress, parse_listen_address};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct HeightSpec {
@@ -155,7 +167,7 @@ pub struct LabelOpts {
     pub bottom: bool,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct PreviewOpts {
     pub command: String,
     pub position: WindowPosition,
@@ -258,7 +270,7 @@ pub struct Options {
     pub exit0: bool,
     pub filter: Option<String>,
     pub toggle_sort: bool,
-    pub expect: HashMap<Event, String>,
+    pub expect: HashMap<BindingEvent, String>,
     pub keymap: Keymap,
     pub preview: PreviewOpts,
     pub preview2: PreviewOpts,
@@ -267,7 +279,7 @@ pub struct Options {
     pub printer: Printer,
     pub print_sep: String,
     pub sync: bool,
-    pub history: Option<HistoryOptions>,
+    pub history: Option<History>,
     pub header: Vec<String>,
     pub header_lines: i32,
     pub header_first: bool,
@@ -305,7 +317,9 @@ pub struct Options {
     pub version: bool,
     pub help: bool,
     pub threads: i32,
-    pub bench: std::time::Duration,
+    /// Benchmark duration in signed nanoseconds.
+    pub bench: i64,
+    pub default_border_shape: BorderShape,
     pub tty_default: String,
 }
 
@@ -553,6 +567,7 @@ pub fn default_options(env: &EnvLookup<'_>) -> Options {
         help: Default::default(),
         threads: Default::default(),
         bench: Default::default(),
+        default_border_shape: DEFAULT_BORDER_SHAPE,
         tty_default: DEFAULT_TTY_DEVICE.into(),
     }
 }

@@ -3,7 +3,10 @@ use std::sync::Arc;
 
 use sif_util::chars::{Chars, to_chars};
 
-use crate::ansi::AnsiOffset;
+use crate::{
+    ansi::{AnsiOffset, strip_ansi},
+    tokenizer::{Delimiter, Token, strip_last_delimiter, tokenize},
+};
 
 /// An input record and its display/search representation.
 #[derive(Clone, Debug, Default)]
@@ -39,6 +42,26 @@ impl Item {
         self.orig_text
             .as_deref()
             .map_or_else(|| self.text.to_bytes(), Cow::Borrowed)
+    }
+
+    /// Original bytes, optionally without the escape sequences in the original.
+    pub fn as_bytes(&self, strip: bool) -> Cow<'_, [u8]> {
+        match self.orig_text.as_deref() {
+            Some(raw) if strip => strip_ansi(raw),
+            _ => self.original_bytes(),
+        }
+    }
+
+    pub fn accept_nth(
+        &self,
+        strip: bool,
+        delimiter: &Delimiter,
+        transformer: &dyn Fn(&[Token], i32) -> Vec<u8>,
+    ) -> Vec<u8> {
+        let tokens = tokenize(&self.as_bytes(strip), delimiter);
+        let mut bytes = transformer(&tokens, self.index());
+        bytes.truncate(strip_last_delimiter(&bytes, delimiter).len());
+        bytes
     }
 
     pub fn uncached_copy(&self) -> Self {

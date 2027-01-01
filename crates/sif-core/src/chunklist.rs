@@ -11,10 +11,24 @@ pub type Chunks = Arc<[Arc<Chunk>]>;
 pub struct Chunk {
     items: Vec<Item>,
     retired: AtomicBool,
-    tokens: OnceLock<Mutex<Option<(Revision, Arc<[Vec<Token>]>)>>>,
+    tokens: OnceLock<Mutex<Option<(Revision, TokenSlots)>>>,
 }
 
+pub(crate) type TokenSlots = Arc<[OnceLock<Vec<Token>>]>;
+
 impl Chunk {
+    pub(crate) fn token_slots(&self, revision: Revision) -> TokenSlots {
+        let mut current = self.tokens.get_or_init(|| Mutex::new(None)).lock().unwrap();
+        if let Some((r, slots)) = &*current
+            && *r == revision
+        {
+            return Arc::clone(slots);
+        }
+        let slots: TokenSlots = (0..self.items.len()).map(|_| OnceLock::new()).collect();
+        *current = Some((revision, Arc::clone(&slots)));
+        slots
+    }
+
     pub fn new(items: Vec<Item>) -> Self {
         assert!(items.len() <= CHUNK_SIZE);
         Self {
@@ -37,22 +51,6 @@ impl Chunk {
 
     pub(crate) fn is_retired(&self) -> bool {
         self.retired.load(Ordering::Relaxed)
-    }
-
-    pub(crate) fn transformed(
-        &self,
-        revision: Revision,
-        transform: impl Fn(&Item) -> Vec<Token>,
-    ) -> Arc<[Vec<Token>]> {
-        let mut current = self.tokens.get_or_init(|| Mutex::new(None)).lock().unwrap();
-        if let Some((r, tokens)) = &*current
-            && *r == revision
-        {
-            return Arc::clone(tokens);
-        }
-        let tokens: Arc<[Vec<Token>]> = self.items.iter().map(transform).collect();
-        *current = Some((revision, Arc::clone(&tokens)));
-        tokens
     }
 
     pub fn last_index(&self, fallback: i32) -> i32 {
@@ -170,6 +168,13 @@ impl<B: FnMut(&[u8]) -> Option<Item>> ChunkList<B> {
             self.chunks
                 .push_back(Arc::new(Chunk::new(std::mem::take(&mut self.filling))));
         }
+    }
+
+    pub fn len(&self) -> usize {
+        self.count
+    }
+    pub fn is_empty(&self) -> bool {
+        self.count == 0
     }
 
     pub fn clear(&mut self) {

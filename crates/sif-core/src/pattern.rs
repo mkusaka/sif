@@ -1,3 +1,7 @@
+#[cfg(test)]
+#[path = "pattern_tests.rs"]
+mod tests;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -342,7 +346,7 @@ impl Pattern {
             && self
                 .basic
                 .as_ref()
-                .map_or_else(|| self.term_sets.is_empty(), |t| t.text.is_empty())
+                .map_or(self.term_sets.is_empty(), |t| t.text.is_empty())
     }
 
     pub fn transform_input(&self, item: &Item) -> Vec<Token> {
@@ -495,8 +499,8 @@ impl Pattern {
             .or_else(|| self.cache.search(chunk, key));
         let mut bitmap = ChunkBitmap::default();
         let start = out.len();
-        let tokens = (!self.options.nth.is_empty())
-            .then(|| chunk.transformed(self.options.revision, |item| self.transform_input(item)));
+        let tokens =
+            (!self.options.nth.is_empty()).then(|| chunk.token_slots(self.options.revision));
         let direct = if tokens.is_none() && self.options.denylist.is_empty() {
             match &self.term_sets[..] {
                 [set] => match &set[..] {
@@ -541,7 +545,9 @@ impl Pattern {
                 let mut bounds = Bounds::default();
                 let Some(score) = self.visit_matches(
                     item,
-                    tokens.as_ref().map(|ts| ts[i].as_slice()),
+                    tokens
+                        .as_ref()
+                        .map(|ts| ts[i].get_or_init(|| self.transform_input(item)).as_slice()),
                     self.options.with_pos,
                     slab,
                     |off, _| bounds.add(off),

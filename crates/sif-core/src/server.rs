@@ -5,11 +5,16 @@ use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{SyncSender, TrySendError};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+
+use crate::actions::{Action, parse_single_action_list};
+
+#[cfg(test)]
+#[path = "server_tests.rs"]
+mod tests;
 
 const CRLF: &str = "\r\n";
 const HTTP_OK: &str = "HTTP/1.1 200 OK\r\n";
@@ -78,28 +83,44 @@ pub fn parse_listen_address(address: &str) -> Result<ListenAddress, String> {
 
 /// Owns the listening address. Dropping it stops accepting requests and unlinks its Unix socket.
 pub struct HttpListener {
-    closed: Arc<AtomicBool>,
+    close: Option<Box<dyn FnOnce() + Send>>,
     sock: Option<PathBuf>,
 }
 
 impl Drop for HttpListener {
     fn drop(&mut self) {
-        self.closed.store(true, Ordering::Release);
+        if let Some(close) = self.close.take() {
+            close();
+        }
         if let Some(path) = &self.sock {
             let _ = fs::remove_file(path);
         }
     }
 }
 
-pub fn start_http_server_with_parser<A: Send + 'static>(
+/// Bind a listener and return its lifetime handle and port (zero for Unix sockets).
+pub fn start_http_server(
     address: ListenAddress,
-    action_channel: SyncSender<Vec<A>>,
+    action_channel: SyncSender<Vec<Action>>,
     get_handler: impl Fn(GetParams) -> String + Send + 'static,
-    parse_actions: impl Fn(&[u8]) -> Result<Vec<A>, String> + Send + 'static,
 ) -> io::Result<(HttpListener, u16)> {
     let api_key = std::env::var_os("FZF_API_KEY")
         .unwrap_or_default()
         .into_encoded_bytes();
+    start_http_server_with_key(address, action_channel, get_handler, parse_actions, api_key)
+}
+
+fn parse_actions(body: &[u8]) -> Result<Vec<Action>, String> {
+    parse_single_action_list(&String::from_utf8_lossy(body), false)
+}
+
+fn start_http_server_with_key<A: Send + 'static>(
+    address: ListenAddress,
+    action_channel: SyncSender<Vec<A>>,
+    get_handler: impl Fn(GetParams) -> String + Send + 'static,
+    parse_actions: impl Fn(&[u8]) -> Result<Vec<A>, String> + Send + 'static,
+    api_key: Vec<u8>,
+) -> io::Result<(HttpListener, u16)> {
     if !address.is_local() && api_key.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -107,11 +128,6 @@ pub fn start_http_server_with_parser<A: Send + 'static>(
         ));
     }
     let sock = (!address.sock.is_empty()).then(|| PathBuf::from(&address.sock));
-    let closed = Arc::new(AtomicBool::new(false));
-    let mut handle = HttpListener {
-        closed: closed.clone(),
-        sock: None,
-    };
     let server = HttpServer {
         api_key,
         action_channel,
@@ -134,10 +150,21 @@ pub fn start_http_server_with_parser<A: Send + 'static>(
                 format!("failed to listen on {}", path.display()),
             )
         })?;
-        handle.sock = Some(path.clone());
         let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
-        listener.set_nonblocking(true)?;
-        thread::spawn(move || serve(closed, || listener.accept().map(|pair| pair.0), server));
+        if let Err(err) = listener.set_nonblocking(true) {
+            let _ = fs::remove_file(&path);
+            return Err(err);
+        }
+        let handle = serve(
+            listener,
+            Some(path),
+            |l| {
+                let (stream, _) = l.accept()?;
+                stream.set_nonblocking(false)?;
+                Ok(stream)
+            },
+            server,
+        );
         Ok((handle, 0))
     } else {
         // Go's localhost listener prefers the IPv4 loopback.
@@ -154,24 +181,57 @@ pub fn start_http_server_with_parser<A: Send + 'static>(
         })?;
         listener.set_nonblocking(true)?;
         let port = listener.local_addr()?.port();
-        thread::spawn(move || serve(closed, || listener.accept().map(|pair| pair.0), server));
+        let handle = serve(
+            listener,
+            None,
+            |l| {
+                let (stream, _) = l.accept()?;
+                stream.set_nonblocking(false)?;
+                Ok(stream)
+            },
+            server,
+        );
         Ok((handle, port))
     }
 }
 
-fn serve<A, C: Connection>(
-    closed: Arc<AtomicBool>,
-    accept: impl Fn() -> io::Result<C>,
-    server: HttpServer<A, impl Fn(GetParams) -> String, impl Fn(&[u8]) -> Result<Vec<A>, String>>,
-) {
-    while !closed.load(Ordering::Acquire) {
-        match accept() {
-            Ok(mut conn) => {
-                let response = server.handle_http_request(&mut conn);
-                let _ = conn.write_all(response.as_bytes());
+fn serve<A: Send + 'static, L: Send + 'static, C: Connection>(
+    listener: L,
+    sock: Option<PathBuf>,
+    accept: impl Fn(&L) -> io::Result<C> + Send + 'static,
+    server: HttpServer<
+        A,
+        impl Fn(GetParams) -> String + Send + 'static,
+        impl Fn(&[u8]) -> Result<Vec<A>, String> + Send + 'static,
+    >,
+) -> HttpListener {
+    let state = Arc::new((Mutex::new(Some(listener)), Condvar::new()));
+    let worker = state.clone();
+    thread::spawn(move || {
+        let (listener, wake) = &*worker;
+        loop {
+            let guard = listener.lock().unwrap();
+            let Some(listener) = guard.as_ref() else {
+                break;
+            };
+            match accept(listener) {
+                Ok(mut conn) => {
+                    drop(guard);
+                    let response = server.handle_http_request(&mut conn);
+                    let _ = conn.write_all(response.as_bytes());
+                }
+                Err(_) => {
+                    drop(wake.wait_timeout(guard, Duration::from_millis(10)).unwrap());
+                }
             }
-            Err(_) => thread::sleep(Duration::from_millis(10)),
         }
+    });
+    HttpListener {
+        sock,
+        close: Some(Box::new(move || {
+            drop(state.0.lock().unwrap().take());
+            state.1.notify_one();
+        })),
     }
 }
 
@@ -263,6 +323,23 @@ fn trim_space(bytes: &[u8]) -> &[u8] {
         bytes = &bytes[..bytes.len() - ch.len_utf8()];
     }
     bytes
+}
+
+fn header_is(name: &[u8], expected: &str) -> bool {
+    if name.is_ascii() {
+        return name.eq_ignore_ascii_case(expected.as_bytes());
+    }
+    // Go uses Unicode simple lowercase for header names. These are the two
+    // non-ASCII characters that have an ASCII lowercase counterpart.
+    std::str::from_utf8(name).is_ok_and(|name| {
+        name.chars()
+            .map(|ch| match ch {
+                '\u{130}' => 'i',
+                '\u{212a}' => 'k',
+                _ => ch.to_ascii_lowercase(),
+            })
+            .eq(expected.chars())
+    })
 }
 
 fn key_matches(expected: &[u8], actual: &[u8]) -> bool {
@@ -372,7 +449,7 @@ impl<A, G: Fn(GetParams) -> String, P: Fn(&[u8]) -> Result<Vec<A>, String>> Http
                     if let Some(i) = line.iter().position(|&b| b == b':') {
                         let name = &line[..i];
                         let value = trim_space(&line[i + 1..]);
-                        if name.eq_ignore_ascii_case(b"content-length") {
+                        if header_is(name, "content-length") {
                             match std::str::from_utf8(value)
                                 .ok()
                                 .and_then(|v| v.parse::<usize>().ok())
@@ -382,7 +459,7 @@ impl<A, G: Fn(GetParams) -> String, P: Fn(&[u8]) -> Result<Vec<A>, String>> Http
                                 }
                                 _ => return bad("invalid content length"),
                             }
-                        } else if name.eq_ignore_ascii_case(b"x-api-key") {
+                        } else if header_is(name, "x-api-key") {
                             api_key.clear();
                             api_key.extend_from_slice(value);
                         }
