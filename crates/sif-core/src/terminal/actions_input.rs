@@ -1,8 +1,9 @@
 use regex::Regex;
 
-use crate::actions::Action;
+use crate::actions::{Action, ActionType};
 
-use super::InputState;
+use super::{InputState, Req, trim_query};
+use super::render::decode_runes;
 use super::event_loop::EventLoop;
 
 impl InputState {
@@ -43,6 +44,101 @@ pub(super) fn copy_slice<T: Copy>(slice: &[T]) -> Vec<T> {
 impl EventLoop<'_> {
     /// Query/cursor edits, kill/yank, history and bracketed paste.
     pub fn do_input_action(&mut self, action: &Action) -> bool {
-        todo!("Loop.doAction/input")
+        use ActionType::*;
+        match action.t {
+            BracketedPasteBegin => self.paste_start = Some(self.snapshot_query(&self.locked.input.text)),
+            BracketedPasteEnd => {
+                if let Some(start) = self.paste_start.take() {
+                    self.previous_query = start;
+                }
+            }
+            ReplaceQuery => {
+                if let Some(item) = self.locked.list.current_item() {
+                    let text = item.item.text.to_runes().into_owned();
+                    self.locked.input.cx = text.len();
+                    self.locked.input.text = text;
+                }
+            }
+            _ => {
+                let input = &mut self.locked.input;
+                let cx = input.cx;
+                let len = input.text.len();
+                match action.t {
+                    BeginningOfLine => { input.cx = 0; input.xoffset = 0; }
+                    EndOfLine => input.cx = len,
+                    BackwardChar => input.cx = cx.saturating_sub(1),
+                    ForwardChar => input.cx = (cx + 1).min(len),
+                    ClearQuery => { input.text.clear(); input.cx = 0; }
+                    DeleteChar | DeleteCharEof => {
+                        if !input.del_char() && cx == 0 && action.t == DeleteCharEof {
+                            self.req(&[Req::Quit]);
+                        }
+                    }
+                    BackwardDeleteChar | BackwardDeleteCharEof => {
+                        if action.t == BackwardDeleteCharEof && len == 0 {
+                            self.req(&[Req::Quit]);
+                        } else {
+                            if action.t == BackwardDeleteChar { self.beof = len == 0; }
+                            if cx > 0 { input.text.remove(cx - 1); input.cx -= 1; }
+                        }
+                    }
+                    BackwardWord | BackwardSubWord => {
+                        let pattern = if action.t == BackwardWord { input.word_rubout } else { input.sub_word_rubout };
+                        let before = input.text[..cx].iter().collect::<String>();
+                        input.cx = find_last_match(pattern, &before).map_or(0, |i| i + 1);
+                    }
+                    ForwardWord | ForwardSubWord | KillWord | KillSubWord => {
+                        let pattern = if matches!(action.t, ForwardWord | KillWord) { input.word_next } else { input.sub_word_next };
+                        let after = input.text[cx..].iter().collect::<String>();
+                        let end = cx + find_first_match(pattern, &after).map_or(0, |i| i + 1);
+                        if matches!(action.t, ForwardWord | ForwardSubWord) {
+                            input.cx = end;
+                        } else if end > cx {
+                            input.yanked.clear();
+                            input.yanked.extend(input.text.drain(cx..end));
+                        }
+                    }
+                    KillLine => {
+                        if cx < len { input.yanked = input.text.split_off(cx); }
+                    }
+                    UnixLineDiscard | UnixWordRubout | BackwardKillWord | BackwardKillSubWord => {
+                        self.beof = len == 0;
+                        if cx > 0 {
+                            if action.t == UnixLineDiscard {
+                                input.yanked.clear();
+                                input.yanked.extend(input.text.drain(..cx));
+                                input.cx = 0;
+                            } else {
+                                input.rubout(match action.t {
+                                    UnixWordRubout => r"[\t\n\x0C\r ][^\t\n\x0C\r ]",
+                                    BackwardKillWord => input.word_rubout,
+                                    _ => input.sub_word_rubout,
+                                });
+                            }
+                        }
+                    }
+                    Yank => {
+                        input.text.splice(cx..cx, input.yanked.iter().copied());
+                        input.cx += input.yanked.len();
+                    }
+                    Char => { input.text.insert(cx, self.event.char); input.cx += 1; }
+                    Put => {
+                        let chars = action.a.chars();
+                        input.cx += chars.clone().count();
+                        input.text.splice(cx..cx, chars);
+                    }
+                    PrevHistory | NextHistory => {
+                        if let Some(history) = &mut input.history {
+                            history.override_line(input.text.iter().collect::<String>().into_bytes());
+                            let entry = if action.t == PrevHistory { history.previous() } else { history.next() };
+                            input.text = trim_query(&decode_runes(entry).into_iter().collect::<String>());
+                            input.cx = input.text.len();
+                        }
+                    }
+                    _ => unreachable!("non-input action"),
+                }
+            }
+        }
+        true
     }
 }
