@@ -20,8 +20,12 @@ DELIMITERS = [':', '/', ' ', ',', '\t', '\\t', '[:/]', '[:/]+', ' +', '.', '\\.'
 CRITERIA = ['length', 'chunk', 'pathname', 'begin', 'end', 'index']
 
 
-def random_record(rng):
-    return b''.join(rng.choices(PIECES, k=rng.choice([0, 1, 3, 6, 10, 25, rng.randrange(300)])))
+# Long runs of ASCII records take separate paths from the reader to the matcher.
+ASCII_PIECES = [piece for piece in PIECES if piece.isascii() and b'\x1b' not in piece and b'\b' not in piece]
+
+
+def random_record(rng, pieces=PIECES):
+    return b''.join(rng.choices(pieces, k=rng.choice([0, 1, 3, 6, 10, 25, rng.randrange(300)])))
 
 
 def random_term(rng, records=()):
@@ -201,7 +205,8 @@ def main():
         sep = b'\0' if '--read0' in options else b'\n'
         # Cross the 1000-item chunk boundary now and then.
         count = rng.choice([0, 1, 2, rng.randrange(40), rng.randrange(200), rng.randrange(3500)])
-        pool = [random_record(rng) for _ in range(min(count, 60))]
+        pieces = rng.choice([PIECES, ASCII_PIECES, ASCII_PIECES + ['é'.encode()]])
+        pool = [random_record(rng, pieces) for _ in range(min(count, 60))]
         if rng.randrange(4) == 0:
             query = rng.choice(queries)
         else:
