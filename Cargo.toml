@@ -10,10 +10,10 @@ license = "MIT"
 repository = "https://github.com/mkusaka/sif"
 
 [workspace.dependencies]
-sif-util = { path = "crates/sif-util" }
-sif-algo = { path = "crates/sif-algo" }
-sif-tui = { path = "crates/sif-tui" }
-sif-core = { path = "crates/sif-core" }
+sif-util = { path = "crates/sif-util", version = "0.1.0" }
+sif-algo = { path = "crates/sif-algo", version = "0.1.0" }
+sif-tui = { path = "crates/sif-tui", version = "0.1.0" }
+sif-core = { path = "crates/sif-core", version = "0.1.0" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

@@ -18,7 +18,7 @@ use sif_core::{
 
 const VERSION: &str = "0.77";
 const REVISION: &str = "devel";
-const MAN_PAGE: &str = include_str!("../../../man/man1/fzf.1");
+const MAN_PAGE: &str = include_str!("../man/man1/fzf.1");
 
 fn print_script(label: &str, content: &str) {
     println!("### {label} ###\n{}\n### end: {label} ###", content.trim());
@@ -57,11 +57,11 @@ fn run() -> Result<i32, String> {
         ($shell:literal) => {
             print_script(
                 concat!("key-bindings.", $shell),
-                include_str!(concat!("../../../shell/key-bindings.", $shell)),
+                include_str!(concat!("../shell/key-bindings.", $shell)),
             );
             print_script(
                 concat!("completion.", $shell),
-                include_str!(concat!("../../../shell/completion.", $shell)),
+                include_str!(concat!("../shell/completion.", $shell)),
             );
             return Ok(EXIT_OK);
         };
