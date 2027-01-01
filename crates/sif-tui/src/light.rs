@@ -11,6 +11,7 @@ pub use input::{CancelHandle, LightInput};
 pub use window::LightWindow;
 
 use crate::{light_unix as unix, tty_out, tui::*, width};
+use std::cell::Cell;
 use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
@@ -77,8 +78,7 @@ pub struct LightRenderer {
     palette: Palette,
     clear_on_exit: bool,
     orig_state: Option<libc::termios>,
-    width: i32,
-    height: i32,
+    dimensions: Cell<(i32, i32)>,
     xoffset: i32,
     tabstop: i32,
     zoomed: bool,
@@ -154,8 +154,7 @@ impl LightRenderer {
             palette,
             clear_on_exit,
             orig_state: None,
-            width: 0,
-            height: 0,
+            dimensions: Cell::new((0, 0)),
             xoffset: 0,
             tabstop,
             zoomed: false,
@@ -172,19 +171,15 @@ impl LightRenderer {
         (renderer, input)
     }
 
-    fn text(&mut self, mut bytes: &[u8], allow_nlcr: bool, reset_code: &str, cleanse: bool) {
+    fn text(&mut self, mut bytes: &[u8], reset_code: &str) {
         while !bytes.is_empty() {
             let (c, n) = width::decode(bytes);
-            let nlcr = matches!(c, '\n' | '\r');
-            if nlcr && !allow_nlcr {
+            if matches!(c, '\n' | '\r') {
                 self.queued.extend_from_slice(DIM.as_bytes());
                 self.queued
                     .extend_from_slice(if c == '\r' { "␍" } else { "␊" }.as_bytes());
                 self.queued.extend_from_slice(reset_code.as_bytes());
-            } else if nlcr
-                || (c == '\x1b' && !cleanse)
-                || (c >= ' ' && !matches!(c, '\u{80}'..='\u{9f}' | '\u{fffd}'))
-            {
+            } else if c == '\x1b' || (c >= ' ' && !matches!(c, '\u{80}'..='\u{9f}' | '\u{fffd}')) {
                 self.queued.extend_from_slice(&bytes[..n]);
             }
             bytes = &bytes[n..];
@@ -243,13 +238,12 @@ impl LightRenderer {
         self.alt_screen = false;
     }
 
-    fn update_terminal_size(&mut self) {
+    fn update_terminal_size(&self) {
         let (width, height) = self.shared.size().map_or_else(
             |_| (env_int("COLUMNS", 80), env_int("LINES", 24)),
             |s| (s.columns, s.lines),
         );
-        self.width = width;
-        self.height = self.max_height(height);
+        self.dimensions.set((width, self.max_height(height)));
     }
     fn max_height(&self, height: i32) -> i32 {
         if self.zoomed {
@@ -500,18 +494,13 @@ impl Renderer for LightRenderer {
         self.shared.offset.lock().unwrap().row()
     }
     fn max_x(&self) -> i32 {
-        self.width
+        self.dimensions.get().0
     }
     fn max_y(&self) -> i32 {
-        if self.height != 0 {
-            self.height
-        } else {
-            self.max_height(
-                self.shared
-                    .size()
-                    .map_or_else(|_| env_int("LINES", 24), |s| s.lines),
-            )
+        if self.dimensions.get().1 == 0 {
+            self.update_terminal_size();
         }
+        self.dimensions.get().1
     }
     fn size(&self) -> TermSize {
         self.shared.raw_size()

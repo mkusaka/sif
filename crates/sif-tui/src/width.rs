@@ -1,4 +1,6 @@
 //! Width adapter. Keep the layout code independent of the uniseg implementation.
+//! Switch `rune_width`, `graphemes`, and `truncate` to `sif_util::width` when it
+//! is integrated. `decode` and `is_graphic` also support the byte input parser.
 
 mod tables;
 

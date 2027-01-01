@@ -211,7 +211,16 @@ impl Color {
 }
 
 pub fn hex_to_color(rrggbb: &str) -> Color {
-    let component = |i| i32::from_str_radix(&rrggbb[i..i + 2], 16).unwrap_or(0);
+    assert!(
+        rrggbb.len() >= 7,
+        "expected an RGB color with six hex digits"
+    );
+    let component = |i| {
+        rrggbb
+            .get(i..i + 2)
+            .and_then(|s| i32::from_str_radix(s, 16).ok())
+            .unwrap_or(0)
+    };
     Color((1 << 24) + (component(1) << 16) + (component(3) << 8) + component(5))
 }
 
@@ -447,6 +456,9 @@ pub trait Window {
     }
     fn draw_border(&mut self, renderer: &mut Self::Renderer);
     fn draw_h_border(&mut self, renderer: &mut Self::Renderer);
+    /// Draw the inner edge of an inline section, using its color for the
+    /// entire row including junctions. Use the bottom glyph to bond a block
+    /// or thin-block separator to the list content on the opposite side.
     fn draw_h_separator(
         &mut self,
         renderer: &mut Self::Renderer,
@@ -454,6 +466,8 @@ pub trait Window {
         window_type: WindowType,
         use_bottom: bool,
     );
+    /// Repaint the verticals around the inclusive content row range, plus
+    /// the selected outer edge (if any), in the inline section's color.
     fn paint_section_frame(
         &mut self,
         renderer: &mut Self::Renderer,

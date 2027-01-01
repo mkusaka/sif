@@ -76,11 +76,13 @@ fn unknown_escape_sequence() {
     ] {
         input.shared.mouse.store(mouse, Relaxed);
         input.buffer = sequence.as_bytes().to_vec();
+        input.start = 0;
         let (event, consumed) = input.esc_sequence();
         assert_eq!(event.event_type, want, "{sequence:?}");
+        assert_eq!(consumed, size, "{sequence:?}");
         assert_eq!(
-            consumed,
-            size + usize::from(sequence.starts_with("\x1b\x1b")),
+            input.start,
+            usize::from(sequence.starts_with("\x1b\x1b")),
             "{sequence:?}"
         );
     }
@@ -196,12 +198,9 @@ fn key_after_sequence() {
     ] {
         input.shared.mouse.store(mouse, Relaxed);
         input.buffer = sequence.as_bytes().to_vec();
+        input.start = 0;
         let (event, consumed) = input.esc_sequence();
         assert_eq!(event.event_type, want, "{sequence:?}");
-        assert_eq!(
-            consumed,
-            size + usize::from(sequence.starts_with("\x1b\x1b")),
-            "{sequence:?}"
-        );
+        assert_eq!(consumed, size, "{sequence:?}");
     }
 }

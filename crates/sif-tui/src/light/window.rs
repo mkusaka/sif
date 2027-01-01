@@ -163,7 +163,7 @@ impl LightWindow {
             let last_line = source.peek().is_none();
             for (i, line) in lines.iter().enumerate() {
                 if self.posx < self.width {
-                    r.text(&line.text, false, reset, false);
+                    r.text(&line.text, reset);
                     self.posx += line.display_width;
                 }
                 if i + 1 < lines.len() || !last_line {
@@ -180,7 +180,7 @@ impl LightWindow {
                             (sign, width) = width::truncate(sign, self.width);
                         }
                         r.queued.extend_from_slice(DIM.as_bytes());
-                        r.text(sign, false, reset, false);
+                        r.text(sign, reset);
                         r.invalidate_sgr();
                         r.set_sgr(reset);
                         self.move_to(r, self.posy, width);
@@ -312,7 +312,13 @@ impl Window for LightWindow {
     fn cprint(&mut self, r: &mut LightRenderer, pair: ColorPair, text: &[u8]) {
         let code = csi_color(pair.fg(), pair.bg(), pair.ul(), pair.attr());
         r.set_sgr(&code);
-        r.text(text, false, &code, true);
+        // Cleanse before decoding so bytes separated by ESC can form a rune.
+        if memchr::memchr(b'\x1b', text).is_some() {
+            let clean: Vec<_> = text.iter().copied().filter(|&b| b != b'\x1b').collect();
+            r.text(&clean, &code);
+        } else {
+            r.text(text, &code);
+        }
     }
     fn fill(&mut self, r: &mut LightRenderer, text: &[u8]) -> FillReturn {
         self.move_to(r, self.posy, self.posx);

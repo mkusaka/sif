@@ -49,7 +49,7 @@ impl LightInput {
     pub(super) fn new(shared: Arc<Shared>) -> Self {
         Self {
             shared,
-            esc_delay: DEFAULT_ESC_DELAY,
+            esc_delay: 0,
             cancel: CancelHandle::default(),
             buffer: Vec::new(),
             start: 0,
@@ -156,7 +156,10 @@ impl LightInput {
         let mut skipped = 0;
         let mut size = 1;
         let event = self.parse_escape(&mut skipped, &mut size);
-        let bytes = &self.buffer[self.start + skipped..];
+        // An extra ESC is a prefix, not part of the CSI/SS3 being framed.
+        // Remove it before checking whether the rest is still arriving.
+        self.start += skipped;
+        let bytes = &self.buffer[self.start..];
         if bytes.len() >= 3
             && csi_introducer(bytes[1])
             && let Ok(Some(end)) = csi_end(bytes)
@@ -165,10 +168,10 @@ impl LightInput {
                 size = end;
             }
             if end > 4 && end > size {
-                return (Invalid.as_event(), skipped + end);
+                return (Invalid.as_event(), end);
             }
         }
-        (event, skipped + size)
+        (event, size)
     }
 
     fn parse_escape(&mut self, skipped: &mut usize, size: &mut usize) -> Event {

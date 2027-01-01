@@ -19,7 +19,7 @@ fn light_renderer() {
     assert_eq!(input.get_char(true).event_type, Invalid);
     canceller.join().unwrap();
 
-    for c in 'a'..'z' {
+    for c in 'a'..='z' {
         for c in [c, c.to_ascii_uppercase()] {
             input.buffer = vec![c as u8];
             input.start = 0;

@@ -83,10 +83,37 @@ fn late_key_after_unfinished_sequence() {
 }
 
 #[test]
+fn late_completion_of_alt_prefixed_sequence() {
+    let (_, mut input, mut peer) = terminal(false, false);
+    peer.write_all(b"\x1b\x1b[1;").unwrap();
+    let sender = thread::spawn(move || {
+        thread::sleep(Duration::from_millis((2 * DEFAULT_ESC_DELAY) as u64));
+        peer.write_all(b"5A").unwrap();
+    });
+    assert_eq!(input.get_char(false), CtrlUp.as_event());
+    sender.join().unwrap();
+}
+
+#[test]
 fn get_char_read_error() {
-    let (r, mut input, peer) = terminal(false, false);
-    let capture = Capture::attach(&r);
-    drop(peer);
+    // Reading a write-only descriptor yields an error without invalidating a
+    // descriptor that Rust still owns.
+    let tty = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/null")
+        .unwrap();
+    let capture = Capture::default();
+    let (_r, mut input) = LightRenderer::with_output(
+        tty,
+        Box::new(capture.clone()),
+        EMPTY_THEME,
+        Palette::default(),
+        false,
+        8,
+        false,
+        false,
+        Box::new(|h| h),
+    );
     expect_events(&mut input, &[Fatal.as_event()]);
     assert_eq!(capture.written(), "", "input reader wrote to the terminal");
 }
