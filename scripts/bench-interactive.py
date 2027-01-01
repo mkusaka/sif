@@ -161,17 +161,28 @@ class Finder:
             self.next_sample = now + .01
 
     def until(self, marker, frame=True):
+        return self.until_all(marker, frame=frame)[0]
+
+    def until_all(self, *markers, frame=True):
         deadline = CLOCK() + self.timeout
-        marker = re.compile(re.escape(marker)) if isinstance(marker, bytes) else marker
+        patterns = [re.compile(re.escape(m)) if isinstance(m, bytes) else m for m in markers]
+        seen = [None] * len(patterns)
         while True:
             end = self.pending.rfind(FRAME_END) if frame else len(self.pending)
-            if end >= 0 and marker.search(CSI.sub(b'', self.pending[:end])):
-                return CLOCK()
-            if end >= 0 and frame:
-                self.pending = self.pending[end + len(FRAME_END):]
+            if end >= 0:
+                plain = CSI.sub(b'', self.pending[:end])
+                observed = CLOCK()
+                for i, pattern in enumerate(patterns):
+                    if seen[i] is None and pattern.search(plain):
+                        seen[i] = observed
+                if None not in seen:
+                    return seen
+                if frame:
+                    self.pending = self.pending[end + len(FRAME_END):]
             remaining = deadline - CLOCK()
             if remaining <= 0:
-                raise TimeoutError(f'missing {marker.pattern!r}; tty tail: {self.log[-500:]!r}')
+                missing = [p.pattern for p, t in zip(patterns, seen) if t is None]
+                raise TimeoutError(f'missing {missing!r}; tty tail: {self.log[-500:]!r}')
             try:
                 data = self.screen.read(min(remaining, .01) if self.with_children else remaining)
             except (OSError, EOFError) as error:
@@ -322,9 +333,8 @@ def interactive(command, scenario, n, path, directory, args):
                 if group == 'startup':
                     metrics['prompt_ms'] = elapsed(f.start, f.until(b'> '))
                     return metrics
-                first = f.until(ROW)
-                metrics['first_list_ms'] = elapsed(f.start, first)
                 if name == 'loading':
+                    metrics['first_list_ms'] = elapsed(f.start, f.until(ROW))
                     f.profile_ready()
                     f.pending = b''
                     start = CLOCK()
@@ -341,8 +351,11 @@ def interactive(command, scenario, n, path, directory, args):
                             feeder.terminate()
                         feeder.wait()
                 else:
-                    end = f.until(count_marker(total, total))
-                    metrics['full_count_ms'] = elapsed(f.start, end)
+                    # The list and info line can be flushed separately, in
+                    # either order. Keep both witnesses until both have drawn.
+                    first, counted = f.until_all(ROW, count_marker(total, total))
+                    metrics['first_list_ms'] = elapsed(f.start, first)
+                    metrics['full_count_ms'] = elapsed(f.start, max(first, counted))
                 f.sample()
                 if name != 'loading':
                     f.profile_ready()

@@ -299,7 +299,18 @@ impl Window for LightWindow {
     }
     fn move_and_clear(&mut self, r: &mut LightRenderer, y: i32, x: i32) {
         self.move_to(r, y, x);
-        // Do not erase a preview on the right.
+        if r.alt_screen
+            && self.bg.is_default()
+            && (0..self.width).contains(&x)
+            && self.left + self.width == r.max_x()
+        {
+            // EL leaves the cursor in place and avoids sending a full row of
+            // spaces. Do not use it across another window, on the shell's
+            // screen, or when clearing requires a non-default background.
+            r.set_sgr(RESET);
+            r.csi("K");
+            return;
+        }
         self.print(r, &vec![b' '; (self.width - x).max(0) as usize]);
         self.move_to(r, y, x);
     }
