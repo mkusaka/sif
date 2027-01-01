@@ -1,0 +1,271 @@
+use std::fs::File;
+use std::io::{self, Write};
+use std::sync::Mutex;
+
+use sif_tui::{WindowType, make_border_style};
+use sif_util::Executor;
+
+use crate::proxy::NativePaneEnv;
+use crate::terminal::{CoordinatorEvents, Terminal};
+use crate::{Chunk, MatchResult, Merger, Revision};
+
+use super::*;
+
+#[derive(Clone, Default)]
+struct Output(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Output {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+// The ASCII fixtures only need the renderer's cursor motions. Persist cells
+// across frames to test that redraws overwrite old content, not just emit text.
+struct Screen {
+    cells: Vec<Vec<u8>>,
+    x: usize,
+    y: usize,
+}
+
+impl Screen {
+    fn new(width: usize, height: usize) -> Self {
+        Self {
+            cells: vec![vec![b' '; width]; height],
+            x: 0,
+            y: 0,
+        }
+    }
+
+    fn apply(&mut self, mut bytes: &[u8]) {
+        while let Some((&byte, rest)) = bytes.split_first() {
+            bytes = rest;
+            match byte {
+                b'\r' => self.x = 0,
+                b'\x1b' => {
+                    assert_eq!(bytes[0], b'[');
+                    let end = bytes[1..]
+                        .iter()
+                        .position(|c| (b'@'..=b'~').contains(c))
+                        .unwrap()
+                        + 1;
+                    let args = std::str::from_utf8(&bytes[1..end]).unwrap();
+                    match bytes[end] {
+                        b'A' => self.y -= args.parse::<usize>().unwrap(),
+                        b'B' => self.y += args.parse::<usize>().unwrap(),
+                        b'G' => self.x = args.parse::<usize>().unwrap() - 1,
+                        b'm' | b'h' | b'l' => (),
+                        other => panic!("unexpected CSI {args}{}", char::from(other)),
+                    }
+                    bytes = &bytes[end + 1..];
+                }
+                b' '..=b'~' => {
+                    let row = &mut self.cells[self.y];
+                    let x = self.x.min(row.len() - 1);
+                    row[x] = byte;
+                    self.x += 1;
+                }
+                other => panic!("expected an ASCII screen fixture, got {other:#x}"),
+            }
+        }
+    }
+
+    fn rows(&self) -> Vec<&str> {
+        self.cells
+            .iter()
+            .map(|line| std::str::from_utf8(line).unwrap().trim_end())
+            .collect()
+    }
+}
+
+fn terminal(mut opts: Options, width: i32, height: i32) -> (Terminal, Output) {
+    opts.unicode = false;
+    opts.separator = Some(String::new());
+    opts.scrollbar = Some(String::new());
+    crate::options::post_process_options(&mut opts);
+    let output = Output::default();
+    let term = Terminal::with_tty(
+        &opts,
+        Arc::new(CoordinatorEvents::new()),
+        Arc::new(Executor::new("sh -c")),
+        Box::new(|_| ()),
+        &NativePaneEnv::default(),
+        File::open("/dev/null").unwrap(),
+        Some(Box::new(output.clone())),
+    )
+    .unwrap();
+    {
+        let mut state = term.0.state.lock().unwrap();
+        state.windows.list = Some(state.renderer.new_window(
+            0,
+            0,
+            width,
+            height,
+            WindowType::List,
+            make_border_style(BorderShape::None, false),
+            false,
+        ));
+        state
+            .list_cache
+            .prev_lines
+            .resize_with(height as usize, ItemLine::default);
+    }
+    (term, output)
+}
+
+fn publish(term: &Terminal, records: &[&[u8]]) {
+    let chunks = vec![Arc::new(Chunk::new(
+        records
+            .iter()
+            .enumerate()
+            .map(|(i, text)| Item::new(text, i as i32))
+            .collect(),
+    ))]
+    .into();
+    let mut merger = Merger::pass(chunks, false, Revision::default(), 0);
+    merger.final_ = true;
+    let merger = Arc::new(merger);
+    term.update_count(records.len(), true, None);
+    term.update_list(
+        MatchResult {
+            merger: Some(Arc::clone(&merger)),
+            pass_merger: Some(merger),
+            ..MatchResult::default()
+        },
+        None,
+    );
+}
+
+fn draw(term: &Terminal, output: &Output) -> Vec<u8> {
+    let mut locked = LockedState::lock(&term.0, true);
+    locked.print_list(&term.0.config.delimiter);
+    locked.print_prompt();
+    locked.print_info();
+    locked.print_header(&term.0.config.delimiter);
+    locked.print_footer(&term.0.config.delimiter);
+    locked.renderer.refresh_windows(&[]);
+    std::mem::take(&mut *output.0.lock().unwrap())
+}
+
+#[test]
+fn trims_graphemes_and_recalculates_tabs_from_the_left() {
+    let metrics = TextMetrics::new(8, false);
+    let text: Vec<_> = "1234\t5678".chars().collect();
+    for (width, offset) in [(12, 0), (11, 5), (4, 5), (3, 6), (0, 9)] {
+        assert_eq!(
+            metrics.trim_left(&text, width, 0),
+            (&text[offset..], offset)
+        );
+    }
+    let text: Vec<_> = "xe\u{301}界".chars().collect();
+    assert_eq!(metrics.trim_left(&text, 3, 0), (&text[1..], 1));
+    assert_eq!(metrics.trim_left(&text, 3, 1), (&text[3..], 3));
+    assert_eq!(metrics.trim_right(&text, 2), (&text[..3], true));
+}
+
+#[test]
+fn wraps_default_layout_and_clears_overwritten_rows() {
+    let (term, output) = terminal(
+        Options {
+            layout: LayoutType::Default,
+            wrap: true,
+            read_zero: true,
+            multi_line: true,
+            wrap_sign: Some("+ ".into()),
+            ..Options::default()
+        },
+        14,
+        7,
+    );
+    publish(&term, &[b"first", b"long item wraps now", b"last"]);
+    let mut screen = Screen::new(14, 7);
+    screen.apply(&draw(&term, &output));
+    // Same cells as fzf at 14x7, including the order of the wrapped rows.
+    assert_eq!(
+        screen.rows(),
+        [
+            "",
+            "  last",
+            "  long item wr",
+            "  + aps now",
+            "> first",
+            "  3/3",
+            ">"
+        ]
+    );
+
+    publish(&term, &[b"short"]);
+    screen.apply(&draw(&term, &output));
+    assert_eq!(screen.rows(), ["", "", "", "", "> short", "  1/1", ">"]);
+}
+
+#[test]
+fn frozen_fields_keep_the_middle_tab_origin() {
+    let (term, output) = terminal(
+        Options {
+            layout: LayoutType::Default,
+            tabstop: 2,
+            freeze_left: 1,
+            ..Options::default()
+        },
+        14,
+        7,
+    );
+    publish(&term, &[b"1\t2\t3", b"abc blah blah def"]);
+    let mut screen = Screen::new(14, 7);
+    screen.apply(&draw(&term, &output));
+    assert_eq!(
+        screen.rows(),
+        ["", "", "", "  abc blah b..", "> 1 2 3", "  2/2", ">"]
+    );
+}
+
+#[test]
+fn inline_right_clears_a_shrinking_count_and_preserves_held_list() {
+    let (term, output) = terminal(
+        Options {
+            layout: LayoutType::Reverse,
+            info_style: InfoStyle::InlineRight,
+            info_prefix: "xx ".into(),
+            header: vec!["header".into()],
+            ..Options::default()
+        },
+        18,
+        4,
+    );
+    publish(&term, &[b"one", b"two"]);
+    term.update_count(100_000, true, None);
+    let mut screen = Screen::new(18, 4);
+    screen.apply(&draw(&term, &output));
+    assert_eq!(
+        screen.rows(),
+        [">     xx 2/100000", "  header", "> one", "  two"]
+    );
+    {
+        let mut state = term.0.state.lock().unwrap();
+        state.tracking.blocked = true;
+        state.tracking.key = b"not yet".to_vec();
+        state.tracking.sync = true;
+        state.info.reading = true;
+    }
+    let merger = Arc::new(Merger::empty(Revision::default()));
+    term.update_list(
+        MatchResult {
+            merger: Some(Arc::clone(&merger)),
+            pass_merger: Some(merger),
+            ..MatchResult::default()
+        },
+        None,
+    );
+    term.0.state.lock().unwrap().info.count = 2;
+    screen.apply(&draw(&term, &output));
+    assert_eq!(
+        screen.rows(),
+        [">          xx 0/2", "  header", "> one", "  two"]
+    );
+}

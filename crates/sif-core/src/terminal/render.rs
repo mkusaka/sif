@@ -1,3 +1,7 @@
+#[cfg(test)]
+#[path = "tests/render.rs"]
+mod tests;
+
 use std::collections::VecDeque;
 use std::sync::Arc;
 
