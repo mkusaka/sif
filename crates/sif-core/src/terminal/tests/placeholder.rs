@@ -679,9 +679,7 @@ fn items_of_a_command_depend_on_its_placeholders() {
     let merger = Arc::new(Merger::pass(chunks, false, Default::default(), 0));
     for (order, at) in [2, 1].into_iter().enumerate() {
         let item = OwnedItemRef::new(&merger, merger.get(at).unwrap());
-        let order = order as i64;
-        let selected = crate::terminal::list::SelectedItem { order, item };
-        state.list.selected.insert(at as i32, selected);
+        assert!(state.list.selected.insert(item, order as i64));
     }
     state.list.merger = merger;
     let only_current = (true, Some(0), vec![Some(0)], None);
