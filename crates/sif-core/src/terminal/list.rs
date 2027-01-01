@@ -725,13 +725,19 @@ impl Terminal {
         result
     }
 
-    pub fn update_count(&self, count: usize, final_: bool, failed_command: Option<String>) {
+    pub fn update_count(
+        &self,
+        count: usize,
+        final_: bool,
+        failed_command: Option<std::ffi::OsString>,
+    ) {
         let mut state = self.0.state.lock().unwrap();
         state.info.count = count;
         if self.0.config.has_load_actions && state.info.reading && final_ {
             state.search.trigger_load = true;
         }
         state.info.reading = !final_;
+        self.0.channels.set_reading(!final_);
         state.info.failed = failed_command;
         let suppressed = state.suppress;
         drop(state);
@@ -881,7 +887,10 @@ impl Terminal {
             state.search.pending_req_list = true;
             shared.channels.send(LoopEvent::Internal(event.as_event()));
         };
-        if state.search.trigger_load {
+        // ReadFin and a result from the preceding partial snapshot can be
+        // delivered in the same coordinator batch. Load actions must operate
+        // on the completed list, not whichever scan happened to finish first.
+        if final_ && state.search.trigger_load {
             state.search.trigger_load = false;
             send_event(EventType::Load);
         }

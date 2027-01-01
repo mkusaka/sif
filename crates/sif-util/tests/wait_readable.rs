@@ -1,10 +1,37 @@
 //! macOS reports neither `/dev/tty` nor the end of a named pipe reliably through poll.
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::AsFd;
 use std::process::Command;
 use std::thread;
 use std::time::Duration;
+
+#[test]
+fn selects_a_descriptor_above_fd_setsize() {
+    use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+
+    // This integration test binary owns its process limits. Some macOS CI
+    // processes start with a soft limit of just 256 descriptors.
+    let minimum = libc::FD_SETSIZE as u64 + 1;
+    let limit = getrlimit(Resource::Nofile);
+    if limit.current.is_some_and(|current| current < minimum) {
+        setrlimit(
+            Resource::Nofile,
+            Rlimit {
+                current: Some(minimum),
+                ..limit
+            },
+        )
+        .unwrap();
+    }
+    let (left, mut right) = std::os::unix::net::UnixStream::pair().unwrap();
+    let high = rustix::io::fcntl_dupfd_cloexec(&left, libc::FD_SETSIZE as i32).unwrap();
+    right.write_all(b"ready").unwrap();
+    assert_eq!(
+        sif_util::wait_readable(Some(high.as_fd()), None, Some(Duration::ZERO)).unwrap(),
+        (true, false)
+    );
+}
 
 #[test]
 fn sees_data_and_the_end_of_a_named_pipe() {
@@ -30,7 +57,8 @@ fn sees_data_and_the_end_of_a_named_pipe() {
     let (mut text, mut block) = (Vec::new(), [0; 64]);
     loop {
         let ready =
-            sif_util::wait_readable(pipe.as_raw_fd(), None, Some(Duration::from_secs(10))).unwrap();
+            sif_util::wait_readable(Some(pipe.as_fd()), None, Some(Duration::from_secs(10)))
+                .unwrap();
         assert_eq!(ready, (true, false), "timed out after {text:?}");
         match pipe.read(&mut block).unwrap() {
             0 => break,

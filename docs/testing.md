@@ -1,4 +1,35 @@
-# Testing
+# Testing sif
+
+## Release acceptance and terminal latency
+
+Build a release binary, then run the shell suite and screen and filter comparisons.
+Set `RUBY` to a Ruby 3.4+ interpreter. The shell suite also needs tmux and Zsh;
+Bash 5, Fish and Nushell enable their additional integration tests.
+
+```sh
+cargo +1.101.0 build --release -j2 --locked
+RUBY=ruby scripts/integration.sh target/release/sif -j 10
+LC_ALL=C.UTF-8 scripts/tmux-compare.sh /path/to/upstream/fzf target/release/sif
+LC_ALL=C.UTF-8 python3 scripts/diff-filter.py target/release/sif /path/to/upstream/fzf
+python3 scripts/bench-pty.py /path/to/upstream/fzf target/release/sif
+python3 scripts/bench-pty.py --services /path/to/upstream/fzf target/release/sif
+```
+
+The PTY benchmark measures fork-to-first-list and key-to-matched-list redraw.
+It samples process wakeups on macOS and uses context switches as a proxy on
+Linux. `--services` also starts an idle HTTP listener and a silent preview;
+run without concurrent test or build jobs for meaningful timings.
+
+Example on macOS (Apple M1 Max, interleaved release binaries, five starts and
+100 keys per binary per mode). These are single-run estimates on a shared host,
+not thresholds; tail latency is sensitive to scheduling.
+
+| Workload | Finder | Startup median (ms) | Key median / p95 (ms) | Idle interrupt wakes/s |
+| --- | --- | ---: | ---: | ---: |
+| List only | fzf | 19.65 | 0.53 / 2.03 | 32.93 |
+| List only | sif | 13.71 | 0.29 / 2.46 | 0.00 |
+| HTTP + silent preview | fzf | 31.45 | 0.31 / 2.24 | 133.15 |
+| HTTP + silent preview | sif | 17.60 | 0.28 / 3.08 | 0.00 |
 
 ## Tests and properties
 

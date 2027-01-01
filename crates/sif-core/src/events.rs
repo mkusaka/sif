@@ -1,4 +1,4 @@
-use std::io;
+use std::{ffi::OsString, io};
 
 pub use crate::constants::EventType;
 use crate::matcher::MatchResult;
@@ -6,7 +6,7 @@ use crate::matcher::MatchResult;
 /// Coordinator events. `S` is the terminal's search-request type.
 pub enum Event<S = ()> {
     ReadNew,
-    ReadFin(Option<String>),
+    ReadFin(Option<OsString>),
     SearchNew(S),
     SearchProgress(f32),
     SearchFin(MatchResult),
@@ -44,9 +44,9 @@ pub struct QuitSignal {
 
 #[derive(Debug)]
 pub struct ReloadCommand {
-    pub command: String,
+    pub command: OsString,
     pub temp_files: Vec<std::path::PathBuf>,
-    pub environ: Option<Vec<String>>,
+    pub environ: Option<Vec<OsString>>,
     pub sync: bool,
 }
 

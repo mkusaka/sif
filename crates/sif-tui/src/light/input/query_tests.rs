@@ -2,6 +2,7 @@ use super::super::tests::{Capture, TEST_ESC_DELAY, terminal};
 use super::*;
 use std::net::Shutdown;
 use std::sync::mpsc;
+use std::thread;
 
 #[test]
 fn query_startup() {

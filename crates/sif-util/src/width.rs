@@ -101,10 +101,17 @@ impl Prop {
     }
 }
 
-/// Decode one scalar from nonempty input, consuming exactly one byte on error
-/// (like Go's `utf8.DecodeRune`, not `String::from_utf8_lossy`).
-pub(crate) fn decode(input: &[u8]) -> (char, usize) {
-    let first = input[0];
+/// Width of an isolated scalar, ignoring its grapheme context.
+pub fn rune_width(ch: char, ambiguous: AmbiguousWidth) -> i32 {
+    Prop::for_char(ch, ambiguous).1
+}
+
+/// Decode one scalar, consuming exactly one byte on error (like Go's
+/// `utf8.DecodeRune`). Empty input returns the replacement character and zero.
+pub fn decode(input: &[u8]) -> (char, usize) {
+    let Some(&first) = input.first() else {
+        return (char::REPLACEMENT_CHARACTER, 0);
+    };
     let len = match first {
         0..=0x7f => return (char::from(first), 1),
         0xc2..=0xdf => 2,

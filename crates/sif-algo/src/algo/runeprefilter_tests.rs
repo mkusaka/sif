@@ -352,6 +352,38 @@ fn test_rune_prefilterable_guard_is_sound() {
 }
 
 #[test]
+fn folded_ascii_subsequence_admits_every_v2_fold() {
+    let scheme = Scheme::default();
+    for raw in scalars(128) {
+        for case_sensitive in [false, true] {
+            let c = if !case_sensitive && scheme.class(raw) == Upper {
+                to_lower(raw)
+            } else {
+                raw
+            };
+            for normalize in [false, true] {
+                let c = if normalize { normalize_rune(c) } else { c };
+                if c.is_ascii() {
+                    let pattern = [c, c];
+                    let query = Query {
+                        case_sensitive,
+                        normalize,
+                        pattern: &pattern,
+                        forward: true,
+                        with_pos: false,
+                    };
+                    assert!(
+                        folded_ascii_subsequence(&[raw, '漢', raw], query),
+                        "{raw:?} -> {c:?}"
+                    );
+                    assert!(!folded_ascii_subsequence(&[raw, '漢'], query));
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn test_non_ascii_pattern_prefilter_engages() {
     let mut rng = random(6);
     let parts = ["漢字", "한글", "src", "conf", "/", "мир", "🎉"];

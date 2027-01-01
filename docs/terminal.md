@@ -20,7 +20,11 @@ half once, after terminal initialization. Other threads use its cancel handle.
   already own `ui`; they must not acquire it recursively.
 - Each preview thread receives an `Arc<PaneShared>` and an immutable request
   snapshot. It uses the pane command lock to serialize startup and cancellation;
-  it never takes `state`. Render requests carry a pane ID and generation so
+  it never takes `state`. The output reader sends bounded batches and wakes the
+  pane worker on output or process exit; request cancellation wakes the same
+  worker. A worker observes exit without reaping, then retires the process
+  group under the command lock while reaping. This keeps cancellation from
+  signaling a reused PID. Render requests carry a pane ID and generation so
   late output cannot repaint a discarded preview.
 - Background command startup and cancellation share a registry lock. Workers
   own and reap their children; the registry holds cancellation handles and
@@ -39,8 +43,17 @@ half once, after terminal initialization. Other threads use its cancel handle.
   events, and callbacks only with other callbacks, deferring unrelated messages.
   Timer and server messages acknowledge receipt to bound outstanding work.
   Input has a separate barrier: one read per permit, after start actions.
+  `CancelHandle::cancel` interrupts the currently armed read; `stop` also prevents
+  subsequent waits during shutdown. The input spinner sleeps on a condition
+  variable when ingestion is idle.
 - Each pane has a separate coalescing command inbox. Cancellation belongs to a
   specific request; quitting takes priority over a pending enqueue.
+- The reader still coalesces input notifications on a short interval; finishing
+  wakes the coalescer immediately. The HTTP accept loop blocks in a cancellable
+  readiness wait. HTTP backpressure and status-lock retries are bounded, and the
+  popup's input FIFO still retries opening for writing when the reader has not opened it yet.
+  A `load` binding waits for the final match result: reaching EOF does not make an
+  already queued partial result complete.
 
 ## Ownership and files
 
@@ -62,5 +75,9 @@ half once, after terminal initialization. Other threads use its cancel handle.
   so cycling arguments do not mutate unrelated copies of identical actions.
 - `../coordinator.rs`: the interactive portion of the Go `Run`. Pass the
   pattern that produced each result to `Terminal::update_list` so drawing
-  never consults a newer search's token cache. Expanded shells and environments
-  use `OsString`; the reader's current reload API is still UTF-8-only.
+  never consults a newer search's token cache. The reader accepts `OsStr`
+  commands and `OsString` environment entries, including reload placeholders
+  and child failure events. The tty and FIFO paths share select-based readiness.
+- `sif-tui` and the core renderer share `sif_util::width` for byte graphemes and
+  widths. Set the renderer's ambiguous-width policy before creating windows.
+  `Window::link_begin` takes the original byte URI and parameters.

@@ -11,6 +11,7 @@ pub use input::{CancelHandle, LightInput};
 pub use window::LightWindow;
 
 use crate::{light_unix as unix, tty_out, tui::*, width};
+use sif_util::AmbiguousWidth;
 use std::cell::Cell;
 use std::fs::File;
 use std::io::{self, Write};
@@ -81,6 +82,7 @@ pub struct LightRenderer {
     dimensions: Cell<(i32, i32)>,
     xoffset: i32,
     tabstop: i32,
+    ambiguous: AmbiguousWidth,
     zoomed: bool,
     alt_screen: bool,
     up_one_line: bool,
@@ -128,6 +130,11 @@ impl LightRenderer {
         &self.theme
     }
 
+    /// Set the width policy before creating windows. Defaults to narrow.
+    pub fn set_ambiguous_width(&mut self, ambiguous_width: AmbiguousWidth) {
+        self.ambiguous = ambiguous_width;
+    }
+
     /// As `new_light_renderer`, with a caller-supplied output stream.
     pub fn with_output(
         tty_in: File,
@@ -162,6 +169,7 @@ impl LightRenderer {
             dimensions: Cell::new((0, 0)),
             xoffset: 0,
             tabstop,
+            ambiguous: AmbiguousWidth::Narrow,
             zoomed: false,
             alt_screen: false,
             up_one_line: false,

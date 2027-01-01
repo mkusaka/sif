@@ -7,7 +7,7 @@ use std::{
 use sif_algo::Scheme;
 use sif_tui::{Attr, Color, EventType};
 use sif_util::{
-    chars::{Chars, to_chars},
+    chars::{Chars, TextArena, to_chars},
     eventbox::EventBox,
     slab::make_slab,
     util_unix::Executor,
@@ -124,12 +124,36 @@ impl ItemBuilder {
         } else {
             self.process(bytes)
         };
-        text.index = self.index;
-        self.index = self.index.wrapping_add(1);
+        self.set_index(&mut text);
         Item {
             text,
             orig_text,
             colors: (!offsets.is_empty()).then(|| offsets.into()),
+        }
+    }
+
+    fn set_index(&mut self, text: &mut Chars) {
+        text.index = self.index;
+        self.index = self.index.wrapping_add(1);
+    }
+
+    fn push_block(&mut self, list: &mut ChunkList<()>, bytes: &[u8], delim: u8) {
+        let arena = (!self.ansi && !self.keep_original).then(|| TextArena::new(bytes));
+        let mut start = 0;
+        for end in memchr::memchr_iter(delim, bytes) {
+            let item = if let Some(arena) = &arena {
+                let mut text = arena.view(start..end);
+                self.set_index(&mut text);
+                Item {
+                    text,
+                    orig_text: None,
+                    colors: None,
+                }
+            } else {
+                self.build(&bytes[start..end])
+            };
+            list.push_built_item(item);
+            start = end + 1;
         }
     }
 }
@@ -210,7 +234,7 @@ pub fn run_filter(mut opts: Options) -> io::Result<i32> {
         delimiter: opts.delimiter.clone(),
     };
     let transform = opts.with_nth.as_ref().map(|f| f(&opts.delimiter));
-    let mut builder = ItemBuilder::new(opts.ansi, opts.delimiter, transform);
+    let builder = ItemBuilder::new(opts.ansi, opts.delimiter, transform);
     let executor = Executor::new(&opts.with_shell);
     let events = Arc::new(EventBox::<Event>::new());
     let start_cmd = opts
@@ -253,16 +277,25 @@ pub fn run_filter(mut opts: Options) -> io::Result<i32> {
         );
         state.into_inner().unwrap().3
     } else {
-        let mut list = ChunkList::new(move |bytes: &[u8]| Some(builder.build(bytes)));
+        let mut list = ChunkList::new_unbuilt();
         list.tail = tail;
         list.header_lines = header;
-        let list = Mutex::new(list);
-        let reader = Reader::new(
-            |bytes: &[u8]| list.lock().unwrap().push(bytes),
+        let state = Mutex::new((list, builder));
+        let reader = Reader::with_batch(
+            |bytes: &[u8]| {
+                let (list, builder) = &mut *state.lock().unwrap();
+                list.push_built_item(builder.build(bytes));
+                true
+            },
             events,
             executor,
             opts.read_zero,
             false,
+            Some(|bytes: &[u8], delim| {
+                let (list, builder) = &mut *state.lock().unwrap();
+                builder.push_block(list, bytes, delim);
+                true
+            }),
         );
         let started = Instant::now();
         reader.read_source(
@@ -275,7 +308,7 @@ pub fn run_filter(mut opts: Options) -> io::Result<i32> {
             None,
         );
         let ingestion = started.elapsed();
-        let (snapshot, _) = list.into_inner().unwrap().snapshot(tail);
+        let (snapshot, _) = state.into_inner().unwrap().0.snapshot(tail);
         let chunks = if tail > 0 {
             snapshot.body(header)
         } else {

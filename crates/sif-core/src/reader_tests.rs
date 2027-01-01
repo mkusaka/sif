@@ -231,6 +231,42 @@ fn feed_preserves_bytes_and_block_boundaries() {
 }
 
 #[test]
+fn batched_feed_preserves_order_and_incomplete_records() {
+    for delimiter in [b'\n', 0] {
+        let results = Mutex::new(Vec::new());
+        let one = |s: &[u8]| {
+            results.lock().unwrap().push(s.to_vec());
+            true
+        };
+        let reader = Reader::with_batch(
+            one,
+            Arc::new(EventBox::<Event>::new()),
+            Executor::new(""),
+            delimiter == 0,
+            false,
+            Some(|bytes: &[u8], delim| {
+                assert_eq!(delim, delimiter);
+                assert_eq!(bytes.last(), Some(&delimiter));
+                let mut push = false;
+                for record in bytes[..bytes.len() - 1].split(|&b| b == delim) {
+                    push |= one(record);
+                }
+                push
+            }),
+        );
+        let long = vec![0xff; 2 * READER_BUFFER_SIZE];
+        let input = [&[delimiter][..], &long, &[delimiter, delimiter], b"last\r"].concat();
+        let state = AtomicU8::new(READY);
+        reader.feed(&state, &input[..]);
+        assert_eq!(state.load(Ordering::Acquire), NEW);
+        assert_eq!(
+            results.into_inner().unwrap(),
+            [vec![], long, vec![], b"last\r".to_vec()]
+        );
+    }
+}
+
+#[test]
 fn read_channel_polls_for_updates_before_finish() {
     let events = Arc::new(EventBox::<Event>::new());
     let (input, source) = mpsc::channel();
@@ -265,6 +301,40 @@ fn read_channel_polls_for_updates_before_finish() {
         assert!(!events.peek(EventType::ReadFin));
         drop(input);
     });
+    events.wait(|events| {
+        assert!(matches!(
+            events.get(&EventType::ReadFin),
+            Some(Event::ReadFin(None))
+        ))
+    });
+}
+
+#[test]
+fn restart_preserves_non_utf8_command_and_environment() {
+    use std::os::unix::ffi::OsStringExt;
+
+    let events = Arc::new(EventBox::<Event>::new());
+    let lines = Mutex::new(Vec::new());
+    let reader = Reader::new(
+        |line: &[u8]| {
+            lines.lock().unwrap().push(line.to_vec());
+            true
+        },
+        events.clone(),
+        Executor::new("/bin/sh -c"),
+        false,
+        true,
+    );
+    reader.restart(
+        &ReloadCommand {
+            command: OsString::from_vec(b"printf '%s\\n' '\xff' \"$RAW\"".to_vec()),
+            environ: Some(vec![OsString::from_vec(b"RAW=\xfe".to_vec())]),
+            temp_files: vec![],
+            sync: false,
+        },
+        None,
+    );
+    assert_eq!(lines.into_inner().unwrap(), [b"\xff", b"\xfe"]);
     events.wait(|events| {
         assert!(matches!(
             events.get(&EventType::ReadFin),

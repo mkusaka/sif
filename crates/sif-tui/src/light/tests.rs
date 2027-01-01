@@ -45,6 +45,27 @@ impl Capture {
 }
 
 #[test]
+fn hyperlink_payload_is_byte_exact() {
+    let (mut renderer, _, _) = terminal(false, true);
+    let mut window = renderer.new_window(
+        0,
+        0,
+        40,
+        4,
+        WindowType::List,
+        make_border_style(BorderShape::None, true),
+        false,
+    );
+    renderer.queued.clear();
+    window.link_begin(&mut renderer, b"https://example.org/\xff", b"id=\xfe");
+    window.link_end(&mut renderer);
+    assert_eq!(
+        renderer.queued,
+        b"\x1b]8;id=\xfe;https://example.org/\xff\x1b\\\x1b]8;;\x1b\\"
+    );
+}
+
+#[test]
 fn light_renderer_sgr_deduplication() {
     let (mut r, _, _) = terminal(false, true);
     r.dimensions.set((80, 24));

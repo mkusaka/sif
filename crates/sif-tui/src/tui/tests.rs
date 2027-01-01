@@ -152,6 +152,24 @@ fn wrap_line() {
 }
 
 #[test]
+fn wrap_clusters_with_ambiguous_width() {
+    let lines = wrap_line_with("a·👩‍👧e\u{301}".as_bytes(), 0, 4, 8, 1, AmbiguousWidth::Wide);
+    assert_eq!(
+        lines,
+        [
+            WrappedLine {
+                text: "a·".as_bytes().to_vec(),
+                display_width: 3
+            },
+            WrappedLine {
+                text: "👩‍👧e\u{301}".as_bytes().to_vec(),
+                display_width: 3
+            },
+        ]
+    );
+}
+
+#[test]
 fn hex_to_color() {
     for (expr, rgb) in [
         ("#ff0000", (255, 0, 0)),

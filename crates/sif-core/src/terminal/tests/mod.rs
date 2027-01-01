@@ -36,7 +36,7 @@ fn pending_reload() {
     }
     .submit(&box_);
     let pending = next();
-    let allocation = pending.command.as_ptr();
+    let allocation = pending.command.as_encoded_bytes().as_ptr();
     SearchRequest {
         command: Some(pending),
         ..request()
@@ -66,7 +66,9 @@ fn pending_reload() {
                 )
             };
             assert_eq!(
-                got.command.as_ref().map(|cmd| cmd.command.as_ptr()),
+                got.command
+                    .as_ref()
+                    .map(|cmd| cmd.command.as_encoded_bytes().as_ptr()),
                 allocation
             );
             assert_eq!(got.command.map(fields), want.map(fields));
@@ -83,7 +85,7 @@ fn pending_reload() {
     }
     .submit(&box_);
     let pending = next();
-    let allocation = pending.command.as_ptr();
+    let allocation = pending.command.as_encoded_bytes().as_ptr();
     SearchRequest {
         command: Some(pending),
         header_lines: 2,

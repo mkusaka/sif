@@ -23,7 +23,6 @@ use super::layout::{WindowId, print_label};
 use super::list::block_wait;
 use super::placeholder::has_preview_flags;
 use super::preview::{PaneId, PreviewDrag, PreviewRefresh, PreviewWorkerConfig};
-use super::render::decode_runes;
 use super::{
     JumpMode, LockedState, Req, ReqEvent, SearchRequest, Shared, State, Terminal, WithNthSpec,
     is_terminal_event,
@@ -60,8 +59,13 @@ pub(super) struct LoopChannels {
     pub start: mpsc::SyncSender<Startup>,
     pub inbox: mpsc::Sender<LoopEvent>,
     receivers: Mutex<Option<LoopReceivers>>,
-    stopped: Mutex<bool>,
-    stopped_cv: Condvar,
+    lifecycle: Mutex<LoopLifecycle>,
+    lifecycle_changed: Condvar,
+}
+
+struct LoopLifecycle {
+    stopped: bool,
+    reading: bool,
 }
 
 struct LoopReceivers {
@@ -80,8 +84,11 @@ impl LoopChannels {
                 start: started,
                 inbox: events,
             })),
-            stopped: Mutex::new(false),
-            stopped_cv: Condvar::new(),
+            lifecycle: Mutex::new(LoopLifecycle {
+                stopped: false,
+                reading: true,
+            }),
+            lifecycle_changed: Condvar::new(),
         }
     }
 
@@ -91,20 +98,52 @@ impl LoopChannels {
     }
 
     fn stop(&self) {
-        *self.stopped.lock().unwrap() = true;
-        self.stopped_cv.notify_all();
+        self.lifecycle.lock().unwrap().stopped = true;
+        self.lifecycle_changed.notify_all();
     }
 
     fn wait_until(&self, deadline: Instant) -> bool {
-        let (stopped, _) = self
-            .stopped_cv
+        let (lifecycle, _) = self
+            .lifecycle_changed
             .wait_timeout_while(
-                self.stopped.lock().unwrap(),
+                self.lifecycle.lock().unwrap(),
                 deadline.saturating_duration_since(Instant::now()),
-                |stopped| !*stopped,
+                |state| !state.stopped,
             )
             .unwrap();
-        !*stopped
+        !lifecycle.stopped
+    }
+
+    pub(super) fn set_reading(&self, reading: bool) {
+        let mut state = self.lifecycle.lock().unwrap();
+        if std::mem::replace(&mut state.reading, reading) != reading {
+            self.lifecycle_changed.notify_all();
+        }
+    }
+
+    fn run_spinner(&self, shared: &Shared) {
+        let mut state = self.lifecycle.lock().unwrap();
+        loop {
+            state = self
+                .lifecycle_changed
+                .wait_while(state, |state| !state.stopped && !state.reading)
+                .unwrap();
+            if state.stopped {
+                break;
+            }
+            let (next, timeout) = self
+                .lifecycle_changed
+                .wait_timeout_while(state, SPINNER_DURATION, |state| {
+                    !state.stopped && state.reading
+                })
+                .unwrap();
+            state = next;
+            if timeout.timed_out() && !state.stopped && state.reading {
+                drop(state);
+                shared.request(Req::Info);
+                state = self.lifecycle.lock().unwrap();
+            }
+        }
     }
 }
 
@@ -119,13 +158,8 @@ impl Drop for SignalWorker {
     }
 }
 
-#[allow(unsafe_code)]
 pub(super) fn suspend_process_group() {
-    // SAFETY: getpgrp has no arguments; the negative process group identifies
-    // our own job, including any processes that should suspend with the UI.
-    unsafe {
-        libc::kill(-libc::getpgrp(), libc::SIGTSTP);
-    }
+    let _ = rustix::process::kill_current_process_group(rustix::process::Signal::TSTP);
 }
 
 #[derive(Clone, Default)]
@@ -321,20 +355,7 @@ impl Terminal {
         }
         {
             let shared = Arc::clone(shared);
-            thread::spawn(move || {
-                while shared.running.load(Ordering::Acquire) {
-                    let reading = shared.state.lock().unwrap().info.reading;
-                    if !shared
-                        .channels
-                        .wait_until(Instant::now() + SPINNER_DURATION)
-                    {
-                        break;
-                    }
-                    if reading {
-                        shared.request(Req::Info);
-                    }
-                }
-            });
+            thread::spawn(move || shared.channels.run_spinner(&shared));
         }
         let render = {
             let shared = Arc::clone(shared);
@@ -351,11 +372,7 @@ impl Terminal {
             shared.request(Req::Fatal);
         }
         let render_result = render.join();
-        // Cancellation can race with the input worker arming a new read.
-        while !keys.is_finished() {
-            shared.cancel_input.cancel();
-            thread::sleep(Duration::from_millis(1));
-        }
+        shared.cancel_input.stop();
         keys.join().expect("input worker panicked");
         render_result.map_err(|_| io::Error::other("render worker panicked"))?;
         result
@@ -461,7 +478,7 @@ impl Shared {
     fn notify_exit(&self, code: i32, err: Option<io::Error>) {
         self.running.store(false, Ordering::Release);
         self.channels.stop();
-        self.cancel_input.cancel();
+        self.cancel_input.stop();
         self.channels.send(LoopEvent::Shutdown);
         self.event_box
             .set(CoreEvent::Quit(QuitSignal { code, err }));
@@ -1079,13 +1096,7 @@ impl<'a> EventLoop<'a> {
                 self.locked.search.excluded.add(self.denylist.drain(..));
             }
             let command = self.new_command.take().map(|mut command| {
-                command.environ = Some(
-                    self.locked
-                        .environ_impl(config, None)
-                        .into_iter()
-                        .map(|entry| decode_runes(entry.as_encoded_bytes()).into_iter().collect())
-                        .collect(),
-                );
+                command.environ = Some(self.locked.environ_impl(config, None));
                 command
             });
             Some(SearchRequest {

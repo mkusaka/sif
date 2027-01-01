@@ -636,11 +636,7 @@ fn print_spans<'a>(
             if url.is_none()
                 && let Some(next) = next_url
             {
-                window.link_begin(
-                    renderer,
-                    &String::from_utf8_lossy(&next.uri),
-                    &String::from_utf8_lossy(&next.params),
-                );
+                window.link_begin(renderer, &next.uri, &next.params);
                 url = Some(next);
             }
             prefix = buffer.print(
@@ -1905,12 +1901,15 @@ impl State {
         }
     }
 
-    fn info_message(&self) -> String {
+    fn info_message(&self) -> Vec<u8> {
         use std::fmt::Write;
         if let Some(failed) = &self.info.failed
             && self.info.count == 0
         {
-            return format!("[Command failed: {failed}]");
+            let mut message = b"[Command failed: ".to_vec();
+            message.extend_from_slice(failed.as_encoded_bytes());
+            message.push(b']');
+            return message;
         }
         let found = self.list.result_merger.len();
         let mut output = format!("{found}/{}", found.max(self.info.count));
@@ -1943,7 +1942,7 @@ impl State {
         if (1..100).contains(&self.info.progress) {
             write!(output, " ({}%)", self.info.progress).unwrap();
         }
-        output
+        output.into_bytes()
     }
 
     fn print_info_impl(&mut self, output: &[u8], transformed: bool) {
@@ -2420,17 +2419,11 @@ impl LockedState<'_> {
         } else {
             let message = self.info_message();
             if self.info.command.is_empty() {
-                self.print_info_impl(message.as_bytes(), false);
+                self.print_info_impl(&message, false);
             } else {
                 let command = self.info.command.clone();
-                let output = self.execute_command(
-                    &command,
-                    false,
-                    true,
-                    true,
-                    true,
-                    Some(message.as_bytes()),
-                );
+                let output =
+                    self.execute_command(&command, false, true, true, true, Some(&message));
                 self.print_info_impl(&output, true);
             }
         }

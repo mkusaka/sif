@@ -362,6 +362,26 @@ fn interpret_code_underline_color() {
 }
 
 #[test]
+fn hyperlink_serialization_keeps_supplied_bytes() {
+    use sif_core::ansi::Url;
+    use std::sync::Arc;
+
+    let link = b"\x1b]8;id=\xfe;https://example.org/\xff\x1b\\";
+    let state = AnsiState {
+        url: Some(Arc::new(Url {
+            params: b"id=\xfe".to_vec(),
+            uri: b"https://example.org/\xff".to_vec(),
+        })),
+        ..AnsiState::default()
+    };
+    let mut bytes = Vec::new();
+    state.write_ansi(&mut bytes);
+    assert!(bytes.starts_with(link));
+    // Like Go, the untrusted input parser rejects malformed OSC payloads.
+    assert!(interpret_code(link, None).url.is_none());
+}
+
+#[test]
 fn interpret_code_hyperlink_control_char() {
     let link = interpret_code(b"\x1b]8;id=1;https://x.com\x1b\\", None)
         .url

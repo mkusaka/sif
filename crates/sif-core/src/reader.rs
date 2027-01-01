@@ -1,8 +1,7 @@
-#![allow(unsafe_code)]
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, Metadata};
 use std::io::{self, IsTerminal, Read};
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
+use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
@@ -13,7 +12,7 @@ use std::sync::mpsc::{Receiver, SyncSender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle, Scope};
 
-use memchr::memchr_iter;
+use memchr::{memchr_iter, memrchr};
 use sif_util::eventbox::EventBox;
 use sif_util::util_unix::Executor;
 
@@ -40,10 +39,11 @@ struct Poller {
 impl Poller {
     fn stop(&mut self, wait: bool) {
         self.state.store(FIN, Ordering::Release);
-        if let Some(thread) = self.thread.take()
-            && wait
-        {
-            thread.join().unwrap();
+        if let Some(thread) = self.thread.take() {
+            thread.thread().unpark();
+            if wait {
+                thread.join().unwrap();
+            }
         }
     }
 }
@@ -56,16 +56,17 @@ impl Drop for Poller {
 
 #[derive(Default)]
 struct CommandState {
-    command: Option<String>,
-    pid: Option<libc::pid_t>,
+    command: Option<OsString>,
+    pid: Option<u32>,
     wake: Option<UnixStream>,
     close_stdin: bool,
 }
 
 /// Reads a source on the caller's thread, reporting coalesced events from a poller.
 /// `pusher` may be called concurrently while walking directories.
-pub struct Reader<P, S = ()> {
+pub struct Reader<P, S = (), B = fn(&[u8], u8) -> bool> {
     pusher: P,
+    batch: Option<B>,
     event_box: Arc<EventBox<Event<S>>>,
     executor: Executor,
     delim_nil: bool,
@@ -87,8 +88,29 @@ where
         delim_nil: bool,
         wait: bool,
     ) -> Self {
+        Self::with_batch(pusher, event_box, executor, delim_nil, wait, None)
+    }
+}
+
+impl<P, S, B> Reader<P, S, B>
+where
+    P: Fn(&[u8]) -> bool + Sync,
+    S: Send + 'static,
+    B: Fn(&[u8], u8) -> bool + Sync,
+{
+    /// Use `batch` for runs of complete, delimiter-terminated records from a read block.
+    /// Standalone and cross-block records still go to `pusher`.
+    pub(crate) fn with_batch(
+        pusher: P,
+        event_box: Arc<EventBox<Event<S>>>,
+        executor: Executor,
+        delim_nil: bool,
+        wait: bool,
+        batch: Option<B>,
+    ) -> Self {
         Self {
             pusher,
+            batch,
             event_box,
             executor,
             delim_nil,
@@ -118,7 +140,9 @@ where
                                 (interval + READER_POLL_INTERVAL_STEP).min(READER_POLL_INTERVAL_MAX)
                         }
                     }
-                    thread::sleep(interval);
+                    // Coalesce new data on the usual interval, but do not hold
+                    // ReadFin (including startup on a small file) until the next tick.
+                    thread::park_timeout(interval);
                 }
             })
         };
@@ -147,10 +171,7 @@ where
                 let _ = wake.shutdown(std::net::Shutdown::Both);
             }
             if let Some(pid) = command.pid {
-                // SAFETY: A negative PID targets the process group created for this command.
-                unsafe {
-                    libc::kill(-pid, libc::SIGKILL);
-                }
+                let _ = sif_util::kill_process_group(pid);
             }
         }
     }
@@ -181,12 +202,13 @@ where
         roots: &[String],
         opts: WalkerOpts,
         ignores: &[String],
-        init_cmd: &str,
-        init_env: Option<&[String]>,
+        init_cmd: impl AsRef<OsStr>,
+        init_env: Option<&[OsString]>,
         ready: Option<SyncSender<()>>,
     ) {
         let poller = self.start_event_poller();
         let signal = || signal_ready(ready);
+        let init_cmd = init_cmd.as_ref();
         let success = if let Some(input) = input {
             signal();
             for item in input {
@@ -228,7 +250,28 @@ where
                 Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
                 Err(_) => break,
             };
-            let bytes = &block[..n];
+            let mut bytes = &block[..n];
+            if let Some(batch) = &self.batch {
+                if !leftover.is_empty() {
+                    let Some(end) = memchr::memchr(delim, bytes) else {
+                        leftover.extend_from_slice(bytes);
+                        continue;
+                    };
+                    leftover.extend_from_slice(&bytes[..end]);
+                    self.push(state, &leftover);
+                    leftover.clear();
+                    bytes = &bytes[end + 1..];
+                }
+                if let Some(last) = memrchr(delim, bytes) {
+                    let (complete, incomplete) = bytes.split_at(last + 1);
+                    if batch(complete, delim) {
+                        state.store(NEW, Ordering::Release);
+                    }
+                    bytes = incomplete;
+                }
+                leftover.extend_from_slice(bytes);
+                continue;
+            }
             let mut start = 0;
             for end in memchr_iter(delim, bytes) {
                 let line = &bytes[start..end];
@@ -276,22 +319,21 @@ where
         &self,
         event: &AtomicU8,
         command: impl AsRef<OsStr>,
-        environ: Option<&[String]>,
+        environ: Option<&[OsString]>,
         ready: impl FnOnce(),
     ) -> bool {
         let command = command.as_ref();
         let mut state = self.command.lock().unwrap();
         assert!(state.pid.is_none(), "a reader source is already active");
         self.killed.store(false, Ordering::Release);
-        state.command = Some(command.to_string_lossy().into_owned());
+        state.command = Some(command.to_owned());
         state.wake = None;
         let Ok(mut cmd) = self.executor.exec_command(command, true) else {
             ready();
             return false;
         };
         if let Some(environ) = environ {
-            cmd.env_clear()
-                .envs(environ.iter().filter_map(|pair| pair.split_once('=')));
+            sif_util::command_env(&mut cmd, environ);
         }
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -304,7 +346,7 @@ where
             ready();
             return false;
         };
-        state.pid = Some(child.id() as libc::pid_t);
+        state.pid = Some(child.id());
         state.wake = Some(wake);
         ready();
         drop(state);
@@ -315,8 +357,12 @@ where
                 cancelled,
             },
         );
-        let status = child.wait();
+        let exited = sif_util::observe_exit(child.id());
         let mut state = self.command.lock().unwrap();
+        if exited.is_err() {
+            let _ = sif_util::kill_process_group(child.id());
+        }
+        let status = child.wait();
         state.pid = None;
         state.wake = None;
         self.cmd_wait.notify_all();
@@ -364,8 +410,7 @@ pub(crate) fn read_cancellable(
     cancelled: BorrowedFd<'_>,
     buf: &mut [u8],
 ) -> io::Result<usize> {
-    let (_, cancelled) =
-        sif_util::wait_readable(src.as_raw_fd(), Some(cancelled.as_raw_fd()), None)?;
+    let (_, cancelled) = sif_util::wait_readable(Some(src), Some(cancelled), None)?;
     if cancelled {
         return Ok(0);
     }

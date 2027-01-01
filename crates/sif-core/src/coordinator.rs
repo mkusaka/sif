@@ -48,17 +48,12 @@ pub fn run_interactive(mut opts: Options, native_pane: &NativePaneEnv) -> io::Re
         native_pane,
     )?;
     let (command, env, current_files) = if initial.is_empty() {
-        (String::new(), None, Vec::new())
+        (std::ffi::OsString::new(), None, Vec::new())
     } else {
         let expanded = terminal.replace_placeholder_in_initial_command(&initial)?;
-        let env = terminal
-            .environ()
-            .into_iter()
-            .map(|entry| entry.to_string_lossy().into_owned())
-            .collect::<Vec<_>>();
         (
-            expanded.command.to_string_lossy().into_owned(),
-            Some(env),
+            expanded.command,
+            Some(terminal.environ()),
             expanded.temp_files,
         )
     };

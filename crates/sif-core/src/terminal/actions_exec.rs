@@ -5,11 +5,11 @@ use sif_tui::Renderer;
 use crate::actions::{Action, ActionType};
 use crate::events::ReloadCommand;
 
+use super::Req;
 use super::event_loop::EventLoop;
 use super::exec::{Become as PendingBecome, CaptureCallback};
 use super::list::track_key_for;
 use super::placeholder::has_preview_flags;
-use super::{Req, render::decode_runes};
 
 impl EventLoop<'_> {
     /// Execute/silent/multi, reload and become; dispatch/cancel background work.
@@ -81,13 +81,8 @@ impl EventLoop<'_> {
                     self.becoming = true;
                 } else {
                     let sync = action.t == ReloadSync;
-                    // The reader's reload interface still takes UTF-8 strings.
-                    // Preserve the owned byte command for every other execution path.
-                    let command = decode_runes(expanded.command.as_encoded_bytes())
-                        .into_iter()
-                        .collect();
                     if let Some(mut previous) = self.new_command.replace(ReloadCommand {
-                        command,
+                        command: expanded.command,
                         temp_files: expanded.temp_files,
                         environ: None,
                         sync,
@@ -95,6 +90,7 @@ impl EventLoop<'_> {
                         previous.cleanup();
                     }
                     self.locked.info.reading = true;
+                    shared.channels.set_reading(true);
                     self.locked.info.reading_sync = sync;
                     if !self.locked.tracking.id_nth.is_empty() {
                         self.locked.tracking.sync = sync;

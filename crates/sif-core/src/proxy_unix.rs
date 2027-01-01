@@ -1,9 +1,7 @@
 #![allow(unsafe_code)]
 
-use std::ffi::CString;
 use std::fs::{File, OpenOptions};
 use std::io;
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -12,16 +10,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(crate) fn sh(bash: bool) -> &'static str {
     if bash { "bash" } else { "sh" }
-}
-
-fn mkfifo(path: &Path, mode: libc::mode_t) -> io::Result<()> {
-    let path = CString::new(path.as_os_str().as_bytes())?;
-    // SAFETY: path is a valid, nul-terminated C string and mode contains permission bits.
-    if unsafe { libc::mkfifo(path.as_ptr(), mode) } == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
 }
 
 pub(crate) struct Fifo(pub PathBuf);
@@ -33,7 +21,8 @@ impl Fifo {
             .unwrap_or_default()
             .as_nanos();
         let path = dir.join(format!("fzf-{name}-{}-{now}", std::process::id()));
-        mkfifo(&path, 0o600)?;
+        use rustix::fs::{CWD, Mode, mkfifoat};
+        mkfifoat(CWD, &path, Mode::RUSR | Mode::WUSR)?;
         Ok(Self(path))
     }
 }
