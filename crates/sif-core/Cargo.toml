@@ -14,6 +14,7 @@ workspace = true
 sif-util.workspace = true
 sif-algo.workspace = true
 sif-tui.workspace = true
+libc = "0.2"
 memchr = "2"
 regex = "1"
 unicode-normalization = "0.1"

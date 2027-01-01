@@ -1,0 +1,58 @@
+use sif_util::AmbiguousWidth::{Narrow, Wide};
+use sif_util::width::{graphemes, step, string_width};
+
+#[test]
+fn unicode_width_and_segmentation() {
+    for (text, expected) in [
+        (
+            "a\u{301}\r\n\t",
+            &[(&b"a\xcc\x81"[..], 1), (b"\r\n", 0), (b"\t", 0)][..],
+        ),
+        (
+            "🇦🇧🇨🇩🇪",
+            &[
+                ("🇦🇧".as_bytes(), 2),
+                ("🇨🇩".as_bytes(), 2),
+                ("🇪".as_bytes(), 2),
+            ],
+        ),
+        (
+            "각가각",
+            &[
+                ("각".as_bytes(), 2),
+                ("가".as_bytes(), 2),
+                ("각".as_bytes(), 2),
+            ],
+        ),
+        ("👩🏾‍💻", &[("👩🏾‍💻".as_bytes(), 2)]),
+        (
+            "🌑\u{fe0e}▶\u{fe0f}",
+            &[("🌑\u{fe0e}".as_bytes(), 1), ("▶\u{fe0f}".as_bytes(), 2)],
+        ),
+        ("\u{600}कः", &[("\u{600}कः".as_bytes(), 3)]),
+        ("⸺⸻", &[("⸺".as_bytes(), 3), ("⸻".as_bytes(), 4)]),
+    ] {
+        assert!(
+            graphemes(text.as_bytes(), Narrow).eq(expected.iter().copied()),
+            "{text:?}"
+        );
+        assert_eq!(
+            string_width(text, Narrow),
+            expected.iter().map(|(_, w)| w).sum()
+        );
+    }
+    assert_eq!(string_width("─Ω\u{301}", Narrow), 2);
+    assert_eq!(string_width("─Ω\u{301}", Wide), 4);
+}
+
+#[test]
+fn step_preserves_invalid_bytes() {
+    let input = b"a\xf0\x9f\xcc\x81";
+    let (a, rest, width) = step(input, Narrow).unwrap();
+    assert_eq!((a, width), (&b"a"[..], 1));
+    let (bad1, rest, width) = step(rest, Narrow).unwrap();
+    assert_eq!((bad1, width), (&b"\xf0"[..], 1));
+    let (bad2, rest, width) = step(rest, Narrow).unwrap();
+    assert_eq!((bad2, width), (&b"\x9f\xcc\x81"[..], 1));
+    assert_eq!(step(rest, Narrow), None);
+}

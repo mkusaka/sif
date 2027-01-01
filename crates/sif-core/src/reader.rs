@@ -1,0 +1,623 @@
+#![allow(unsafe_code)]
+
+use std::ffi::OsStr;
+use std::fs::{self, Metadata};
+use std::io::{self, IsTerminal, Read};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::mpsc::{Receiver, Sender};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{self, JoinHandle, Scope};
+
+use memchr::memchr_iter;
+use sif_util::eventbox::EventBox;
+use sif_util::util_unix::Executor;
+
+use crate::constants::{
+    READER_BUFFER_SIZE, READER_POLL_INTERVAL_MAX, READER_POLL_INTERVAL_MIN,
+    READER_POLL_INTERVAL_STEP,
+};
+use crate::events::{Event, ReloadCommand};
+use crate::options::WalkerOpts;
+
+#[cfg(test)]
+#[path = "reader_tests.rs"]
+mod tests;
+
+const READY: u8 = 0;
+const NEW: u8 = 1;
+const FIN: u8 = 2;
+
+struct Poller {
+    state: Arc<AtomicU8>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Poller {
+    fn stop(&mut self, wait: bool) {
+        self.state.store(FIN, Ordering::Release);
+        if let Some(thread) = self.thread.take()
+            && wait
+        {
+            thread.join().unwrap();
+        }
+    }
+}
+
+impl Drop for Poller {
+    fn drop(&mut self) {
+        self.stop(false);
+    }
+}
+
+#[derive(Default)]
+struct CommandState {
+    command: Option<String>,
+    pid: Option<libc::pid_t>,
+    wake: Option<UnixStream>,
+    close_stdin: bool,
+}
+
+/// Reads a source on the caller's thread, reporting coalesced events from a poller.
+/// `pusher` may be called concurrently while walking directories.
+pub struct Reader<P, S = ()> {
+    pusher: P,
+    event_box: Arc<EventBox<Event<S>>>,
+    executor: Executor,
+    delim_nil: bool,
+    wait: bool,
+    killed: AtomicBool,
+    command: Mutex<CommandState>,
+    cmd_wait: Condvar,
+}
+
+impl<P, S> Reader<P, S>
+where
+    P: Fn(&[u8]) -> bool + Sync,
+    S: Send + 'static,
+{
+    pub fn new(
+        pusher: P,
+        event_box: Arc<EventBox<Event<S>>>,
+        executor: Executor,
+        delim_nil: bool,
+        wait: bool,
+    ) -> Self {
+        Self {
+            pusher,
+            event_box,
+            executor,
+            delim_nil,
+            wait,
+            killed: AtomicBool::new(false),
+            command: Mutex::default(),
+            cmd_wait: Condvar::new(),
+        }
+    }
+
+    fn start_event_poller(&self) -> Poller {
+        let state = Arc::new(AtomicU8::new(READY));
+        let thread = {
+            let state = state.clone();
+            let event_box = self.event_box.clone();
+            thread::spawn(move || {
+                let mut interval = READER_POLL_INTERVAL_MIN;
+                loop {
+                    match state.compare_exchange(NEW, READY, Ordering::AcqRel, Ordering::Acquire) {
+                        Ok(_) => {
+                            event_box.set(Event::ReadNew);
+                            interval = READER_POLL_INTERVAL_MIN;
+                        }
+                        Err(FIN) => break,
+                        Err(_) => {
+                            interval =
+                                (interval + READER_POLL_INTERVAL_STEP).min(READER_POLL_INTERVAL_MAX)
+                        }
+                    }
+                    thread::sleep(interval);
+                }
+            })
+        };
+        Poller {
+            state,
+            thread: Some(thread),
+        }
+    }
+
+    fn fin(&self, mut poller: Poller, success: bool) {
+        poller.stop(self.wait);
+        let failed = if success || self.killed.load(Ordering::Acquire) {
+            None
+        } else {
+            self.command.lock().unwrap().command.take()
+        };
+        self.event_box.set(Event::ReadFin(failed));
+    }
+
+    pub fn terminate(&self, close_stdin: bool) {
+        let mut command = self.command.lock().unwrap();
+        self.killed.store(true, Ordering::Release);
+        command.close_stdin |= close_stdin;
+        if close_stdin || command.command.is_some() {
+            if let Some(wake) = command.wake.take() {
+                let _ = wake.shutdown(std::net::Shutdown::Both);
+            }
+            if let Some(pid) = command.pid {
+                // SAFETY: A negative PID targets the process group created for this command.
+                unsafe {
+                    libc::kill(-pid, libc::SIGKILL);
+                }
+            }
+        }
+    }
+
+    /// Wait for the source command to be reaped after termination.
+    pub fn wait_for_command(&self) {
+        drop(
+            self.cmd_wait
+                .wait_while(self.command.lock().unwrap(), |cmd| cmd.pid.is_some())
+                .unwrap(),
+        );
+    }
+
+    pub fn restart(&self, command: &ReloadCommand, ready: Option<Sender<()>>) {
+        let poller = self.start_event_poller();
+        let success = self.read_from_command(
+            &poller.state,
+            &command.command,
+            command.environ.as_deref(),
+            || signal_ready(ready),
+        );
+        self.fin(poller, success);
+    }
+
+    pub fn read_source(
+        &self,
+        input: Option<Receiver<Vec<u8>>>,
+        roots: &[String],
+        opts: WalkerOpts,
+        ignores: &[String],
+        init_cmd: &str,
+        init_env: Option<&[String]>,
+        ready: Option<Sender<()>>,
+    ) {
+        let poller = self.start_event_poller();
+        let signal = || signal_ready(ready);
+        let success = if let Some(input) = input {
+            signal();
+            for item in input {
+                self.push(&poller.state, &item);
+            }
+            true
+        } else if !init_cmd.is_empty() {
+            self.read_from_command(&poller.state, init_cmd, init_env, signal)
+        } else if io::stdin().is_terminal() {
+            let cmd = std::env::var("FZF_DEFAULT_COMMAND").unwrap_or_default();
+            if cmd.is_empty() {
+                signal();
+                self.read_files(&poller.state, roots, opts, ignores)
+            } else {
+                self.read_from_command(&poller.state, &cmd, init_env, signal)
+            }
+        } else {
+            self.read_from_stdin(&poller.state, signal)
+        };
+        self.fin(poller, success);
+    }
+
+    #[inline]
+    fn push(&self, state: &AtomicU8, bytes: &[u8]) {
+        if (self.pusher)(bytes) {
+            state.store(NEW, Ordering::Release);
+        }
+    }
+
+    /// Push each complete line as a borrowed slice. Only a line spanning blocks is copied.
+    fn feed(&self, state: &AtomicU8, mut src: impl Read) {
+        let delim = if self.delim_nil { b'\0' } else { b'\n' };
+        let mut block = vec![0; READER_BUFFER_SIZE];
+        let mut leftover = Vec::new();
+        loop {
+            let n = match src.read(&mut block) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            };
+            let bytes = &block[..n];
+            let mut start = 0;
+            for end in memchr_iter(delim, bytes) {
+                let line = &bytes[start..end];
+                if leftover.is_empty() {
+                    self.push(state, line);
+                } else {
+                    leftover.extend_from_slice(line);
+                    self.push(state, &leftover);
+                    leftover.clear();
+                }
+                start = end + 1;
+            }
+            leftover.extend_from_slice(&bytes[start..]);
+        }
+        if !leftover.is_empty() {
+            self.push(state, &leftover);
+        }
+    }
+
+    fn read_from_stdin(&self, event: &AtomicU8, ready: impl FnOnce()) -> bool {
+        let mut state = self.command.lock().unwrap();
+        let Ok((wake, cancelled)) = UnixStream::pair() else {
+            ready();
+            return false;
+        };
+        if state.close_stdin {
+            let _ = wake.shutdown(std::net::Shutdown::Both);
+        } else {
+            state.wake = Some(wake);
+        }
+        ready();
+        drop(state);
+        self.feed(
+            event,
+            Cancellable {
+                src: io::stdin(),
+                cancelled,
+            },
+        );
+        self.command.lock().unwrap().wake = None;
+        true
+    }
+
+    fn read_from_command(
+        &self,
+        event: &AtomicU8,
+        command: &str,
+        environ: Option<&[String]>,
+        ready: impl FnOnce(),
+    ) -> bool {
+        let mut state = self.command.lock().unwrap();
+        assert!(state.pid.is_none(), "a reader source is already active");
+        self.killed.store(false, Ordering::Release);
+        state.command = Some(command.into());
+        state.wake = None;
+        let Ok(mut cmd) = self.executor.exec_command(command, true) else {
+            ready();
+            return false;
+        };
+        if let Some(environ) = environ {
+            cmd.env_clear()
+                .envs(environ.iter().filter_map(|pair| pair.split_once('=')));
+        }
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let Ok((wake, cancelled)) = UnixStream::pair() else {
+            ready();
+            return false;
+        };
+        let Ok(mut child) = cmd.spawn() else {
+            ready();
+            return false;
+        };
+        state.pid = Some(child.id() as libc::pid_t);
+        state.wake = Some(wake);
+        ready();
+        drop(state);
+        self.feed(
+            event,
+            Cancellable {
+                src: child.stdout.take().unwrap(),
+                cancelled,
+            },
+        );
+        let status = child.wait();
+        let mut state = self.command.lock().unwrap();
+        state.pid = None;
+        state.wake = None;
+        self.cmd_wait.notify_all();
+        status.is_ok_and(|status| status.success())
+    }
+
+    fn read_files(
+        &self,
+        event: &AtomicU8,
+        roots: &[String],
+        opts: WalkerOpts,
+        ignores: &[String],
+    ) -> bool {
+        let mut walker = Walker {
+            opts,
+            ignores: Ignores::new(ignores),
+            abs_root: None,
+            root_id: None,
+            killed: &self.killed,
+            push: |path: &[u8]| self.push(event, path),
+        };
+        roots.iter().all(|root| walker.walk(Path::new(root)))
+    }
+}
+
+fn signal_ready(sender: Option<Sender<()>>) {
+    if let Some(sender) = sender {
+        let _ = sender.send(());
+    }
+}
+
+struct Cancellable<F> {
+    src: F,
+    cancelled: UnixStream,
+}
+
+impl<F: AsFd> Read for Cancellable<F> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        read_cancellable(self.src.as_fd(), self.cancelled.as_fd(), buf)
+    }
+}
+
+pub(crate) fn read_cancellable(
+    src: BorrowedFd<'_>,
+    cancelled: BorrowedFd<'_>,
+    buf: &mut [u8],
+) -> io::Result<usize> {
+    let mut fds = [
+        libc::pollfd {
+            fd: src.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        },
+        libc::pollfd {
+            fd: cancelled.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        },
+    ];
+    // SAFETY: Both descriptors are borrowed for the call and the array has two entries.
+    if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if fds[1].revents != 0 {
+        return Ok(0);
+    }
+    // SAFETY: The descriptor is borrowed and buf is writable for its length.
+    let n = unsafe { libc::read(src.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
+    if n < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(n as usize)
+    }
+}
+
+pub fn trim_path(mut path: &[u8]) -> &[u8] {
+    while matches!(path, [b'.', b'/' | b'\\', ..]) {
+        path = &path[2..];
+    }
+    if path.is_empty() { b"." } else { path }
+}
+
+struct Ignores<'a> {
+    base: Vec<&'a [u8]>,
+    full: Vec<&'a [u8]>,
+    suffix: Vec<Vec<u8>>,
+}
+
+impl<'a> Ignores<'a> {
+    fn new(list: &'a [String]) -> Self {
+        let mut result = Self {
+            base: Vec::new(),
+            full: Vec::new(),
+            suffix: Vec::new(),
+        };
+        for ignore in list {
+            let path = ignore.as_bytes();
+            if path.starts_with(b"/") {
+                result.suffix.push(path.to_vec());
+            } else if path.contains(&b'/') {
+                result.full.push(path);
+                result.suffix.push([b"/", path].concat());
+            } else {
+                result.base.push(path);
+            }
+        }
+        result
+    }
+
+    fn contains(&self, path: &[u8], base: &[u8]) -> bool {
+        self.base.contains(&base)
+            || self.full.contains(&path)
+            || self.suffix.iter().any(|suffix| path.ends_with(suffix))
+    }
+}
+
+struct Walker<'a, P> {
+    opts: WalkerOpts,
+    ignores: Ignores<'a>,
+    abs_root: Option<PathBuf>,
+    root_id: Option<(u64, u64)>,
+    killed: &'a AtomicBool,
+    push: P,
+}
+
+fn id(meta: &Metadata) -> (u64, u64) {
+    (meta.dev(), meta.ino())
+}
+
+struct Job {
+    path: PathBuf,
+    visit: bool,
+}
+
+impl<P: Fn(&[u8]) + Sync> Walker<'_, P> {
+    fn walk(&mut self, root: &Path) -> bool {
+        let Ok(meta) = fs::metadata(root) else {
+            return false;
+        };
+        self.abs_root = if self.opts.follow {
+            root.canonicalize().ok()
+        } else {
+            None
+        };
+        self.root_id = Some(id(&meta));
+        let raw = root.as_os_str().as_bytes();
+        let end = raw.iter().rposition(|&b| b != b'/').map_or(1, |i| i + 1);
+        let root = Path::new(OsStr::from_bytes(&raw[..end]));
+        if !self.visit(root, meta.is_dir(), false, None) {
+            return true;
+        }
+        if self.killed.load(Ordering::Acquire) {
+            return false;
+        }
+        if !meta.is_dir() {
+            return true;
+        }
+        let workers = thread::available_parallelism().map_or(4, |n| n.get().clamp(4, 10));
+        let queue = Mutex::new((
+            vec![Job {
+                path: root.into(),
+                visit: false,
+            }],
+            1usize,
+        ));
+        let wake = Condvar::new();
+        thread::scope(|scope| self.run_workers(scope, workers, &queue, &wake));
+        !self.killed.load(Ordering::Acquire)
+    }
+
+    fn run_workers<'scope>(
+        &'scope self,
+        scope: &'scope Scope<'scope, '_>,
+        workers: usize,
+        queue: &'scope Mutex<(Vec<Job>, usize)>,
+        wake: &'scope Condvar,
+    ) {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                loop {
+                    let mut pending = wake
+                        .wait_while(queue.lock().unwrap(), |(jobs, outstanding)| {
+                            jobs.is_empty() && *outstanding != 0
+                        })
+                        .unwrap();
+                    let Some(job) = pending.0.pop() else {
+                        break;
+                    };
+                    drop(pending);
+                    if !self.killed.load(Ordering::Acquire) {
+                        self.read_dir(job, |job| {
+                            let mut pending = queue.lock().unwrap();
+                            pending.0.push(job);
+                            pending.1 += 1;
+                            wake.notify_one();
+                        });
+                    }
+                    let mut pending = queue.lock().unwrap();
+                    pending.1 -= 1;
+                    if pending.1 == 0 {
+                        wake.notify_all();
+                    }
+                }
+            });
+        }
+    }
+
+    fn read_dir(&self, job: Job, mut enqueue: impl FnMut(Job)) {
+        if job.visit
+            && (!self.visit(&job.path, true, false, None) || self.killed.load(Ordering::Acquire))
+        {
+            return;
+        }
+        let Ok(entries) = fs::read_dir(&job.path) else {
+            return;
+        };
+        let mut entries: Vec<_> = entries
+            .filter_map(|entry| {
+                let entry = entry.ok()?;
+                let kind = entry.file_type().ok()?;
+                let order = if kind.is_file() {
+                    0
+                } else if kind.is_dir() {
+                    2
+                } else {
+                    1
+                };
+                Some((order, entry.file_name(), kind))
+            })
+            .collect();
+        entries.sort_unstable_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+        for (_, name, kind) in entries {
+            if self.killed.load(Ordering::Acquire) {
+                break;
+            }
+            let path = job.path.join(name);
+            if kind.is_dir() {
+                enqueue(Job { path, visit: true });
+                continue;
+            }
+            let target = kind
+                .is_symlink()
+                .then(|| fs::metadata(&path).ok())
+                .flatten()
+                .filter(Metadata::is_dir);
+            let is_dir = target.is_some();
+            if self.visit(&path, is_dir, is_dir, target.as_ref())
+                && is_dir
+                && !self.killed.load(Ordering::Acquire)
+            {
+                enqueue(Job { path, visit: false });
+            }
+        }
+    }
+
+    fn visit(&self, path: &Path, is_dir: bool, link: bool, target: Option<&Metadata>) -> bool {
+        let trimmed = trim_path(path.as_os_str().as_bytes());
+        if trimmed == b"." {
+            return true;
+        }
+        if link && (!self.opts.follow || self.is_root_ancestor(path)) {
+            return false;
+        }
+        if is_dir {
+            let base = Path::new(OsStr::from_bytes(trimmed))
+                .file_name()
+                .map_or(trimmed, OsStrExt::as_bytes);
+            if (!self.opts.hidden && base.starts_with(b".") && base != b"..")
+                || self.ignores.contains(trimmed, base)
+            {
+                return false;
+            }
+            if self.opts.dir {
+                if trimmed == b"/" {
+                    (self.push)(trimmed);
+                } else {
+                    (self.push)(&[trimmed, b"/"].concat());
+                }
+            }
+        } else if self.opts.file {
+            (self.push)(trimmed);
+        }
+        // The link itself is reported before fastwalk checks its ancestor inodes.
+        target.is_none_or(|target| {
+            let target = id(target);
+            Some(target) != self.root_id
+                && path.ancestors().skip(1).all(|parent| {
+                    let parent = if parent.as_os_str().is_empty() {
+                        Path::new(".")
+                    } else {
+                        parent
+                    };
+                    fs::metadata(parent).is_ok_and(|meta| id(&meta) != target)
+                })
+        })
+    }
+
+    fn is_root_ancestor(&self, path: &Path) -> bool {
+        self.abs_root.as_ref().is_some_and(|root| {
+            path.canonicalize()
+                .is_ok_and(|target| target == Path::new("/") || root.starts_with(&target))
+        })
+    }
+}
