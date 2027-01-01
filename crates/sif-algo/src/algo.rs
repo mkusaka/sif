@@ -629,20 +629,20 @@ fn fuzzy_match_v2_inner(
             }
             return None;
         }
-        Some(0..n)
+        0..n
     } else {
-        ascii_fuzzy_index(
+        let scope = ascii_fuzzy_index(
             input,
             query.pattern,
             query.case_sensitive,
             disable.rune_prefilter,
-        )
+        );
+        #[cfg(feature = "profiling")]
+        if scope.is_none() {
+            slab.scan_counters.prefilter_rejected += 1;
+        }
+        scope?
     };
-    #[cfg(feature = "profiling")]
-    if scope.is_none() {
-        slab.scan_counters.prefilter_rejected += 1;
-    }
-    let scope = scope?;
     if !disable.two
         && m == 2
         && let Some(bytes) = bytes

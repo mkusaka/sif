@@ -1,8 +1,17 @@
 """Minimal PTY terminal replies and timestamped frame detection."""
 
+import ctypes
 import os
 import select
 import time
+
+
+def mach_milliseconds_per_tick(lib):
+    """proc_pidinfo/proc_pid_rusage CPU fields use Mach ticks on macOS."""
+    timebase = (ctypes.c_uint32 * 2)()
+    if lib.mach_timebase_info(ctypes.byref(timebase)) != 0 or not timebase[1]:
+        raise RuntimeError('could not read Mach timebase')
+    return timebase[0] / timebase[1] / 1e6
 
 
 class Screen:

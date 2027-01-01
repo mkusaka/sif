@@ -14,7 +14,7 @@ import sys
 import termios
 import time
 
-from bench_pty import Screen
+from bench_pty import Screen, mach_milliseconds_per_tick
 
 
 if sys.platform == 'darwin':
@@ -24,7 +24,9 @@ if sys.platform == 'darwin':
                 'user', 'system', 'idle', 'interrupt', 'pageins', 'wired',
                 'resident', 'footprint', 'start', 'exit')]
 
-    proc_rusage = ctypes.CDLL('/usr/lib/libSystem.B.dylib', use_errno=True).proc_pid_rusage
+    lib = ctypes.CDLL('/usr/lib/libSystem.B.dylib', use_errno=True)
+    cpu_ms_per_tick = mach_milliseconds_per_tick(lib)
+    proc_rusage = lib.proc_pid_rusage
     proc_rusage.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.POINTER(Rusage)]
     proc_rusage.restype = ctypes.c_int
 
@@ -33,7 +35,7 @@ if sys.platform == 'darwin':
         if proc_rusage(pid, 0, ctypes.byref(usage)) != 0:
             code = ctypes.get_errno()
             raise OSError(code, os.strerror(code))
-        return (usage.idle, usage.interrupt, (usage.user + usage.system) / 1e6)
+        return (usage.idle, usage.interrupt, (usage.user + usage.system) * cpu_ms_per_tick)
 
     activity_names = ('package-idle wakes/s', 'interrupt wakes/s', 'CPU ms/s')
 elif sys.platform.startswith('linux'):

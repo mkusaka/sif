@@ -22,7 +22,7 @@ import tempfile
 import termios
 import time
 
-from bench_pty import Screen
+from bench_pty import Screen, mach_milliseconds_per_tick
 
 CSI = re.compile(rb'\x1b\[[0-?]*[ -/]*[@-~]')
 FRAME_END = b'\x1b[?2026l'
@@ -53,10 +53,11 @@ if sys.platform == 'darwin':
     LIB.proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64,
                                 ctypes.c_void_p, ctypes.c_int]
     LIB.proc_pid_rusage.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
+    CPU_MS_PER_TICK = mach_milliseconds_per_tick(LIB)
 
     def usage(pid):
         # PROC_PIDTASKINFO gives current resident bytes; RUSAGE_INFO_V0 includes
-        # self CPU time for both live and exited threads, in nanoseconds.
+        # self CPU time for both live and exited threads, in Mach ticks.
         task = ctypes.create_string_buffer(96)
         times = ctypes.create_string_buffer(96)
         if (LIB.proc_pidinfo(pid, 4, 0, task, len(task)) < 16
@@ -64,7 +65,7 @@ if sys.platform == 'darwin':
             return None
         rss = struct.unpack_from('=Q', task, 8)[0]
         user, system = struct.unpack_from('=QQ', times, 16)
-        return rss, (user + system) / 1e6
+        return rss, (user + system) * CPU_MS_PER_TICK
 else:
     def usage(pid):
         base = Path(f'/proc/{pid}')
@@ -92,8 +93,12 @@ def count_marker(matches, total, final=True):
 
 
 class Finder:
-    def __init__(self, command, source, output, env, timeout, attach):
+    def __init__(self, command, source, output, env, timeout, attach=None,
+                 attach_delay=0, launcher=False, with_children=False):
         self.timeout = timeout
+        self.with_children = with_children
+        self.attach_delay = attach_delay
+        self.launcher = launcher
         self.start = CLOCK()
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
@@ -123,7 +128,7 @@ class Finder:
         if self.status is None:
             try:
                 os.write(self.fd, b'\x03')
-                self.wait(1, allowed=(0, 1, 130, -signal.SIGHUP))
+                self.wait(15 if self.launcher else 1, allowed=(0, 1, 130, -signal.SIGHUP))
             except (OSError, EOFError, TimeoutError, ValueError):
                 try:
                     os.kill(self.pid, signal.SIGKILL)
@@ -147,7 +152,7 @@ class Finder:
 
     def sample(self, force=False):
         now = CLOCK()
-        if force or now >= self.next_sample:
+        if self.with_children and (force or now >= self.next_sample):
             if (sample := usage(self.pid)) is not None:
                 previous = self.usage or sample
                 self.usage = tuple(max(a, b) for a, b in zip(previous, sample))
@@ -180,10 +185,33 @@ class Finder:
         return elapsed(start, self.until(marker, frame))
 
     def profile_ready(self):
-        if self.attach:
-            self.profiler = subprocess.Popen([part.replace('{pid}', str(self.pid))
-                                              for part in shlex.split(self.attach)])
-            time.sleep(.3)  # Attachment is untimed; do not use profile runs for ratios.
+        if not self.attach:
+            return
+        ready = f'org.sif.performance.{os.getpid()}.{self.pid}'
+        command = [part.replace('{pid}', str(self.pid)).replace('{ready}', ready)
+                   for part in shlex.split(self.attach)]
+        if '{ready}' not in self.attach:
+            self.profiler = subprocess.Popen(command)
+            self.screen.drain_for(self.attach_delay)
+            if self.profiler.poll() not in (None, 0):
+                raise RuntimeError(f'could not attach profiler (status {self.profiler.returncode})')
+            return
+        if sys.platform != 'darwin':
+            raise ValueError('Darwin profiler notifications are supported only on macOS')
+        token, changed = ctypes.c_int(), ctypes.c_int()
+        if LIB.notify_register_check(ready.encode(), ctypes.byref(token)) != 0:
+            raise RuntimeError('could not register profiler notification')
+        try:
+            LIB.notify_check(token, ctypes.byref(changed))  # Clear the initial state.
+            self.profiler = subprocess.Popen(command)
+            deadline = CLOCK() + self.timeout
+            while CLOCK() < deadline and self.profiler.poll() is None:
+                self.screen.read(.01)
+                if LIB.notify_check(token, ctypes.byref(changed)) == 0 and changed.value:
+                    return
+            raise RuntimeError('profiler did not signal readiness')
+        finally:
+            LIB.notify_cancel(token)
 
     def wait(self, timeout=None, allowed=(0,)):
         deadline = CLOCK() + (self.timeout if timeout is None else timeout)
@@ -191,6 +219,10 @@ class Finder:
             self.sample()
             if (result := os.wait4(self.pid, os.WNOHANG))[0]:
                 self.status = os.waitstatus_to_exitcode(result[1])
+                if not self.with_children and not self.launcher:
+                    info = result[2]
+                    rss = info.ru_maxrss * (1 if sys.platform == 'darwin' else 1024)
+                    self.usage = rss, 1000 * (info.ru_utime + info.ru_stime)
                 break
             if CLOCK() >= deadline:
                 raise TimeoutError('finder did not exit')
@@ -279,7 +311,9 @@ def interactive(command, scenario, n, path, directory, args):
     metrics = {}
     with tempfile.TemporaryFile(dir=directory) as out:
         try:
-            with Finder([*command, *options], source, out, env, args.timeout, args.attach) as f:
+            with Finder([*command, *options], source, out, env, args.timeout,
+                        args.attach, args.attach_delay, bool(args.launcher),
+                        name in ('command', 'preview', 'reload')) as f:
                 if source is not None:
                     source.close()
                 if group == 'startup':
@@ -289,6 +323,7 @@ def interactive(command, scenario, n, path, directory, args):
                 first = f.until(ROW)
                 metrics['first_list_ms'] = elapsed(f.start, first)
                 if name == 'loading':
+                    f.profile_ready()
                     f.pending = b''
                     start = CLOCK()
                     os.write(f.fd, b'z')
@@ -307,7 +342,8 @@ def interactive(command, scenario, n, path, directory, args):
                     end = f.until(count_marker(total, total))
                     metrics['full_count_ms'] = elapsed(f.start, end)
                 f.sample()
-                f.profile_ready()
+                if name != 'loading':
+                    f.profile_ready()
                 if group == 'search' and name != 'loading':
                     if name == 'paste':
                         steps = [('paste', b'\x1b[200~zxq\x1b[201~', 8)]
@@ -360,9 +396,9 @@ def interactive(command, scenario, n, path, directory, args):
                         if sum(1 for _ in out) != n:
                             raise ValueError('accept did not output every selected record')
                 f.sample(force=True)
-                if f.usage:
-                    metrics['rss_mib'] = f.usage[0] / (1024 * 1024)
-                    metrics['cpu_ms'] = f.usage[1]
+            if f.usage and not args.launcher:
+                metrics['rss_mib'] = f.usage[0] / (1024 * 1024)
+                metrics['cpu_ms'] = f.usage[1]
         finally:
             if source is not None:
                 source.close()
@@ -408,12 +444,14 @@ def calibrate(directory, args):
     # A trivial raw-mode echo server bounds the cost of write/select/read and
     # marker detection without finder work or interpreter startup in the loop.
     code = ("import os, tty; fd=os.open('/dev/tty', os.O_RDWR); tty.setraw(fd);"
+            "frame=(b'\\x1b[1B' + b'.'*96)*24 + b'FRAME\\x1b[?2026l';"
             "os.write(fd,b'READY'); exec('while data := os.read(fd,1):\\n"
-            " if data == bytes([3]): break\\n os.write(fd,data)')")
+            " if data == bytes([3]): break\\n os.write(fd, frame if data == b\"F\" else data)')")
     with tempfile.TemporaryFile(dir=directory) as out:
-        with Finder([sys.executable, '-c', code], None, out, environment(), args.timeout, None) as f:
+        with Finder([sys.executable, '-c', code], None, out, environment(), args.timeout) as f:
             f.until(b'READY', frame=False)
-            return [f.key(b'X', b'X', frame=False) for _ in range(100)]
+            return [dict(echo_ms=f.key(b'X', b'X', frame=False),
+                         frame_ms=f.key(b'F', b'FRAME')) for _ in range(100)]
 
 
 def cases(args):
@@ -474,6 +512,7 @@ def main():
     parser.add_argument('--calibrate', action='store_true', help='run a raw-mode PTY echo baseline')
     parser.add_argument('--work-dir', type=Path, default=Path('target/performance'))
     parser.add_argument('--attach', help='attach command with {pid}, after load and before interaction')
+    parser.add_argument('--attach-delay', type=float, default=2, help='seconds to let the profiler attach')
     parser.add_argument('--launcher', help='command prefix that execs or supervises the finder')
     args = parser.parse_args()
     plan = list(cases(args))
@@ -495,11 +534,13 @@ def main():
             directory = Path(tmp)
             if args.calibrate:
                 samples = calibrate(directory, args)
-                print(f'PTY echo round trip: median {statistics.median(samples):.3f} ms, '
-                      f'p95 {percentile(samples, .95):.3f} ms, min {min(samples):.3f} ms', file=sys.stderr)
+                for metric in ('echo_ms', 'frame_ms'):
+                    values = [sample[metric] for sample in samples]
+                    print(f'PTY {metric}: median {statistics.median(values):.3f} ms, '
+                          f'p95 {percentile(values, .95):.3f} ms, min {min(values):.3f} ms', file=sys.stderr)
                 if json_out:
-                    for trial, value in enumerate(samples):
-                        print(json.dumps(dict(scenario='calibrate', trial=trial, metrics={'echo_ms': value})),
+                    for trial, sample in enumerate(samples):
+                        print(json.dumps(dict(scenario='calibrate', trial=trial, metrics=sample)),
                               file=json_out, flush=True)
             for scenario, n in plan if binaries else []:
                 name = scenario.split('/')[-1]
