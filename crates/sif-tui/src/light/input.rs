@@ -937,3 +937,13 @@ impl LightRenderer {
         self.query_terminal(input, [Query::Offset])[0].unwrap_or((-1, -1))
     }
 }
+
+#[cfg(test)]
+mod csi_tests;
+#[cfg(test)]
+mod escape_tests;
+#[cfg(test)]
+mod input_tests;
+
+#[cfg(test)]
+mod query_tests;

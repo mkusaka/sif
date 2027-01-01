@@ -553,3 +553,6 @@ fn env_int(name: &str, default: i32) -> i32 {
         .and_then(|value| value.parse().ok())
         .unwrap_or(default)
 }
+
+#[cfg(test)]
+mod tests;

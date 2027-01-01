@@ -1418,3 +1418,6 @@ fn wrap_line_internal(
     flush(&mut line, width);
     (lines, count)
 }
+
+#[cfg(test)]
+mod tests;
