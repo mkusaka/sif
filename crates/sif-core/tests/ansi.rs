@@ -403,3 +403,51 @@ fn interpret_code_hyperlink_control_char() {
             .is_some()
     );
 }
+
+#[test]
+fn sequence_boundaries() {
+    for (text, expected) in [
+        // A backspace removes the whole rune before it, but not a line break.
+        ("ab\x08", Some(1..3)),
+        ("xxxxxx界\x08", Some(6..10)),
+        ("\u{1f44d}\x08", Some(0..5)),
+        ("\x08", None),
+        ("\n\x08", Some(0..1)),
+        // OSC needs a number, a separator, something printable and an end.
+        ("x\x1b]0;a\x07y", Some(1..7)),
+        ("x\x1b]0:a\x1b\\y", Some(1..8)),
+        ("x\x1b]10;ab\x07y", Some(1..9)),
+        ("x\x1bX0;ab\x07", Some(1..3)),
+        ("x\x1b];ab\x07", Some(1..3)),
+        ("x\x1b]0;\x01b\x07", Some(1..3)),
+        ("x\x1b]0;\x07", Some(1..3)),
+        ("x\x1b]0;ab", Some(1..3)),
+        // Only the end of a link may lack its backslash.
+        ("x\x1b]8;;\x1bX", Some(1..7)),
+        ("x\x1b]8;;a\x1bX", Some(1..3)),
+        // Other sequences are an escape and a rune.
+        ("x\x1bé", Some(1..4)),
+        ("x\x1b界y", Some(1..5)),
+        ("x\x1b", None),
+        ("x\x1b\ny", Some(2..3)),
+    ] {
+        let found = next(text.as_bytes());
+        assert_eq!(found, expected, "{text:?}");
+    }
+    let found = next(b"a\xff\x08");
+    assert_eq!(found, Some(1..3));
+}
+
+#[test]
+fn each_attribute_alone_makes_a_state_colored() {
+    for code in ["31", "41", "58;5;3", "1"] {
+        let state = interpret_code(format!("\x1b[{code}m").as_bytes(), None);
+        assert!(state.colored(), "{code}");
+    }
+    assert!(!AnsiState::default().colored());
+    let linked = interpret_code(b"\x1b]8;;http://a\x1b\\", None);
+    assert!(linked.colored());
+    assert_eq!(linked, linked.clone(), "the same link");
+    let other = interpret_code(b"\x1b]8;;http://a\x1b\\", None);
+    assert_ne!(linked, other, "another link with the same address");
+}
