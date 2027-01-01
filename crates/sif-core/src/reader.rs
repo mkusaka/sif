@@ -39,10 +39,11 @@ struct Poller {
 impl Poller {
     fn stop(&mut self, wait: bool) {
         self.state.store(FIN, Ordering::Release);
-        if let Some(thread) = self.thread.take()
-            && wait
-        {
-            thread.join().unwrap();
+        if let Some(thread) = self.thread.take() {
+            thread.thread().unpark();
+            if wait {
+                thread.join().unwrap();
+            }
         }
     }
 }
@@ -139,7 +140,9 @@ where
                                 (interval + READER_POLL_INTERVAL_STEP).min(READER_POLL_INTERVAL_MAX)
                         }
                     }
-                    thread::sleep(interval);
+                    // Coalesce new data on the usual interval, but do not hold
+                    // ReadFin (including startup on a small file) until the next tick.
+                    thread::park_timeout(interval);
                 }
             })
         };
