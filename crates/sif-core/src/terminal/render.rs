@@ -1492,7 +1492,7 @@ impl ListDraw<'_> {
                     ' ',
                     (deco.pointer_len - 1).max(0) as usize,
                 ));
-                label = &self.jump_label;
+                label = self.jump_label;
                 extra_width = i32::from(deco.pointer_len == 0);
             }
         } else {
