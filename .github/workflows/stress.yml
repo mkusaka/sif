@@ -1,0 +1,53 @@
+name: Integration stress
+
+# Runs the integration suite several times to find tests that fail only now and then.
+on:
+  workflow_dispatch:
+    inputs:
+      filter:
+        description: Regular expression of test names
+        default: .
+      shards:
+        description: Shards per run
+        default: "12"
+
+permissions:
+  contents: read
+
+jobs:
+  integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: rui314/setup-mold@v1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: integration
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.4"
+      - run: |
+          sudo apt-get update
+          sudo apt-get install --yes zsh fish tmux
+      - run: cargo build --release --locked
+      - name: Run the suite and fail on flaky tests too
+        run: |
+          scripts/integration.sh target/release/sif -j "$SHARDS" -f "$FILTER" -o results.tsv
+          ! grep -v 'pass$' results.tsv
+        env:
+          FILTER: ${{ inputs.filter }}
+          SHARDS: ${{ inputs.shards }}
+          LC_ALL: C.UTF-8
+      - uses: actions/upload-artifact@v6
+        if: failure()
+        with:
+          name: logs-${{ matrix.run }}
+          path: target/integration/logs
