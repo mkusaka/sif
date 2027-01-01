@@ -234,7 +234,7 @@ impl State {
         self.list_cache.num_lines.clear();
     }
 
-    fn avg_num_lines(&mut self) -> i32 {
+    pub(super) fn avg_num_lines(&mut self) -> i32 {
         todo!("avgNumLines")
     }
 
