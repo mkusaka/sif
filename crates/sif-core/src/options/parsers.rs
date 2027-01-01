@@ -520,7 +520,7 @@ pub fn parse_theme(default: ColorTheme, input: &str) -> Result<(Option<ColorThem
     let mut theme = default;
     let mut base = None;
     let mut error = None;
-    for spec in input.to_lowercase().split(|c: char| matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0c' | ',')).map(str::trim).filter(|s| !s.is_empty()) {
+    for spec in input.to_lowercase().split([' ', '\t', '\n', '\r', '\x0c', ',']).map(str::trim).filter(|s| !s.is_empty()) {
         let new_base = match spec {
             "dark" => Some(DARK256), "light" => Some(LIGHT256), "base16" | "16" => Some(DEFAULT16),
             "bw" | "no" => Some(NO_COLOR_THEME), _ => None,
