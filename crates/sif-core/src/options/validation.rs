@@ -328,18 +328,21 @@ pub fn post_process_options(opts: &mut Options) {
     if (!opts.extended || opts.nth.len() == 1) && opts.nth.iter().any(|range| range.is_full()) {
         opts.nth.clear();
     }
+    if !sif_tui::is_light_renderer_supported() && opts.height.size > 0.0 {
+        opts.height = HeightSpec::default();
+    }
     if opts.height.size > 0.0 && opts.height.percent && opts.min_height < 0 {
-        opts.min_height = -opts.min_height
-            + border_lines(opts.border_shape)
-            + border_lines(opts.list_border_shape);
+        let mut min_height = -i64::from(opts.min_height)
+            + i64::from(border_lines(opts.border_shape) + border_lines(opts.list_border_shape));
         if !opts.inputless {
-            opts.min_height += 1 + border_lines(opts.input_border_shape);
+            min_height += i64::from(1 + border_lines(opts.input_border_shape));
             if !opts.no_separator_line() {
-                opts.min_height += 1;
+                min_height += 1;
             }
         }
         if !opts.header.is_empty() {
-            opts.min_height += border_lines(opts.header_border_shape) + opts.header.len() as i32;
+            min_height +=
+                i64::from(border_lines(opts.header_border_shape)) + opts.header.len() as i64;
         }
         if opts.header_lines > 0 {
             let shape = if opts.header_lines_shape.visible() {
@@ -347,7 +350,7 @@ pub fn post_process_options(opts: &mut Options) {
             } else {
                 opts.header_border_shape
             };
-            opts.min_height += border_lines(shape) + opts.header_lines;
+            min_height += i64::from(border_lines(shape)) + i64::from(opts.header_lines);
         }
         if !opts.preview.command.is_empty()
             && opts.preview.position == WindowPosition::Up
@@ -358,7 +361,7 @@ pub fn post_process_options(opts: &mut Options) {
             } else {
                 opts.preview.border
             };
-            opts.min_height += border_lines(shape) + 10;
+            min_height += i64::from(border_lines(shape)) + 10;
         }
         for spec in [
             opts.margin[0],
@@ -367,8 +370,9 @@ pub fn post_process_options(opts: &mut Options) {
             opts.padding[2],
         ] {
             if !spec.percent {
-                opts.min_height += spec.size as i32;
+                min_height = min_height.saturating_add(spec.size as i64);
             }
         }
+        opts.min_height = min_height.min(i64::from(i32::MAX)) as i32;
     }
 }

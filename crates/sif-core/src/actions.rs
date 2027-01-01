@@ -584,7 +584,7 @@ pub fn default_keymap() -> Keymap {
     keymap
 }
 
-use crate::options::{PreviewOpts, parse_float, parse_preview_window};
+use crate::options::{PreviewOpts, go_lower, parse_float, parse_preview_window};
 use regex::Regex;
 use sif_tui::tui::{ctrl_alt_key, key};
 use std::sync::LazyLock;
@@ -615,7 +615,7 @@ pub fn parse_key_chords(
         .filter(|s| !s.is_empty())
     {
         let name = token.replace(ESCAPED_COMMA, ",");
-        let lower = name.to_lowercase();
+        let lower = go_lower(&name);
         let event = match lower.as_str() {
             "up" => Up.into(),
             "down" => Down.into(),
@@ -1083,7 +1083,7 @@ fn parse_action_list(
             joined = std::mem::take(&mut pending);
             &joined
         };
-        let lower = spec.to_lowercase();
+        let lower = go_lower(spec);
         let secondary = ACTION_NAME
             .find(&lower)
             .is_some_and(|name| name.as_str().contains("preview2"));

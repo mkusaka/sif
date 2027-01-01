@@ -12,6 +12,10 @@ use crate::tokenizer::{join_tokens, parse_range, strip_last_delimiter, transform
 
 pub(super) static SPLIT: LazyLock<Regex> = LazyLock::new(|| Regex::new("[,:]+").unwrap());
 
+pub(crate) fn go_lower(input: &str) -> String {
+    input.chars().map(sif_algo::to_lower).collect()
+}
+
 pub(super) fn atoi(input: &str) -> Result<i32, String> {
     input
         .parse::<i64>()
@@ -203,16 +207,15 @@ fn go_delimiter_regex(input: &str) -> Option<regex::bytes::Regex> {
     let mut class = false;
     let mut class_start = false;
     while let Some(c) = chars.next() {
-        if c == '\\' {
-            let e = chars.next()?;
-            if quoted {
-                if e == 'E' {
-                    quoted = false;
-                } else {
-                    pattern.push_str(&regex::escape(&format!("\\{e}")));
-                }
-                continue;
+        if quoted {
+            if c == '\\' && chars.peek() == Some(&'E') {
+                chars.next();
+                quoted = false;
+            } else {
+                pattern.push_str(&regex::escape(&c.to_string()));
             }
+        } else if c == '\\' {
+            let e = chars.next()?;
             match e {
                 'Q' if !class => quoted = true,
                 'd' | 'D' | 's' | 'S' | 'w' | 'W' | 'b' | 'B' => {
@@ -230,7 +233,9 @@ fn go_delimiter_regex(input: &str) -> Option<regex::bytes::Regex> {
                         match e {
                             's' => pattern.push_str(r"[\t\n\f\r ]"),
                             'S' => pattern.push_str(r"[^\t\n\f\r ]"),
+                            'd' => pattern.push_str("[0-9]"),
                             'D' => pattern.push_str("[^0-9]"),
+                            'w' => pattern.push_str("[0-9A-Za-z_]"),
                             'W' => pattern.push_str("[^0-9A-Za-z_]"),
                             _ => {
                                 pattern.push_str("(?-u:\\");
@@ -250,6 +255,7 @@ fn go_delimiter_regex(input: &str) -> Option<regex::bytes::Regex> {
                         }
                     }
                 }
+                '1'..='7' if !matches!(chars.peek(), Some('0'..='7')) => return None,
                 'a' | 'f' | 'n' | 'r' | 't' | 'v' | 'A' | 'z' | 'p' | 'P' | 'x' | '0'..='7' => {
                     pattern.push('\\');
                     pattern.push(e);
@@ -258,8 +264,6 @@ fn go_delimiter_regex(input: &str) -> Option<regex::bytes::Regex> {
                 _ => return None,
             }
             class_start = false;
-        } else if quoted {
-            pattern.push_str(&regex::escape(&c.to_string()));
         } else if class {
             match c {
                 ']' if class_start => pattern.push_str(r"\]"),
@@ -300,6 +304,33 @@ fn go_delimiter_regex(input: &str) -> Option<regex::bytes::Regex> {
                 chars.next();
                 pattern.push('^');
             }
+        } else if c == '{' {
+            static REPEAT: LazyLock<Regex> =
+                LazyLock::new(|| Regex::new(r"^(0|[1-9][0-9]*)(?:,(0|[1-9][0-9]*)?)?\}").unwrap());
+            let tail: String = chars
+                .clone()
+                .take_while(|c| c.is_ascii_digit() || matches!(c, ',' | '}'))
+                .collect();
+            if let Some(repeat) = REPEAT.captures(&tail) {
+                // Go limits both ends of a bounded repetition to 1000.
+                if repeat
+                    .iter()
+                    .skip(1)
+                    .flatten()
+                    .any(|n| n.as_str().parse::<u32>().map_or(true, |n| n > 1000))
+                {
+                    return None;
+                }
+                pattern.push('{');
+                pattern.push_str(&repeat[0]);
+                for _ in repeat[0].bytes() {
+                    chars.next();
+                }
+            } else {
+                pattern.push_str(r"\{");
+            }
+        } else if c == '}' {
+            pattern.push_str(r"\}");
         } else if c == '(' && chars.peek() == Some(&'?') {
             chars.next();
             let opener = chars.next()?;
@@ -380,7 +411,7 @@ pub(super) fn parse_border_with_default(
 
 pub fn parse_scheme(input: &str) -> Result<(String, Vec<Criterion>), String> {
     use Criterion::*;
-    let name = input.to_lowercase();
+    let name = go_lower(input);
     let criteria = match name.as_str() {
         "history" => vec![Score],
         "path" => vec![Score, Pathname, Length],
@@ -396,7 +427,7 @@ pub fn parse_scheme(input: &str) -> Result<(String, Vec<Criterion>), String> {
 
 pub fn parse_tiebreak(input: &str) -> Result<Vec<Criterion>, String> {
     use Criterion::*;
-    let lower = input.to_lowercase();
+    let lower = go_lower(input);
     let mut criteria = vec![Score];
     let mut seen = HashSet::new();
     let mut index = false;
@@ -430,7 +461,7 @@ pub fn parse_tiebreak(input: &str) -> Result<Vec<Criterion>, String> {
 
 pub fn parse_walker_opts(input: &str) -> Result<WalkerOpts, String> {
     let mut opts = WalkerOpts::default();
-    for token in input.to_lowercase().split(',') {
+    for token in go_lower(input).split(',') {
         match token {
             "file" => opts.file = true,
             "dir" => opts.dir = true,
@@ -594,7 +625,7 @@ pub fn parse_label_position(opts: &mut LabelOpts, arg: &str) -> Result<(), Strin
     opts.column = 0;
     opts.bottom = false;
     let mut error = Ok(());
-    for token in SPLIT.split(&arg.to_lowercase()) {
+    for token in SPLIT.split(&go_lower(arg)) {
         match token {
             "center" => opts.column = 0,
             "bottom" => opts.bottom = true,
@@ -822,8 +853,7 @@ pub fn parse_theme(
     let mut theme = default;
     let mut base = None;
     let mut error = None;
-    for spec in input
-        .to_lowercase()
+    for spec in go_lower(input)
         .split([' ', '\t', '\n', '\r', '\x0c', ','])
         .map(str::trim)
         .filter(|s| !s.is_empty())

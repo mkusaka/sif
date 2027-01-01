@@ -17,13 +17,13 @@ mod validation;
 pub use arguments::{
     apply_preset, parse_args, parse_options, parse_options_with_env, parse_shell_words,
 };
-pub(crate) use parsers::parse_float;
 pub use parsers::{
     delimiter_regexp, first_line, nth_transformer, parse_algo, parse_border, parse_height,
     parse_info_style, parse_label_position, parse_layout, parse_margin, parse_marker_multi_line,
     parse_preview_window, parse_scheme, parse_size, parse_theme, parse_tiebreak,
     parse_tmux_options, parse_walker_opts, split_nth, str_lines,
 };
+pub(crate) use parsers::{go_lower, parse_float};
 pub use validation::{
     border_columns, border_lines, input_border_faces_list, no_separator_line, post_process_options,
     resolve_input_border_shape, validate_options, validate_sign, validate_spinner,
@@ -34,8 +34,11 @@ pub const DEFAULT_BORDER_SHAPE: BorderShape = BorderShape::Rounded;
 pub const DEFAULT_INFO_PREFIX: &str = " < ";
 pub const DEFAULT_TTY_DEVICE: &str = "/dev/tty";
 
+/// Render an item from its already tokenized fields and item index.
 pub type NthTransform = Box<dyn Fn(&[Token], i32) -> Vec<u8> + Send + Sync>;
+/// Bind a parsed field expression to a delimiter once, before rendering items.
 pub type NthTransformer = Box<dyn Fn(&Delimiter) -> NthTransform + Send + Sync>;
+/// Output callback. Receives the record without its trailing separator.
 pub type Printer = Box<dyn FnMut(&[u8]) + Send>;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]

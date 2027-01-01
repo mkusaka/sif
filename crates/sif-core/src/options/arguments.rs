@@ -155,13 +155,13 @@ fn parse_duration(input: &str) -> Option<i64> {
                 return None;
             }
             for b in rest[..end_frac].bytes() {
-                let Some(n) = frac
-                    .checked_mul(10)
-                    .and_then(|n| n.checked_add(u64::from(b - b'0')))
-                    .filter(|&n| n <= (1 << 63))
-                else {
+                if frac > i64::MAX as u64 / 10 {
                     break;
-                };
+                }
+                let n = frac * 10 + u64::from(b - b'0');
+                if n > (1 << 63) {
+                    break;
+                }
                 frac = n;
                 scale *= 10.0;
             }
@@ -197,6 +197,7 @@ fn parse_duration(input: &str) -> Option<i64> {
     }
 }
 
+/// Parse command-line options using the process environment and stdin terminal status.
 pub fn parse_options(use_defaults: bool, args: &[String]) -> Result<Options, String> {
     use std::io::IsTerminal;
     parse_options_with_env(
@@ -207,6 +208,8 @@ pub fn parse_options(use_defaults: bool, args: &[String]) -> Result<Options, Str
     )
 }
 
+/// Parse and validate the merged options without reading the process environment.
+/// Call `post_process_options` separately when preparing to run the finder.
 pub fn parse_options_with_env(
     use_defaults: bool,
     args: &[String],
@@ -424,7 +427,11 @@ pub fn parse_args(index: &mut i32, opts: &mut Options, all_args: &[String]) -> R
                 )?)
             }
             "--history-size" => {
-                let n = args.number("history max size required")?;
+                let message = "history max size required";
+                let n = args
+                    .required(message)?
+                    .parse::<i64>()
+                    .map_err(|_| message)?;
                 if n < 1 {
                     return Err("history max must be a positive integer".into());
                 }
@@ -772,7 +779,7 @@ pub fn parse_args(index: &mut i32, opts: &mut Options, all_args: &[String]) -> R
 pub fn apply_preset(opts: &mut Options, preset: &str) -> Result<(), String> {
     use BorderShape::{Line, Undefined};
     opts.default_border_shape = DEFAULT_BORDER_SHAPE;
-    match preset.to_lowercase().as_str() {
+    match go_lower(preset).as_str() {
         "default" | "minimal" => {
             let minimal = preset.eq_ignore_ascii_case("minimal");
             opts.list_border_shape = Undefined;
