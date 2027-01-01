@@ -645,6 +645,7 @@ impl LockedState<'_> {
         let zoomed = self.layout.zoomed;
         self.renderer.zoom(zoomed);
         self.renderer.clear();
+        self.update_adaptive_layout();
         self.renderer.refresh();
         self.print_all(true);
     }

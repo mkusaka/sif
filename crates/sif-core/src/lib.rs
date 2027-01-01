@@ -11,6 +11,7 @@ pub mod filter;
 pub mod functions;
 pub mod history;
 pub mod item;
+mod kernels;
 pub mod matcher;
 pub mod merger;
 pub mod options;

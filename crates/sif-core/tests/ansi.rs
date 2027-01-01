@@ -403,3 +403,214 @@ fn interpret_code_hyperlink_control_char() {
             .is_some()
     );
 }
+
+#[test]
+fn sequence_boundaries() {
+    for (text, expected) in [
+        // A backspace removes the whole rune before it, but not a line break.
+        ("ab\x08", Some(1..3)),
+        ("xxxxxx界\x08", Some(6..10)),
+        ("\u{1f44d}\x08", Some(0..5)),
+        ("\x08", None),
+        ("\n\x08", Some(0..1)),
+        // OSC needs a number, a separator, something printable and an end.
+        ("x\x1b]0;a\x07y", Some(1..7)),
+        ("x\x1b]0:a\x1b\\y", Some(1..8)),
+        ("x\x1b]10;ab\x07y", Some(1..9)),
+        ("x\x1bX0;ab\x07", Some(1..3)),
+        ("x\x1b];ab\x07", Some(1..3)),
+        ("x\x1b]0;\x01b\x07", Some(1..3)),
+        ("x\x1b]0;\x07", Some(1..3)),
+        ("x\x1b]0;ab", Some(1..3)),
+        // Only the end of a link may lack its backslash.
+        ("x\x1b]8;;\x1bX", Some(1..7)),
+        ("x\x1b]8;;a\x1bX", Some(1..3)),
+        // Other sequences are an escape and a rune.
+        ("x\x1bé", Some(1..4)),
+        ("x\x1b界y", Some(1..5)),
+        ("x\x1b", None),
+        ("x\x1b\ny", Some(2..3)),
+    ] {
+        let found = next(text.as_bytes());
+        assert_eq!(found, expected, "{text:?}");
+    }
+    let found = next(b"a\xff\x08");
+    assert_eq!(found, Some(1..3));
+}
+
+#[test]
+fn each_attribute_alone_makes_a_state_colored() {
+    for code in ["31", "41", "58;5;3", "1"] {
+        let state = interpret_code(format!("\x1b[{code}m").as_bytes(), None);
+        assert!(state.colored(), "{code}");
+    }
+    assert!(!AnsiState::default().colored());
+    let linked = interpret_code(b"\x1b]8;;http://a\x1b\\", None);
+    assert!(linked.colored());
+    assert_eq!(linked, linked.clone(), "the same link");
+    let other = interpret_code(b"\x1b]8;;http://a\x1b\\", None);
+    assert_ne!(linked, other, "another link with the same address");
+}
+
+#[test]
+fn links_and_line_clears_keep_the_previous_style() {
+    let red_on_blue = interpret_code(b"\x1b[31;44m", None);
+    let linked = interpret_code(b"\x1b]8;id=1;http://a\x07", Some(&red_on_blue));
+    assert_eq!(
+        (linked.fg, linked.bg, linked.lbg),
+        (Color(1), Color(4), Color::DEFAULT)
+    );
+    let url = linked.url.as_ref().unwrap();
+    assert_eq!(
+        (&*url.params, &*url.uri),
+        (b"id=1".as_slice(), b"http://a".as_slice())
+    );
+    assert_eq!(
+        interpret_code(b"\x1b]8;;\x1b\\", Some(&linked)),
+        red_on_blue
+    );
+
+    for clear in [b"\x1b[K".as_slice(), b"\x1b[0K"] {
+        let state = interpret_code(clear, Some(&red_on_blue));
+        assert_eq!(
+            (state.fg, state.bg, state.lbg),
+            (Color(1), Color(4), Color(4))
+        );
+        assert_eq!(interpret_code(clear, None), AnsiState::default());
+    }
+    for other in [b"\x1b[1K".as_slice(), b"\x1b[2J", b"\x1b(B", b"\n"] {
+        assert_eq!(interpret_code(other, Some(&red_on_blue)), red_on_blue);
+    }
+}
+
+#[test]
+fn rgb_components_outside_a_byte_spill_over() {
+    for (code, expected) in [
+        ("38;2;1;2;3", 0x1010203),
+        ("38;2;256;0;0", 1 << 24),
+        ("38;2;1;256;0", 0x1010000),
+        ("38;2;0;1;257", 0x1000101),
+    ] {
+        let state = interpret_code(format!("\x1b[{code}m").as_bytes(), None);
+        assert_eq!(state.fg, Color(expected), "{code}");
+    }
+}
+
+#[test]
+fn attributes_are_set_and_reset_one_by_one() {
+    let styles = Attr::UNDERLINE | Attr::UL_STYLE_CURLY;
+    let all = Attr::BOLD
+        | Attr::DIM
+        | Attr::ITALIC
+        | Attr::BLINK
+        | Attr::REVERSE
+        | Attr::STRIKE_THROUGH
+        | styles;
+    let attr = |code: &str, previous: Attr| {
+        let previous = AnsiState {
+            attr: previous,
+            ..AnsiState::default()
+        };
+        interpret_code(format!("\x1b[{code}m").as_bytes(), Some(&previous)).attr
+    };
+    for (on, off, bits) in [
+        ("1", "22", Attr::BOLD | Attr::DIM),
+        ("2", "22", Attr::BOLD | Attr::DIM),
+        ("3", "23", Attr::ITALIC),
+        ("4", "24", styles),
+        ("4:3", "4:0", styles),
+        ("5", "25", Attr::BLINK),
+        ("7", "27", Attr::REVERSE),
+        ("9", "29", Attr::STRIKE_THROUGH),
+    ] {
+        let set = attr(on, Attr::UNDEFINED);
+        assert!(set != Attr::UNDEFINED && set.intersects(bits), "{on}");
+        assert_eq!(attr(on, set), set, "{on} twice");
+        let rest = attr(off, all);
+        assert!(!rest.intersects(bits), "{off}");
+        assert_eq!(rest | bits, all, "{off} changes nothing else");
+        assert_eq!(attr(on, rest) & rest, rest, "{on} keeps the others");
+    }
+    for (sub, style) in [
+        (1, Attr::UNDEFINED),
+        (2, Attr::UL_STYLE_DOUBLE),
+        (3, Attr::UL_STYLE_CURLY),
+        (4, Attr::UL_STYLE_DOTTED),
+        (5, Attr::UL_STYLE_DASHED),
+    ] {
+        // A new style replaces the old one.
+        assert_eq!(
+            attr(&format!("4:{sub}"), all),
+            attr("24", all) | Attr::UNDERLINE | style
+        );
+    }
+    assert_eq!(attr("0", all), Attr::UNDEFINED);
+    assert_eq!(attr("", all), Attr::UNDEFINED);
+}
+
+#[test]
+fn colors_are_set_and_reset_one_by_one() {
+    let colors = |code: &str| {
+        let previous = interpret_code(b"\x1b[38;5;20;48;5;21;58;5;22m", None);
+        let state = interpret_code(format!("\x1b[{code}m").as_bytes(), Some(&previous));
+        [state.fg.0, state.bg.0, state.ul.0]
+    };
+    for (code, expected) in [
+        ("1", [20, 21, 22]),
+        ("39", [-1, 21, 22]),
+        ("49", [20, -1, 22]),
+        ("59", [20, 21, -1]),
+        ("30", [0, 21, 22]),
+        ("37", [7, 21, 22]),
+        ("40", [20, 0, 22]),
+        ("47", [20, 7, 22]),
+        ("90", [8, 21, 22]),
+        ("97", [15, 21, 22]),
+        ("100", [20, 8, 22]),
+        ("107", [20, 15, 22]),
+        ("58;5;7", [20, 21, 7]),
+        ("29;98;108", [20, 21, 22]),
+        // An incomplete or unknown color specification resets the color.
+        ("38;5", [-1, 21, 22]),
+        ("48;2;1;2", [20, -1, 22]),
+        ("38;7;32", [2, 21, 22]),
+    ] {
+        assert_eq!(colors(code), expected, "{code}");
+    }
+}
+
+#[test]
+fn removing_a_sequence_can_join_invalid_bytes() {
+    // The offsets count both bytes, as in Go.
+    let (text, spans, _) = extract(b"\x1b[31ma\xc7\x0e\xbd", None, None);
+    assert_eq!(*text, *"a\u{1fd}".as_bytes());
+    assert_eq!(spans.last().unwrap().offset, [0, 3]);
+}
+
+#[test]
+fn a_cleared_line_marks_the_next_row_with_its_background() {
+    let (text, spans, state) = extract(b"\x1b[44ma\x1b[K\nbc\x1b[m\nd", None, None);
+    assert_eq!(*text, *b"a\nbc\nd");
+    assert!(state.is_none());
+    let found: Vec<_> = spans
+        .iter()
+        .map(|span| {
+            let state = &span.color;
+            let marker = state.attr.intersects(Attr::FULL_BG);
+            (span.offset, state.bg.0, state.lbg.0, marker)
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ([0, 1], 4, -1, false),
+            ([1, 1], 4, 4, false),
+            ([2, 2], 4, 4, true),
+            ([2, 4], 4, -1, false),
+        ]
+    );
+    // Without the clear there is no marker, but a new span on each row.
+    let (_, spans, _) = extract(b"\x1b[44ma\nb", None, None);
+    let offsets: Vec<_> = spans.iter().map(|span| span.offset).collect();
+    assert_eq!(offsets, [[0, 1], [2, 3]]);
+}

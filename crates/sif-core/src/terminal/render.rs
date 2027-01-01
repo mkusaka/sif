@@ -867,18 +867,22 @@ fn draw_highlighted(
     };
     let (freeze_left, freeze_right) = frozen_offsets(style, result);
 
-    let max_lines = if wrap || deco.multi_line || deco.gap > 0 {
-        max_line - line + 1
-    } else {
-        1
-    } as usize;
+    // Headers and footers in windows of their own show the first line of an item.
+    let spans_lines =
+        style.rows.target == WindowId::List && (wrap || deco.multi_line || deco.gap > 0);
+    let max_lines = if spans_lines { max_line - line + 1 } else { 1 } as usize;
     let measure = deco.line_measure(style.wrap_cols, metrics);
     let lines = &mut buffer.lines;
     lines.clear();
     let (num_lines, overflow) = measure.visit_lines(text, max_lines, |range| lines.push(range));
     let mut skip = 0;
     let mut wrapped = false;
-    if style.layout == LayoutType::Default && !current && max_lines == num_lines && overflow {
+    if spans_lines
+        && style.layout == LayoutType::Default
+        && !current
+        && max_lines == num_lines
+        && overflow
+    {
         lines.clear();
         measure.visit_lines(text, usize::MAX, |range| lines.push(range));
         skip = lines.len() - max_lines;
@@ -1011,10 +1015,17 @@ fn draw_highlighted(
             .map(|&(_, [_, end])| end)
             .max()
             .unwrap_or(0);
+        // As in fzf, the end of the match is only relative to a part if the line has any color
+        // span. It decides which side of an overlong part is cut.
+        let shifts = if buffer.line_colors.is_empty() {
+            [0; 3]
+        } else {
+            [0, right as i32, left as i32]
+        };
         let width = buffer.parts.trim(
             style,
             parts,
-            [0, right as i32, left as i32],
+            shifts,
             max_width,
             max_end,
             positions.is_some(),

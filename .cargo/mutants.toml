@@ -4,3 +4,26 @@ test_workspace = false
 skip_calls_defaults = false
 minimum_test_timeout = 20.0
 additional_cargo_args = ["--locked"]
+
+# Mutants that no test can tell apart. Each pattern names the column of the operator, so that it
+# does not hide another mutant of the same function.
+exclude_re = [
+    # One more byte of input does not complete an OSC sequence that is otherwise too short.
+    "ansi\\.rs:\\d+:46: replace < with <= in next_ansi_escape_sequence",
+    # The scan stops at a line break before it can see one in front of a backspace.
+    "ansi\\.rs:\\d+:31: replace - with / in next_ansi_escape_sequence",
+    # The count of codes is only compared with zero.
+    "ansi\\.rs:\\d+:15: replace \\+= with -= in interpret_code",
+    # The parts of the key do not share bits.
+    "result\\.rs:\\d+:\\d+: replace \\| with \\^ in RankedItem::sort_key",
+    # A shortcut for a single fuzzy term, with the same result as the general path.
+    "pattern\\.rs:\\d+:28: replace match guard .* with false in Pattern::match_chunk",
+    "pattern\\.rs:\\d+:44: replace == with != in Pattern::match_chunk",
+    # Counters that only the profiling feature compiles.
+    "pattern\\.rs:\\d+:67: replace == with != in Pattern::match_chunk",
+    "pattern\\.rs:\\d+:63: replace - with . in Pattern::match_chunk",
+    # Only the fuzz targets call these.
+    "in exercise_\\w+_parser|replace exercise_\\w+_parser",
+    # `add` refuses the same keys and chunks.
+    "cache\\.rs:\\d+:27: replace \\|\\| with && in ChunkCache::read",
+]

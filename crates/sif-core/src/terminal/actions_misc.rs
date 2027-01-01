@@ -373,12 +373,11 @@ impl EventLoop<'_> {
                 let max = self.locked.max_items();
                 let new_start = (y - min - length / 2).clamp(0, (max - length).max(0));
                 if new_start != start {
-                    let total = self.locked.list.merger.len() as i32;
-                    let per_line = self.locked.avg_num_lines();
+                    let per_line = f64::from(self.locked.avg_num_lines());
+                    let lines = self.locked.list.merger.len() as f64 * per_line;
                     let prev = self.locked.list.offset;
-                    self.locked.list.offset = (f64::from(new_start)
-                        * f64::from(total * per_line - max)
-                        / f64::from(max * per_line - length))
+                    self.locked.list.offset = (f64::from(new_start) * (lines - f64::from(max))
+                        / (f64::from(max) * per_line - f64::from(length)))
                     .ceil() as i32;
                     self.locked.list.cy += self.locked.list.offset - prev;
                     self.req(&[Req::List]);
@@ -471,7 +470,8 @@ impl EventLoop<'_> {
                     let travel = scroll.body_rows - length;
                     let start = (y - length / 2).clamp(0, travel);
                     let span = scroll.bottom - scroll.header_lines;
-                    let offset = (start * span + travel - 1) / travel;
+                    let offset = i64::from(start) * i64::from(span) + i64::from(travel) - 1;
+                    let offset = (offset / i64::from(travel)) as i32;
                     pane.output.following.set(offset == span);
                     self.set_preview_offset(drag.pane, scroll, scroll.header_lines + offset);
                 }

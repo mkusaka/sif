@@ -212,3 +212,32 @@ fn reload_sync_restores_selection_order_by_id() {
     assert_eq!(order, [(1, b"B new".to_vec()), (0, b"A new".to_vec())]);
     assert!(state.selection.pending.is_empty());
 }
+
+proptest::proptest! {
+    #[test]
+    fn scrollbar_equals_the_formula_of_fzf_for_any_list_length(
+        per_line in 1..300i32, total in 1..=i32::MAX, shift in 0..31u32, height in 1..300i32,
+        part in 0..=1000i64,
+    ) {
+        let total = (total >> shift).max(1);
+        let offset = (i64::from((total - height).max(0)) * part / 1000) as i32;
+        let [p, t, h, o] = [per_line, total, height, offset].map(i128::from);
+        let expected = if t * p <= h {
+            (0, 0)
+        } else {
+            let length = (h * h / (t * p)).max(1);
+            let start = if t == h { 0 } else { (h - length).min((h * p - length) * o / (t * p - h)) };
+            (length as i32, start as i32)
+        };
+        proptest::prop_assert_eq!(get_scrollbar(per_line, total, height, offset), expected);
+    }
+}
+
+#[test]
+fn scrollbar_reaches_the_end_of_a_long_list() {
+    // These products need more than 32 bits.
+    assert_eq!(get_scrollbar(11, 4_000_000, 60, 3_999_995), (1, 59));
+    assert_eq!(get_scrollbar(1, 100_000_000, 60, 50_000_000), (1, 29));
+    assert_eq!(get_scrollbar(3, 60, 60, 20), (20, 0));
+    assert_eq!(get_scrollbar(1, 10, 0, 0), (0, 0));
+}

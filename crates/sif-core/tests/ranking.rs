@@ -399,3 +399,115 @@ fn matcher_keeps_latest_request() {
         m.stop();
     }
 }
+
+#[test]
+fn criteria_measure_the_match() {
+    const MAX: u16 = u16::MAX;
+    let item = Item::new(b"src/foo bar", 0);
+    let point = |item: &Item, offsets: &[[i32; 2]], criterion| {
+        build_points(item, &mut offsets.to_vec(), 9, &[Score, criterion])[2]
+    };
+    for (offsets, chunk, pathname, begin, end) in [
+        (&[[4, 7]][..], 7, 1, 7, MAX - 38228),
+        (&[[1, 2]], 7, MAX, 2, MAX - 10922),
+        (&[[8, 9]], 3, 5, 9, MAX - 49151),
+        (&[[8, 9], [5, 6]], 11, 2, 6, MAX - 49151),
+        // Terms that match nothing, such as inverse ones, have no place.
+        (&[[0, 0], [4, 7]], 7, 1, 7, MAX - 38228),
+        (&[[0, 0]], MAX, MAX, MAX, MAX),
+        (&[], MAX, MAX, MAX, MAX),
+    ] {
+        assert_eq!(point(&item, offsets, Length), 11);
+        assert_eq!(point(&item, offsets, Chunk), chunk, "{offsets:?}");
+        assert_eq!(point(&item, offsets, Pathname), pathname, "{offsets:?}");
+        assert_eq!(point(&item, offsets, Begin), begin, "{offsets:?}");
+        assert_eq!(point(&item, offsets, End), end, "{offsets:?}");
+    }
+    let item_without_path = Item::new(b"foo bar", 0);
+    assert_eq!(point(&item_without_path, &[], Pathname), MAX);
+    assert_eq!(point(&item_without_path, &[[4, 6]], Pathname), 5);
+    // Leading white space does not count.
+    let item = Item::new(b"  a\\ab ", 0);
+    assert_eq!(point(&item, &[[4, 6]], Length), 4);
+    assert_eq!(point(&item, &[[4, 6]], Begin), 4);
+    assert_eq!(point(&item, &[[4, 6]], End), MAX - 52428);
+    assert_eq!(point(&item, &[[4, 6]], Pathname), 1);
+    assert_eq!(point(&item, &[[4, 6]], Chunk), 4);
+    assert_eq!(point(&item, &[[1, 3]], Begin), 2);
+}
+
+#[test]
+fn radix_sort_with_any_number_of_passes() {
+    let mut state = 7;
+    for used in 0..=8 {
+        let mut ranks: Vec<_> = (0..300)
+            .map(|i| {
+                // Only `used` bytes of the key differ from zero.
+                let key = (0..used).fold(0u64, |key, _| key << 8 | u64::from(rng(&mut state, 256)));
+                rank([0, 16, 32, 48].map(|shift| (key >> shift) as u16), i)
+            })
+            .collect();
+        let mut expected = ranks.clone();
+        expected.sort_by(|a, b| a.compare(*b, false));
+        radix(&mut ranks, false, &mut Vec::new());
+        assert_eq!(ranks, expected, "{used} bytes");
+    }
+}
+
+#[test]
+fn background_markers_and_matched_nth_colors() {
+    let none = Attr::UNDEFINED;
+    let pair = |fg, bg, attr| ColorPair::new(Color(fg), Color(bg), attr);
+    let span = |offset, lbg, attr| AnsiOffset {
+        offset,
+        color: AnsiState {
+            fg: Color(1),
+            bg: Color(5),
+            lbg: Color(lbg),
+            attr,
+            ..Default::default()
+        },
+    };
+    let item = Item {
+        colors: Some(Arc::from([
+            span([0, 2], -1, none),
+            span([2, 2], 6, none),
+            span([3, 3], 0, Attr::FULL_BG),
+        ])),
+        ..Default::default()
+    };
+    let strike = Attr::STRIKE_THROUGH;
+    let found = color_offsets(
+        &item,
+        &[[0, 1]],
+        &[[0, 1]],
+        &DARK256,
+        pair(-1, -1, none),
+        pair(-1, -1, Attr::UNDERLINE),
+        none,
+        Attr::REGULAR | strike,
+        none,
+        false,
+    );
+    let offsets: Vec<_> = found.iter().map(|span| span.offset).collect();
+    assert_eq!(
+        offsets,
+        [[0, 1], [1, 2], [3, 3]],
+        "the empty span is no marker"
+    );
+    let matched = found[0].color;
+    assert_eq!((matched.fg(), matched.bg()), (Color(1), Color(5)));
+    assert!(matched.attr().intersects(strike) && matched.attr().intersects(Attr::UNDERLINE));
+    assert!(!matched.attr().intersects(Attr::REGULAR));
+
+    let marker = &found[2];
+    assert_eq!(marker.color, pair(-1, 0, Attr::FULL_BG));
+    assert!(marker.is_full_bg_marker(3) && !marker.is_full_bg_marker(2));
+    assert!(!found[1].is_full_bg_marker(1));
+    let mut wide = marker.clone();
+    wide.offset = [3, 4];
+    assert!(!wide.is_full_bg_marker(3));
+    let mut plain = marker.clone();
+    plain.color = pair(-1, 0, none);
+    assert!(!plain.is_full_bg_marker(3));
+}

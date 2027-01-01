@@ -429,3 +429,17 @@ fn word_wrap_ansi_line() {
         2
     );
 }
+
+#[test]
+fn preview_scrollbar_of_a_long_text() {
+    let scroll = PreviewScroll {
+        header_lines: 0,
+        header_rows: 0,
+        body_lines: 100_000_000,
+        body_rows: 60,
+        bottom: 99_999_941,
+    };
+    assert_eq!(scroll.scrollbar(0), (1, 0));
+    assert_eq!(scroll.scrollbar(50_000_000), (1, 29));
+    assert_eq!(scroll.scrollbar(99_999_941), (1, 59));
+}

@@ -427,11 +427,12 @@ impl PreviewScroll {
         if span == 0 {
             return (0, 0);
         }
-        let length = (self.body_rows * (self.body_lines - span) / self.body_lines).max(1);
-        (
-            length,
-            (self.body_rows - length) * constrain(offset - self.header_lines, 0, span) / span,
-        )
+        // The products may not fit in 32 bits.
+        let share =
+            |rows: i32, n: i32, of: i32| (i64::from(rows) * i64::from(n) / i64::from(of)) as i32;
+        let length = share(self.body_rows, self.body_lines - span, self.body_lines).max(1);
+        let scrolled = constrain(offset - self.header_lines, 0, span);
+        (length, share(self.body_rows - length, scrolled, span))
     }
 }
 

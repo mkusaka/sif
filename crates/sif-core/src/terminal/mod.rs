@@ -23,6 +23,10 @@ mod interrupt;
 mod layout;
 mod list;
 mod placeholder;
+
+#[cfg(feature = "fuzzing")]
+#[doc(hidden)]
+pub use placeholder::exercise_placeholder_parser;
 mod preview;
 mod preview_render;
 mod render;
@@ -122,6 +126,8 @@ struct State {
     palette: Palette,
     metrics: TextMetrics,
     layout: LayoutState,
+    /// Shared with the renderer if `--height` adapts to the content.
+    adaptive_layout: Option<Arc<Mutex<layout::LayoutMeasure<crate::options::PreviewOpts>>>>,
     borders: Borders,
     labels: Labels,
     decorations: Decorations,
@@ -762,6 +768,7 @@ impl State {
                 print_queue: Vec::new(),
                 accept_nth: opts.accept_nth.as_ref().map(|make| make(&opts.delimiter)),
             },
+            adaptive_layout: None,
             term_size: TermSize::default(),
             listen_port: None,
             listener: None,

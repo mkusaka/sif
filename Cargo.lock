@@ -543,6 +543,7 @@ dependencies = [
  "criterion",
  "libc",
  "memchr",
+ "proptest",
  "regex",
  "rustix",
  "sif-algo",
@@ -558,6 +559,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "memchr",
+ "proptest",
  "sif-util",
 ]
 

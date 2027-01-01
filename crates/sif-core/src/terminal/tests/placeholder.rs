@@ -1,6 +1,64 @@
 use super::*;
 use crate::{Item, actions::ActionType, functions::remove_files};
+use proptest::prelude::*;
 use std::os::unix::ffi::OsStrExt;
+
+proptest! {
+    #[test]
+    fn placeholder_flags_are_order_independent(
+        plus in any::<bool>(), star in any::<bool>(), space in any::<bool>(),
+        raw in any::<bool>(), file in any::<bool>(), escaped in any::<bool>(),
+        reverse in any::<bool>(), field in 1..100u8,
+    ) {
+        let mut flags: Vec<_> = [(plus, '+'), (star, '*'), (space, 's'), (raw, 'r'), (file, 'f')]
+            .into_iter().filter_map(|(on, ch)| on.then_some(ch)).collect();
+        if reverse { flags.reverse(); }
+        let flags: String = flags.into_iter().collect();
+        let matched = format!("{{{flags}{field}}}");
+        let template = format!("prefix {}{matched} suffix", if escaped { "\\" } else { "" });
+        let found = PLACEHOLDER.find(&template).unwrap().as_str();
+        let (literal, trimmed, parsed) = super::parse_placeholder(found);
+        prop_assert_eq!(literal, escaped);
+        if escaped {
+            prop_assert_eq!(trimmed, matched);
+            prop_assert_eq!(parsed, PlaceholderFlags::default());
+            prop_assert_eq!(has_preview_flags(&template), PreviewFlags::default());
+        } else {
+            prop_assert_eq!(trimmed, format!("{{{field}}}"));
+            prop_assert_eq!(parsed, PlaceholderFlags {plus, asterisk: star, preserve_space: space, raw, file, ..PlaceholderFlags::default()});
+            prop_assert_eq!(has_preview_flags(&template), PreviewFlags {slot: true, plus, asterisk: star, force_update: false});
+        }
+    }
+
+    #[test]
+    fn shell_recovers_item_bytes_from_placeholder(
+        bytes in prop::collection::vec(1..=255u8, 0..128),
+    ) {
+        // The command is composed only by the production placeholder quoting path.
+        // execve cannot transport NUL in a command argument.
+        let list = PlusList {
+            current: Some(PlaceholderItem::Item(OwnedItemRef::single(Item::new(&bytes, 0)))),
+            ..PlusList::default()
+        };
+        let executor = Executor::new("/bin/sh -c");
+        let got = super::replace_placeholder(ReplacePlaceholderParams {
+            template: "printf '%s' {}",
+            strip_ansi: false,
+            delimiter: &Delimiter::Awk,
+            print_sep: "\n",
+            force_plus: false,
+            query: "",
+            all_items: &list,
+            last_action: &Action::new(ActionType::Ignore),
+            prompt: "",
+            executor: &executor,
+        }).unwrap();
+        prop_assert!(got.temp_files.is_empty());
+        let output = executor.exec_command(got.command, false).unwrap().output().unwrap();
+        prop_assert!(output.status.success(), "{:?}", output.stderr);
+        prop_assert_eq!(output.stdout, bytes);
+    }
+}
 
 fn item(text: &str) -> PlaceholderItem {
     PlaceholderItem::Item(OwnedItemRef::single(Item {
@@ -579,5 +637,75 @@ fn unix_commands() {
         .unwrap();
         remove_files(&got.temp_files);
         assert_eq!(got.command.as_bytes(), want.as_bytes());
+    }
+}
+
+#[test]
+fn items_of_a_command_depend_on_its_placeholders() {
+    let term = crate::terminal::test_terminal(crate::options::Options::default());
+    let mut state = term.0.state.lock().unwrap();
+    let summary = |state: &State, template: &str, force_plus| {
+        let (valid, items) = state.build_plus_list(template, force_plus);
+        let index = |item: &PlaceholderItem| item.as_ref().map(|item| item.index());
+        (
+            valid,
+            items.current.as_ref().and_then(index),
+            items.selected.iter().map(index).collect::<Vec<_>>(),
+            items.matched.map(|merger| merger.len()),
+        )
+    };
+    // Without a current item only commands that can do without one are valid.
+    for template in ["echo {}", "echo {+}", "{n}"] {
+        assert_eq!(
+            summary(&state, template, false),
+            (false, None, vec![], None)
+        );
+    }
+    assert_eq!(
+        summary(&state, "echo", false),
+        (true, None, vec![None], None)
+    );
+    assert_eq!(
+        summary(&state, "{q}", false),
+        (true, None, vec![None], None)
+    );
+    assert_eq!(
+        summary(&state, "{*}", false),
+        (true, None, vec![None], Some(0))
+    );
+
+    let items = (0..3).map(|i| Item::new(b"x", i)).collect();
+    let chunks: crate::chunklist::Chunks = vec![Arc::new(crate::Chunk::new(items))].into();
+    let merger = Arc::new(Merger::pass(chunks, false, Default::default(), 0));
+    for (order, at) in [2, 1].into_iter().enumerate() {
+        let item = OwnedItemRef::new(&merger, merger.get(at).unwrap());
+        let order = order as i64;
+        let selected = crate::terminal::list::SelectedItem { order, item };
+        state.list.selected.insert(at as i32, selected);
+    }
+    state.list.merger = merger;
+    let only_current = (true, Some(0), vec![Some(0)], None);
+    let with_selection = |matched| (true, Some(0), vec![Some(2), Some(1)], matched);
+    assert_eq!(summary(&state, "{}", false), only_current);
+    assert_eq!(summary(&state, "{}", true), with_selection(None));
+    assert_eq!(summary(&state, "{+}", false), with_selection(None));
+    assert_eq!(summary(&state, "{} {q}", false), with_selection(None));
+    assert_eq!(summary(&state, "{*}", false), with_selection(Some(3)));
+    state.list.selected.clear();
+    assert_eq!(summary(&state, "{+}", false), only_current);
+    assert_eq!(summary(&state, "{}", true), only_current);
+
+    for (template, slot, plus, asterisk, force_update) in [
+        ("{q}", true, false, false, true),
+        ("{q} {+} {*} {}", true, true, true, true),
+        ("\\{q}", false, false, false, false),
+    ] {
+        let expected = PreviewFlags {
+            slot,
+            plus,
+            asterisk,
+            force_update,
+        };
+        assert_eq!(has_preview_flags(template), expected);
     }
 }
