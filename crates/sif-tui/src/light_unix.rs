@@ -35,6 +35,7 @@ pub(crate) fn is_tty(fd: RawFd) -> bool {
     unsafe { libc::isatty(fd) == 1 }
 }
 
+#[allow(clippy::unnecessary_cast)] // dev_t is not u64 on all Unix targets.
 pub(crate) fn stderr_rdev() -> io::Result<u64> {
     let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
     // SAFETY: fstat writes a stat on success; we only read it in that case.
@@ -47,18 +48,31 @@ pub(crate) fn stderr_rdev() -> io::Result<u64> {
     }
 }
 
-pub(crate) fn make_raw(fd: RawFd) -> io::Result<libc::termios> {
+pub(crate) fn termios(fd: RawFd) -> io::Result<libc::termios> {
     let mut term = std::mem::MaybeUninit::uninit();
     // SAFETY: tcgetattr initializes the termios on success.
     if unsafe { libc::tcgetattr(fd, term.as_mut_ptr()) } != 0 {
         return Err(io::Error::last_os_error());
     }
     // SAFETY: tcgetattr succeeded.
-    let original = unsafe { term.assume_init() };
+    Ok(unsafe { term.assume_init() })
+}
+
+pub(crate) fn make_raw(fd: RawFd) -> io::Result<libc::termios> {
+    let original = termios(fd)?;
     let mut raw = original;
-    // SAFETY: cfmakeraw modifies the initialized structure in place.
-    unsafe { libc::cfmakeraw(&mut raw) };
-    // Match x/term.MakeRaw on systems where cfmakeraw does not set these.
+    // Match x/term.MakeRaw; cfmakeraw does not clear the same flags on all Unix systems.
+    raw.c_iflag &= !(libc::IGNBRK
+        | libc::BRKINT
+        | libc::PARMRK
+        | libc::ISTRIP
+        | libc::INLCR
+        | libc::IGNCR
+        | libc::ICRNL
+        | libc::IXON);
+    raw.c_oflag &= !libc::OPOST;
+    raw.c_lflag &= !(libc::ECHO | libc::ECHONL | libc::ICANON | libc::ISIG | libc::IEXTEN);
+    raw.c_cflag = (raw.c_cflag & !(libc::CSIZE | libc::PARENB)) | libc::CS8;
     raw.c_cc[libc::VMIN] = 1;
     raw.c_cc[libc::VTIME] = 0;
     restore(fd, &raw)?;
@@ -124,4 +138,35 @@ pub(crate) fn poll(
             return Err(err);
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn open_test_pty(
+    lines: u16,
+    columns: u16,
+) -> io::Result<(std::fs::File, std::fs::File)> {
+    use std::{fs::File, os::fd::FromRawFd, ptr};
+    let mut ws = libc::winsize {
+        ws_row: lines,
+        ws_col: columns,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    let (mut master, mut slave) = (-1, -1);
+    // SAFETY: openpty initializes the two descriptors on success. The optional
+    // name and termios are null, and ws is initialized and valid.
+    if unsafe {
+        libc::openpty(
+            &mut master,
+            &mut slave,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &raw mut ws,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: openpty returned two fresh owned file descriptors.
+    Ok(unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) })
 }
