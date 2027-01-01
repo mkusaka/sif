@@ -22,6 +22,7 @@ use crate::pattern::{Pattern, PatternCache, PatternOptions};
 use crate::proxy::NativePaneEnv;
 use crate::reader::Reader;
 use crate::terminal::{CoordinatorEvents, Exclusions, SearchRequest, Terminal, WithNthSpec};
+use crate::tokenizer::{strip_last_delimiter, tokenize_decoded_fields};
 use crate::{Item, Revision};
 
 /// Run an interactive session after option postprocessing and proxy routing.
@@ -225,9 +226,23 @@ pub(crate) fn build_item_transformer(
     opts: &Options,
 ) -> impl for<'a> Fn(&'a Item) -> Cow<'a, [u8]> + '_ {
     let accept = opts.accept_nth.as_ref().map(|make| make(&opts.delimiter));
-    move |item| match &accept {
-        Some(accept) => Cow::Owned(item.accept_nth(opts.ansi, &opts.delimiter, accept)),
-        None => item.as_bytes(opts.ansi),
+    move |item| {
+        let original = if item.orig_text.is_some() {
+            item.as_bytes(opts.ansi)
+        } else {
+            match item.text.to_str() {
+                Cow::Borrowed(text) => Cow::Borrowed(text.as_bytes()),
+                Cow::Owned(text) => Cow::Owned(text.into_bytes()),
+            }
+        };
+        if let Some(accept) = &accept {
+            let tokens = tokenize_decoded_fields(&original, &opts.delimiter);
+            let mut transformed = accept(&tokens, item.index());
+            transformed.truncate(strip_last_delimiter(&transformed, &opts.delimiter).len());
+            Cow::Owned(transformed)
+        } else {
+            original
+        }
     }
 }
 
@@ -292,7 +307,7 @@ struct Coordinator<'a> {
     applied_with_nth: Option<Arc<WithNthSpec>>,
     pattern_cache: PatternCache,
     // MatchResult carries query and merger revision, but not the Pattern.
-    result_patterns: HashMap<(Revision, String), Arc<Pattern>>,
+    result_patterns: HashMap<Revision, HashMap<String, Arc<Pattern>>>,
     chunk_cache: Arc<ChunkCache>,
     pattern_opts: PatternOptions,
     reading: bool,
@@ -441,10 +456,10 @@ impl Coordinator<'_> {
         let pattern = self.pattern_builder(&query_chars);
         self.query = query_chars;
         let query = self.query.iter().collect::<String>();
-        self.result_patterns.insert(
-            (self.snapshot_revision, query.clone()),
-            Arc::clone(&pattern),
-        );
+        self.result_patterns
+            .entry(self.snapshot_revision)
+            .or_default()
+            .insert(query.clone(), Arc::clone(&pattern));
         self.matcher.reset(
             MatchRequest {
                 chunks: self.search_chunks(&self.snapshot),
@@ -642,18 +657,17 @@ impl Coordinator<'_> {
                 self.determine(merger.final_);
             } else if merger.final_ {
                 if self.opts.exit0 && count == 0 || self.opts.select1 && count == 1 {
-                    self.terminal.with_printer(|print| {
-                        if self.opts.print_query {
-                            print(self.opts.query.as_bytes());
-                        }
-                        if !self.opts.expect.is_empty() {
-                            print(b"");
-                        }
-                        let transform = build_item_transformer(self.opts);
-                        for item in merger.iter() {
-                            print(&transform(item.item));
-                        }
-                    });
+                    let mut print = self.terminal.take_printer();
+                    if self.opts.print_query {
+                        print(self.opts.query.as_bytes());
+                    }
+                    if !self.opts.expect.is_empty() {
+                        print(b"");
+                    }
+                    let transform = build_item_transformer(self.opts);
+                    for item in merger.iter() {
+                        print(&transform(item.item));
+                    }
                     return Some(if count == 0 { EXIT_NO_MATCH } else { EXIT_OK });
                 }
                 self.determine(true);
@@ -662,10 +676,65 @@ impl Coordinator<'_> {
         let revision = merger.revision;
         let pattern = self
             .result_patterns
-            .get(&(revision, result.query.clone()))
+            .get(&revision)
+            .and_then(|patterns| patterns.get(&result.query))
             .cloned();
-        self.result_patterns.retain(|(r, _), _| *r >= revision);
+        self.result_patterns.retain(|r, _| *r >= revision);
         self.terminal.update_list(result, pattern);
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::options::parse_options;
+
+    #[test]
+    fn with_nth_rebuilds_tail_without_mutating_displayed_snapshot() {
+        let opts = parse_options(false, &["--with-nth=2".into()]).unwrap();
+        let mut builder = item_builder(&opts, None);
+        let mut chunks = ChunkList::new_unbuilt();
+        chunks.tail = 2;
+        chunks.header_lines = 1;
+        for line in [
+            b"header old".as_slice(),
+            b"discard discarded",
+            b"left old1",
+            b"right old2",
+        ] {
+            chunks.push_built_item(builder.build(line));
+        }
+        let (old, _) = chunks.snapshot(2);
+        let replacement = parse_options(false, &["--with-nth=1".into()]).unwrap();
+        let spec = Arc::new(WithNthSpec {
+            transform: replacement.with_nth.unwrap()(&opts.delimiter).into(),
+        });
+        let mut builder = item_builder(&opts, Some(&spec));
+        chunks.remap_items(|item| builder.rebuild(item));
+        chunks.push_built_item(builder.build(b"latest old3"));
+        let (new, _) = chunks.snapshot(2);
+        let list = |snapshot: &ChunkSnapshot| {
+            snapshot
+                .items()
+                .map(|item| (item.index(), item.text.to_str().into_owned()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            list(&old),
+            [(0, "old".into()), (2, "old1".into()), (3, "old2".into())]
+        );
+        assert_eq!(
+            list(&new),
+            [
+                (0, "header".into()),
+                (3, "right".into()),
+                (4, "latest".into())
+            ]
+        );
+        assert_eq!(
+            new.items().last().unwrap().original_bytes(),
+            b"latest old3".as_slice()
+        );
     }
 }

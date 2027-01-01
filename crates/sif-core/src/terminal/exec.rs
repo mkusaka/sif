@@ -154,11 +154,12 @@ impl Become {
 }
 
 impl Terminal {
-    pub(crate) fn with_printer<T>(
-        &self,
-        print: impl FnOnce(&mut crate::options::Printer) -> T,
-    ) -> T {
-        print(&mut self.0.state.lock().unwrap().output.printer)
+    /// Move the printer out when select-one/exit-zero bypasses the terminal loop.
+    pub(crate) fn take_printer(&self) -> crate::options::Printer {
+        std::mem::replace(
+            &mut self.0.state.lock().unwrap().output.printer,
+            Box::new(|_| {}),
+        )
     }
 
     pub fn environ(&self) -> Environment {
