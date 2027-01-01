@@ -37,11 +37,13 @@ fi
 
 printf "source 'https://rubygems.org'\ngem 'minitest', '5.26.1'\n" > "$cache/Gemfile"
 export BUNDLE_GEMFILE=$cache/Gemfile BUNDLE_PATH=$cache/gems
+[[ $jobs -le 63 ]] || { echo "at most 63 shards" >&2; exit 2; }
 ruby=$("${RUBY:-ruby}" -e 'print RbConfig.ruby')
 "$ruby" -e 'exit RUBY_VERSION.to_f >= 3.4' || { echo "the suite needs Ruby 3.4 or later" >&2; exit 2; }
 bundle=$(dirname "$ruby")/bundle
 "$ruby" "$bundle" check > /dev/null 2>&1 || "$ruby" "$bundle" install --quiet
 
+letters=qwxzvkjy
 # Short path: tests look at 80-column screens, and Unix socket paths are limited.
 tmp=$(mktemp -d /tmp/sif.XXXXXX)
 # Some tests leave a finder behind that is stopped when its terminal goes away, whichever binary is
@@ -55,7 +57,7 @@ cleanup() {
     env -u TMUX TMUX_TMPDIR="$dir" tmux kill-server 2> /dev/null || true
     reap "${dir%/}"
   done
-  rm -rf "$tmp" /tmp/fzf-te[0-9][0-9]* "/tmp/fzf te"[0-9][0-9]
+  rm -rf "$tmp" /tmp/fzf-te[$letters][$letters]* "/tmp/fzf te"[$letters][$letters]
 }
 trap cleanup EXIT
 
@@ -85,8 +87,9 @@ assign() {
 
 run_shard() { # shard-name file-with-tests
   local dir=$tmp/$1 id pattern
-  # Same length as the original, since the tests compare 80-column screens.
-  id=$(printf '%02d' "$1")
+  # Same length as the original, since the tests compare 80-column screens. Letters that no test
+  # searches for: with digits, a query such as "10" also matched the directory itself.
+  id=${letters:$(($1 / 8 % 8)):1}${letters:$(($1 % 8)):1}
   mkdir -p "$dir/home"
   cp -R "$src" "$dir/fzf"
   cp "$binary" "$dir/fzf/bin/fzf"
@@ -127,8 +130,8 @@ awk -F'\t' '$2 == "." || $2 == "S" { print $1 }' "$tmp/first" | sort -u > "$tmp/
 comm -23 "$tmp/all" "$tmp/ok" > "$tmp/failed"
 : > "$tmp/flaky"
 if [[ -s $tmp/failed && $(wc -l < "$tmp/failed") -le 40 ]]; then
-  run_shard 99 "$tmp/failed"
-  awk -F'\t' '$2 == "." { print $1 }' "$tmp/99/results" | sort -u > "$tmp/flaky"
+  run_shard 63 "$tmp/failed"
+  awk -F'\t' '$2 == "." { print $1 }' "$tmp/63/results" | sort -u > "$tmp/flaky"
   comm -23 "$tmp/failed" "$tmp/flaky" > "$tmp/still"
   mv "$tmp/still" "$tmp/failed"
 fi
