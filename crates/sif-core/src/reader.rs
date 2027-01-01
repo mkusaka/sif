@@ -10,7 +10,7 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender};
 use std::sync::{Arc, Condvar, Mutex};
-use std::thread::{self, JoinHandle, Scope};
+use std::thread::{self, JoinHandle};
 
 use memchr::{memchr_iter, memrchr};
 use sif_util::eventbox::EventBox;
@@ -22,6 +22,11 @@ use crate::constants::{
 };
 use crate::events::{Event, ReloadCommand};
 use crate::options::WalkerOpts;
+
+#[path = "reader_dir.rs"]
+mod dir;
+
+use dir::{Entries, Kind};
 
 #[cfg(test)]
 #[path = "reader_tests.rs"]
@@ -442,11 +447,16 @@ pub(crate) fn read_cancellable(
     sif_util::read(src, buf)
 }
 
-pub fn trim_path(mut path: &[u8]) -> &[u8] {
+pub fn trim_path(path: &[u8]) -> &[u8] {
+    let path = trim_path_prefix(path);
+    if path.is_empty() { b"." } else { path }
+}
+
+fn trim_path_prefix(mut path: &[u8]) -> &[u8] {
     while matches!(path, [b'.', b'/' | b'\\', ..]) {
         path = &path[2..];
     }
-    if path.is_empty() { b"." } else { path }
+    path
 }
 
 struct Ignores<'a> {
@@ -510,6 +520,23 @@ impl<'a, P: Fn(&[u8])> PathBatch<'a, P> {
         if trailing_slash {
             self.bytes.push(b'/');
         }
+        self.finish_path();
+    }
+
+    fn add_child(&mut self, prefix: &[u8], name: &[u8]) {
+        if prefix.is_empty() {
+            let name = trim_path(name);
+            if name != b"." {
+                self.add(name, false);
+            }
+        } else {
+            self.bytes.extend_from_slice(prefix);
+            self.bytes.extend_from_slice(name);
+            self.finish_path();
+        }
+    }
+
+    fn finish_path(&mut self) {
         self.bytes.push(0);
         if self.bytes.len() >= 16 * 1024 {
             self.flush();
@@ -533,17 +560,88 @@ struct Job {
     visit: bool,
 }
 
-struct ActiveJob<'a> {
-    queue: &'a Mutex<(Vec<Job>, usize)>,
-    wake: &'a Condvar,
+struct Pending {
+    jobs: Vec<Job>,
+    active: usize,
+    sleeping: usize,
+    panicked: bool,
 }
 
-impl Drop for ActiveJob<'_> {
+struct WorkQueue {
+    pending: Mutex<Pending>,
+    wake: Condvar,
+}
+
+struct Worker<'a> {
+    queue: &'a WorkQueue,
+    active: bool,
+}
+
+impl Worker<'_> {
+    fn next(&mut self, children: &mut Vec<Job>, killed: &AtomicBool) -> Option<Job> {
+        let mut pending = self.queue.pending.lock().unwrap();
+        if self.active {
+            pending.active -= 1;
+            self.active = false;
+        }
+        let added = children.len();
+        pending.jobs.append(children);
+        if added != 0 && pending.sleeping != 0 {
+            if added >= pending.sleeping {
+                self.queue.wake.notify_all();
+            } else {
+                for _ in 0..added {
+                    self.queue.wake.notify_one();
+                }
+            }
+        }
+        loop {
+            if pending.panicked || killed.load(Ordering::Acquire) {
+                self.queue.wake.notify_all();
+                return None;
+            }
+            if let Some(job) = pending.jobs.pop() {
+                pending.active += 1;
+                self.active = true;
+                return Some(job);
+            }
+            if pending.active == 0 {
+                self.queue.wake.notify_all();
+                return None;
+            }
+            pending.sleeping += 1;
+            pending = self.queue.wake.wait(pending).unwrap();
+            pending.sleeping -= 1;
+        }
+    }
+}
+
+impl Drop for Worker<'_> {
     fn drop(&mut self) {
-        let mut pending = self.queue.lock().unwrap();
-        pending.1 -= 1;
-        if pending.1 == 0 {
-            self.wake.notify_all();
+        if self.active {
+            // An unwinding callback must not leave the other workers waiting for its job.
+            let mut pending = self.queue.pending.lock().unwrap();
+            pending.active -= 1;
+            pending.panicked = true;
+            self.queue.wake.notify_all();
+        }
+    }
+}
+
+struct WalkScratch<'a, P> {
+    output: PathBatch<'a, P>,
+    entries: Entries,
+    prefix: Vec<u8>,
+    children: Vec<Job>,
+}
+
+impl<'a, P: Fn(&[u8])> WalkScratch<'a, P> {
+    fn new(push: &'a P) -> Self {
+        Self {
+            output: PathBatch::new(push),
+            entries: Entries::default(),
+            prefix: Vec::new(),
+            children: Vec::new(),
         }
     }
 }
@@ -587,101 +685,98 @@ impl<P: Fn(&[u8]) + Sync> Walker<'_, P> {
         if !meta.is_dir() {
             return true;
         }
-        let workers = walker_workers();
-        let queue = Mutex::new((
-            vec![Job {
-                path: root.into(),
-                visit: false,
-            }],
-            1usize,
-        ));
-        let wake = Condvar::new();
-        thread::scope(|scope| self.run_workers(scope, workers, &queue, &wake));
+        let mut scratch = WalkScratch::new(&self.push);
+        let mut job = Job {
+            path: root.into(),
+            visit: false,
+        };
+        loop {
+            self.read_dir(job, &mut scratch);
+            scratch.output.flush();
+            if self.killed.load(Ordering::Acquire) {
+                return false;
+            }
+            // The caller handles a flat root or a single chain without spawning
+            // parked workers. Once there is parallel work, it joins the pool.
+            match scratch.children.len() {
+                0 => return true,
+                1 => job = scratch.children.pop().unwrap(),
+                _ => break,
+            }
+        }
+        let queue = WorkQueue {
+            pending: Mutex::new(Pending {
+                jobs: std::mem::take(&mut scratch.children),
+                active: 0,
+                sleeping: 0,
+                panicked: false,
+            }),
+            wake: Condvar::new(),
+        };
+        thread::scope(|scope| {
+            for _ in 1..walker_workers() {
+                scope.spawn(|| self.run_worker(&queue, &mut WalkScratch::new(&self.push)));
+            }
+            self.run_worker(&queue, &mut scratch);
+        });
         !self.killed.load(Ordering::Acquire)
     }
 
-    fn run_workers<'scope>(
-        &'scope self,
-        scope: &'scope Scope<'scope, '_>,
-        workers: usize,
-        queue: &'scope Mutex<(Vec<Job>, usize)>,
-        wake: &'scope Condvar,
-    ) {
-        for _ in 0..workers {
-            scope.spawn(|| {
-                let mut output = PathBatch::new(&self.push);
-                loop {
-                    let mut pending = wake
-                        .wait_while(queue.lock().unwrap(), |(jobs, outstanding)| {
-                            jobs.is_empty() && *outstanding != 0
-                        })
-                        .unwrap();
-                    let Some(job) = pending.0.pop() else {
-                        break;
-                    };
-                    drop(pending);
-                    let _job = ActiveJob { queue, wake };
-                    if !self.killed.load(Ordering::Acquire) {
-                        self.read_dir(job, &mut output, |job| {
-                            let mut pending = queue.lock().unwrap();
-                            pending.0.push(job);
-                            pending.1 += 1;
-                            wake.notify_one();
-                        });
-                        output.flush();
-                    }
-                }
-            });
+    fn run_worker(&self, queue: &WorkQueue, scratch: &mut WalkScratch<'_, P>) {
+        let mut worker = Worker {
+            queue,
+            active: false,
+        };
+        while let Some(job) = worker.next(&mut scratch.children, self.killed) {
+            self.read_dir(job, scratch);
+            scratch.output.flush();
         }
     }
 
-    fn read_dir(&self, job: Job, output: &mut PathBatch<'_, P>, mut enqueue: impl FnMut(Job)) {
+    fn read_dir(&self, job: Job, scratch: &mut WalkScratch<'_, P>) {
+        let WalkScratch {
+            output,
+            entries,
+            prefix,
+            children,
+        } = scratch;
         if job.visit
             && (!self.visit(&job.path, true, false, None, output)
                 || self.killed.load(Ordering::Acquire))
         {
             return;
         }
-        let Ok(entries) = fs::read_dir(&job.path) else {
+        if entries.read(&job.path).is_err() {
             return;
-        };
-        let mut entries: Vec<_> = entries
-            .filter_map(|entry| {
-                let entry = entry.ok()?;
-                let kind = entry.file_type().ok()?;
-                let order = if kind.is_file() {
-                    0
-                } else if kind.is_dir() {
-                    2
-                } else {
-                    1
-                };
-                Some((order, entry.file_name(), kind))
-            })
-            .collect();
-        entries.sort_unstable_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
-        for (_, name, kind) in entries {
+        }
+        prefix.clear();
+        prefix.extend_from_slice(job.path.as_os_str().as_bytes());
+        if !prefix.ends_with(b"/") {
+            prefix.push(b'/');
+        }
+        let trimmed_prefix = trim_path_prefix(prefix);
+        for (name, kind) in entries.iter() {
             if self.killed.load(Ordering::Acquire) {
                 break;
             }
-            let path = job.path.join(name);
-            if kind.is_dir() {
-                output.flush();
-                enqueue(Job { path, visit: true });
+            if matches!(kind, Kind::File | Kind::Other) {
+                if self.opts.file {
+                    output.add_child(trimmed_prefix, name);
+                }
                 continue;
             }
-            let target = kind
-                .is_symlink()
-                .then(|| fs::metadata(&path).ok())
-                .flatten()
-                .filter(Metadata::is_dir);
+            let path = job.path.join(OsStr::from_bytes(name));
+            if kind == Kind::Dir {
+                children.push(Job { path, visit: true });
+                continue;
+            }
+            let target = fs::metadata(&path).ok().filter(Metadata::is_dir);
             let is_dir = target.is_some();
             if self.visit(&path, is_dir, is_dir, target.as_ref(), output)
                 && is_dir
                 && !self.killed.load(Ordering::Acquire)
             {
-                output.flush();
-                enqueue(Job { path, visit: false });
+                children.push(Job { path, visit: false });
             }
         }
     }
