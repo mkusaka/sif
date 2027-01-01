@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Condvar, Mutex};
+use std::time::Instant;
 
 /// Implemented by an enum carrying event payloads. Keys sort in the order in
 /// which events should be processed, and identify events that replace one another.
@@ -56,6 +57,21 @@ impl<E: Event> EventBox<E> {
                 .unwrap();
         }
         callback(&mut state.events)
+    }
+
+    /// Leave events queued while coalescing, unless a watched event makes
+    /// `urgent` true. The predicate also sees events already pending on entry.
+    pub fn coalesce_until(&self, deadline: Instant, urgent: impl Fn(&Events<E>) -> bool) {
+        let state = self.state.lock().unwrap();
+        drop(
+            self.ready
+                .wait_timeout_while(
+                    state,
+                    deadline.saturating_duration_since(Instant::now()),
+                    |s| !urgent(&s.events),
+                )
+                .unwrap(),
+        );
     }
 
     pub fn set(&self, event: E) {
@@ -168,6 +184,49 @@ mod tests {
             assert!(completed.recv_timeout(Duration::from_secs(3)).unwrap());
             worker.join().unwrap();
         }
+    }
+
+    #[test]
+    fn coalescing_keeps_pending_events_and_wakes_for_urgent_work() {
+        let queue = Arc::new(EventBox::new());
+        queue.set(Message(1));
+        let (checked, checking) = mpsc::sync_channel(0);
+        let (done, completed) = mpsc::channel();
+        let consumer = Arc::clone(&queue);
+        let worker = std::thread::spawn(move || {
+            let first = std::cell::Cell::new(true);
+            consumer.coalesce_until(Instant::now() + Duration::from_secs(10), |events| {
+                if first.replace(false) {
+                    checked.send(()).unwrap();
+                }
+                events.contains_key(&3)
+            });
+            let _ = done.send(consumer.wait(std::mem::take));
+        });
+        checking.recv_timeout(Duration::from_secs(3)).unwrap();
+        queue.set(Message(2));
+        assert_eq!(
+            completed.recv_timeout(Duration::from_millis(100)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        );
+        queue.set(Message(3));
+        let events = completed.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_eq!(
+            events.into_values().collect::<Vec<_>>(),
+            [Message(1), Message(2), Message(3)]
+        );
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn coalescing_handles_an_elapsed_deadline_and_pending_urgent_work() {
+        let queue = EventBox::new();
+        queue.set(Message(3));
+        queue.coalesce_until(Instant::now(), |_| false);
+        queue.coalesce_until(Instant::now() + Duration::from_secs(3), |events| {
+            events.contains_key(&3)
+        });
+        assert_eq!(queue.wait(|events| events.remove(&3)), Some(Message(3)));
     }
 
     #[test]

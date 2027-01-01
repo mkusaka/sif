@@ -6,6 +6,7 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
+use std::time::Instant;
 
 use sif_algo::Scheme;
 use sif_util::util_unix::Executor;
@@ -383,11 +384,17 @@ impl Coordinator<'_> {
                 let steps = (self.ticks - self.start_tick)
                     .try_into()
                     .unwrap_or(u32::MAX);
-                thread::sleep(
-                    COORDINATOR_DELAY_STEP
-                        .saturating_mul(steps)
-                        .min(COORDINATOR_DELAY_MAX),
-                );
+                let timeout = COORDINATOR_DELAY_STEP
+                    .saturating_mul(steps)
+                    .min(COORDINATOR_DELAY_MAX);
+                // Keep batching reader and matcher notifications, but don't
+                // put a new query (or quit) behind the read throttle.
+                #[cfg(feature = "profiling")]
+                let _span = sif_util::trace::span("read_coalesce");
+                self.events.coalesce_until(Instant::now() + timeout, |pending| {
+                    pending.contains_key(&EventType::Quit)
+                        || matches!(pending.get(&EventType::SearchNew), Some(Event::SearchNew(request)) if request.changed)
+                });
             }
         }
     }
