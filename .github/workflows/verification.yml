@@ -1,0 +1,90 @@
+name: Verification
+
+on:
+  schedule:
+    - cron: '19 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [matchers, chars, width]
+    env:
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install nightly-2026-12-16 --profile minimal
+      - run: cargo +nightly-2026-12-16 install --locked cargo-fuzz --version 0.13.2
+      - run: cargo +nightly-2026-12-16 fetch --locked --manifest-path fuzz/Cargo.toml
+      - run: cargo +nightly-2026-12-16 fuzz run "$TARGET" -- -max_total_time=60 -max_len=256
+        env:
+          TARGET: ${{ matrix.target }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: failure()
+        with:
+          name: fuzz-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}
+
+  mutants:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        module:
+          - { name: matchers, crate: sif-algo, glob: 'algo.rs' }
+          - { name: search, crate: sif-algo, glob: '{indexbyte2,normalize,runeindex,unicode}.rs' }
+          - { name: chars, crate: sif-util, glob: 'chars.rs' }
+          - { name: width, crate: sif-util, glob: 'width.rs' }
+          - { name: utilities, crate: sif-util, glob: '{util,lowercase}.rs' }
+          - { name: unix, crate: sif-util, glob: 'util_unix.rs' }
+          - { name: state, crate: sif-util, glob: '{atexit,concurrent_set,eventbox,slab}.rs' }
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    env:
+      CARGO_BUILD_JOBS: '1'
+      PROPTEST_RNG_SEED: '20261227'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.101.0 --profile minimal
+      - run: cargo +1.101.0 install -j2 --locked cargo-mutants --version 27.1.0
+      - run: cargo +1.101.0 mutants -j2 -p "$CRATE" -f "$MODULE_GLOB" --shard "$SHARD/8"
+        env:
+          CRATE: ${{ matrix.module.crate }}
+          MODULE_GLOB: ${{ matrix.module.glob }}
+          SHARD: ${{ matrix.shard }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: mutants-${{ matrix.module.name }}-${{ matrix.shard }}
+          path: mutants.out/
+
+  verus:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.1 --profile minimal
+      - name: Download and verify the pinned Verus release
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=0.2026.12.27.fb52791
+          archive="$RUNNER_TEMP/verus.zip"
+          curl --fail --location --retry 2 --output "$archive" \
+            "https://github.com/verus-lang/verus/releases/download/release/$tag/verus-$tag-x86-linux.zip"
+          printf '%s  %s\n' '5ba9497f2f90cf652b3aced4b5cb259cac6345b69f47c4c704c6a8702e78ac75' "$archive" | sha256sum --check --strict
+          unzip -q "$archive" -d "$RUNNER_TEMP/verus"
+      - run: "$RUNNER_TEMP/verus/verus-x86-linux/verus" --crate-type lib verification/main.rs
