@@ -586,3 +586,31 @@ fn removing_a_sequence_can_join_invalid_bytes() {
     assert_eq!(*text, *"a\u{1fd}".as_bytes());
     assert_eq!(spans.last().unwrap().offset, [0, 3]);
 }
+
+#[test]
+fn a_cleared_line_marks_the_next_row_with_its_background() {
+    let (text, spans, state) = extract(b"\x1b[44ma\x1b[K\nbc\x1b[m\nd", None, None);
+    assert_eq!(*text, *b"a\nbc\nd");
+    assert!(state.is_none());
+    let found: Vec<_> = spans
+        .iter()
+        .map(|span| {
+            let state = &span.color;
+            let marker = state.attr.intersects(Attr::FULL_BG);
+            (span.offset, state.bg.0, state.lbg.0, marker)
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ([0, 1], 4, -1, false),
+            ([1, 1], 4, 4, false),
+            ([2, 2], 4, 4, true),
+            ([2, 4], 4, -1, false),
+        ]
+    );
+    // Without the clear there is no marker, but a new span on each row.
+    let (_, spans, _) = extract(b"\x1b[44ma\nb", None, None);
+    let offsets: Vec<_> = spans.iter().map(|span| span.offset).collect();
+    assert_eq!(offsets, [[0, 1], [2, 3]]);
+}
