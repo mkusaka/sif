@@ -694,11 +694,36 @@ pub fn parse_preview_window(
     parse_preview_window_with_default(opts, input, secondary, DEFAULT_BORDER_SHAPE)
 }
 
+pub(crate) fn parse_preview_window_tracking_alternative(
+    opts: &mut PreviewOpts,
+    input: &str,
+    secondary: bool,
+    inherits_alternative: &mut bool,
+) -> Result<(), String> {
+    parse_preview_window_impl(
+        opts,
+        input,
+        secondary,
+        DEFAULT_BORDER_SHAPE,
+        inherits_alternative,
+    )
+}
+
 pub(super) fn parse_preview_window_with_default(
     opts: &mut PreviewOpts,
     input: &str,
     secondary: bool,
     default_border: BorderShape,
+) -> Result<(), String> {
+    parse_preview_window_impl(opts, input, secondary, default_border, &mut false)
+}
+
+fn parse_preview_window_impl(
+    opts: &mut PreviewOpts,
+    input: &str,
+    secondary: bool,
+    default_border: BorderShape,
+    inherits_alternative: &mut bool,
 ) -> Result<(), String> {
     static TOKEN: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"[:,]*(<([1-9][0-9]*)\(([^)<]+)\)|[^,:]+)").unwrap());
@@ -729,6 +754,7 @@ pub(super) fn parse_preview_window_with_default(
         match token {
             "" => {}
             "default" => {
+                *inherits_alternative = false;
                 *opts = default_preview_opts(std::mem::take(&mut opts.command));
                 opts.border = default_border;
             }
@@ -835,6 +861,7 @@ pub(super) fn parse_preview_window_with_default(
         }
     }
     if let Some(alternative) = alternative {
+        *inherits_alternative = false;
         opts.alternative = None;
         let mut alt = opts.clone();
         alt.hidden = false;

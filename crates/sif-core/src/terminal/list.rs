@@ -353,7 +353,7 @@ impl State {
         self.list_cache.num_lines.clear();
     }
 
-    fn avg_num_lines(&mut self) -> i32 {
+    pub(super) fn avg_num_lines(&mut self) -> i32 {
         if !self.decorations.wrap && !self.decorations.multi_line {
             return 1;
         }
