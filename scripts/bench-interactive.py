@@ -310,6 +310,9 @@ def interactive(command, scenario, n, path, directory, args):
             env['FZF_DEFAULT_COMMAND'] = f'cat {shlex.quote(str(path))}'
         elif name == 'walker':
             options += [f'--walker-root={os.path.relpath(path)}', '--walker=file']
+            if args.walker_shape == 'deep':
+                # The list witness is the filename, not its (clipped) ancestors.
+                options.append('--keep-right')
     elif group == 'search':
         options += SEARCH[name]
         if name == 'loading':
