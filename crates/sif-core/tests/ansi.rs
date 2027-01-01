@@ -495,3 +495,86 @@ fn rgb_components_outside_a_byte_spill_over() {
         assert_eq!(state.fg, Color(expected), "{code}");
     }
 }
+
+#[test]
+fn attributes_are_set_and_reset_one_by_one() {
+    let styles = Attr::UNDERLINE | Attr::UL_STYLE_CURLY;
+    let all = Attr::BOLD
+        | Attr::DIM
+        | Attr::ITALIC
+        | Attr::BLINK
+        | Attr::REVERSE
+        | Attr::STRIKE_THROUGH
+        | styles;
+    let attr = |code: &str, previous: Attr| {
+        let previous = AnsiState {
+            attr: previous,
+            ..AnsiState::default()
+        };
+        interpret_code(format!("\x1b[{code}m").as_bytes(), Some(&previous)).attr
+    };
+    for (on, off, bits) in [
+        ("1", "22", Attr::BOLD | Attr::DIM),
+        ("2", "22", Attr::BOLD | Attr::DIM),
+        ("3", "23", Attr::ITALIC),
+        ("4", "24", styles),
+        ("4:3", "4:0", styles),
+        ("5", "25", Attr::BLINK),
+        ("7", "27", Attr::REVERSE),
+        ("9", "29", Attr::STRIKE_THROUGH),
+    ] {
+        let set = attr(on, Attr::UNDEFINED);
+        assert!(set != Attr::UNDEFINED && set.intersects(bits), "{on}");
+        assert_eq!(attr(on, set), set, "{on} twice");
+        let rest = attr(off, all);
+        assert!(!rest.intersects(bits), "{off}");
+        assert_eq!(rest | bits, all, "{off} changes nothing else");
+        assert_eq!(attr(on, rest) & rest, rest, "{on} keeps the others");
+    }
+    for (sub, style) in [
+        (1, Attr::UNDEFINED),
+        (2, Attr::UL_STYLE_DOUBLE),
+        (3, Attr::UL_STYLE_CURLY),
+        (4, Attr::UL_STYLE_DOTTED),
+        (5, Attr::UL_STYLE_DASHED),
+    ] {
+        // A new style replaces the old one.
+        assert_eq!(
+            attr(&format!("4:{sub}"), all),
+            attr("24", all) | Attr::UNDERLINE | style
+        );
+    }
+    assert_eq!(attr("0", all), Attr::UNDEFINED);
+    assert_eq!(attr("", all), Attr::UNDEFINED);
+}
+
+#[test]
+fn colors_are_set_and_reset_one_by_one() {
+    let colors = |code: &str| {
+        let previous = interpret_code(b"\x1b[38;5;20;48;5;21;58;5;22m", None);
+        let state = interpret_code(format!("\x1b[{code}m").as_bytes(), Some(&previous));
+        [state.fg.0, state.bg.0, state.ul.0]
+    };
+    for (code, expected) in [
+        ("1", [20, 21, 22]),
+        ("39", [-1, 21, 22]),
+        ("49", [20, -1, 22]),
+        ("59", [20, 21, -1]),
+        ("30", [0, 21, 22]),
+        ("37", [7, 21, 22]),
+        ("40", [20, 0, 22]),
+        ("47", [20, 7, 22]),
+        ("90", [8, 21, 22]),
+        ("97", [15, 21, 22]),
+        ("100", [20, 8, 22]),
+        ("107", [20, 15, 22]),
+        ("58;5;7", [20, 21, 7]),
+        ("29;98;108", [20, 21, 22]),
+        // An incomplete or unknown color specification resets the color.
+        ("38;5", [-1, 21, 22]),
+        ("48;2;1;2", [20, -1, 22]),
+        ("38;7;32", [2, 21, 22]),
+    ] {
+        assert_eq!(colors(code), expected, "{code}");
+    }
+}

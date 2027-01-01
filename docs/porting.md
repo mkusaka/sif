@@ -67,6 +67,7 @@ sif is a port of fzf at commit `f344eab223f217f3ab2bad8005c4eedb19a96634` (v0.77
   serialization API; `Display` is a UTF-8 diagnostic view. As in Go, OSC 8 parsed from terminal
   input rejects malformed UTF-8 and control characters; byte-exact serialization does not bypass
   that input validation.
+- An accepted item keeps its invalid bytes. fzf prints U+FFFD for them once it has drawn the item.
 - Escape framing uses a monotonic deadline rather than counting sleeps. Exact timestamps, process
   scheduling and platform-derived error strings are not part of the compatibility guarantee.
 - The primary release acceptance checks are the upstream Ruby suite, fixed tmux captures, and
