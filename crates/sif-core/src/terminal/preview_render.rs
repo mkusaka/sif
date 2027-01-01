@@ -12,6 +12,7 @@ use std::sync::{Arc, LazyLock};
 use regex::bytes::Regex;
 use sif_tui::{
     Attr, ColorPair, FillReturn, LightRenderer, LightWindow, Renderer, TermSize, Window,
+    wrapped_line_count,
 };
 use sif_util::util::constrain;
 use sif_util::width::{AmbiguousWidth, graphemes};
@@ -20,6 +21,7 @@ use crate::ansi::{next_ansi_escape_sequence, strip_ansi};
 use crate::options::PreviewOpts;
 
 use super::Config;
+use super::placeholder::{PlaceholderItem, PlusList, ReplacePlaceholderParams, replace_placeholder};
 use super::preview::{PreviewPane, PreviewResult, Previewed};
 use super::render::TextMetrics;
 
@@ -403,7 +405,27 @@ impl PreviewMeasure<'_> {
     }
 
     pub fn measure_preview_scroll(self, lines: &[Arc<[u8]>], content_end: usize) -> PreviewScroll {
-        todo!("measurePreviewScroll")
+        let (header_lines, header_rows) = self.preview_header_size(lines);
+        // A final image may be followed by blank rows and cursor controls.
+        let len = if content_end > header_lines as usize && content_end < lines.len()
+            && lines[content_end - 1].contains(&0x1b)
+            && self.preview_line_height(&lines[content_end - 1]).1
+        {
+            content_end as i32
+        } else {
+            lines.len() as i32
+        };
+        let mut scroll = PreviewScroll {
+            header_lines,
+            header_rows,
+            body_lines: len - header_lines,
+            body_rows: self.geometry.map_or(0, |(_, h)| h) - header_rows,
+            bottom: header_lines,
+        };
+        if scroll.body_rows > 0 && scroll.body_lines > 0 {
+            scroll.bottom = len - self.preview_page_lines(lines, scroll, len - 1, -1, scroll.body_rows, false);
+        }
+        scroll
     }
 
     pub fn preview_page_lines(
@@ -412,14 +434,55 @@ impl PreviewMeasure<'_> {
         scroll: PreviewScroll,
         start: i32,
         direction: i32,
-        rows: i32,
+        mut rows: i32,
         cycle: bool,
     ) -> i32 {
-        todo!("previewPageLines")
+        let mut i = start - scroll.header_lines;
+        let mut count = 0;
+        while count < scroll.body_lines {
+            if i < 0 || i >= scroll.body_lines {
+                if !cycle {
+                    break;
+                }
+                i = (i + scroll.body_lines) % scroll.body_lines;
+            }
+            let (height, _) = self.preview_line_height(&lines[(i + scroll.header_lines) as usize]);
+            if height > rows {
+                break;
+            }
+            rows -= height;
+            count += 1;
+            i += direction;
+        }
+        count.max(1)
     }
 
     pub fn preview_line_height(self, line: &[u8]) -> (i32, bool) {
-        todo!("previewLineHeight")
+        if !self.opts.wrap && !line.contains(&0x1b) {
+            return (1, false);
+        }
+        let (max_width, height) = self.geometry.unwrap_or_default();
+        let p = parse_preview_line(line, max_width, height, self.context.term_size);
+        if !p.has_text() {
+            return (p.image_rows, p.image_rows > 0);
+        }
+        if !self.opts.wrap || max_width <= 0 {
+            return (p.image_rows + 1, false);
+        }
+        let mut total = p.image_rows;
+        let mut prefix_width = p.indent;
+        let metrics = self.context.metrics;
+        for sub in self.preview_text_lines(&p, max_width) {
+            let text = strip_ansi(sub);
+            let text = if text.contains(&b'\t') {
+                Cow::Owned(metrics.process_tabs_str(&text, prefix_width).0)
+            } else {
+                text
+            };
+            total += wrapped_line_count(&text, prefix_width, max_width, metrics.tabstop, self.wrap_sign_width) as i32;
+            prefix_width = self.wrap_sign_width;
+        }
+        (total, false)
     }
 
     pub fn preview_text_lines<'a>(
@@ -435,7 +498,41 @@ impl PreviewMeasure<'_> {
     }
 
     pub fn word_wrap_ansi_line(self, line: &[u8], max_width: i32, indent: i32) -> Vec<&[u8]> {
-        todo!("wordWrapAnsiLine")
+        if max_width <= 0 {
+            return vec![line];
+        }
+        let tabstop = self.context.metrics.tabstop;
+        let mut result = Vec::new();
+        let mut line_start = 0;
+        let mut width = indent;
+        let mut last_space = None;
+        let mut max = max_width;
+        let mut pos = 0;
+        while pos < line.len() {
+            let escape = next_ansi_escape_sequence(&line[pos..]);
+            let printable_end = escape.as_ref().map_or(line.len(), |seq| pos + seq.start);
+            let mut offset = pos;
+            for (cluster, mut w) in graphemes(&line[pos..printable_end], AmbiguousWidth::Narrow) {
+                let start = offset;
+                offset += cluster.len();
+                if cluster == b"\t" {
+                    w = tabstop - width % tabstop;
+                }
+                width += w;
+                if matches!(cluster, b" " | b"\t") {
+                    last_space = Some((start, offset, width));
+                }
+                if width > max && let Some((start, end, used)) = last_space.take() {
+                    result.push(&line[line_start..start]);
+                    line_start = end;
+                    width -= used;
+                    max = max_width - self.wrap_sign_width;
+                }
+            }
+            pos = escape.map_or(line.len(), |seq| pos + seq.end);
+        }
+        result.push(&line[line_start..]);
+        result
     }
 
     pub fn evaluate_scroll_offset(
@@ -443,7 +540,55 @@ impl PreviewMeasure<'_> {
         placeholders: ScrollPlaceholders<'_>,
         result: &PreviewResult,
     ) -> (i32, bool) {
-        todo!("evaluateScrollOffset")
+        if self.opts.scroll.is_empty() {
+            return (0, false);
+        }
+        let Some((_, height)) = self.geometry else {
+            return (0, true);
+        };
+        let config = placeholders.config;
+        let items = PlusList {
+            current: result.item.clone().map(PlaceholderItem::Item),
+            ..PlusList::default()
+        };
+        let expanded = replace_placeholder(ReplacePlaceholderParams {
+            template: &self.opts.scroll,
+            strip_ansi: config.ansi,
+            delimiter: &config.delimiter,
+            print_sep: &config.print_sep,
+            force_plus: false,
+            query: "",
+            all_items: &items,
+            last_action: placeholders.last_action,
+            prompt: placeholders.prompt,
+            executor: &config.executor,
+        });
+        // A failed placeholder expansion cannot provide a numeric offset.
+        let Ok(expanded) = expanded else {
+            return (0, false);
+        };
+        crate::functions::remove_files(&expanded.temp_files);
+        let expression = OFFSET_TRIM.replace_all(expanded.command.as_encoded_bytes(), &b""[..]);
+        let mut base: i64 = -1;
+        let mut pending_header = false;
+        for component in OFFSET_COMPONENT.find_iter(&expression) {
+            let mut component = component.as_bytes();
+            if component.starts_with(b"-/") {
+                component = &component[1..];
+            }
+            if let Some(denom) = component.strip_prefix(b"/") {
+                let denom = parse_int(denom);
+                if denom != 0 {
+                    let (_, header_rows) = self.preview_header_size(&result.lines);
+                    base = base.wrapping_sub(i64::from(height - header_rows) / denom);
+                    pending_header = result.lines.len() <= self.opts.header_lines as usize;
+                }
+                break;
+            }
+            base = base.wrapping_add(parse_int(component));
+        }
+        let offset = base.clamp(0, i64::from(i32::MAX)) as i32;
+        (offset, !result.spinner.is_empty() && (pending_header || result.lines.len() <= offset as usize))
     }
 }
 
@@ -536,7 +681,29 @@ impl PreviewPane {
     }
 
     pub fn preview_scroll(&mut self, context: PreviewContext) -> PreviewScroll {
-        todo!("previewScroll")
+        let opts = self.active_opts();
+        let (width, height) = self.window.as_ref().map_or((0, 0), |w| (w.width(), w.height()));
+        let key = PreviewScrollKey {
+            version: self.output.result.version,
+            num_lines: self.output.result.lines.len(),
+            width,
+            height,
+            term_size: context.term_size,
+            header_lines: opts.header_lines,
+            wrap: opts.wrap,
+            wrap_word: opts.wrap_word,
+        };
+        if self.output.scroll_key != Some(key) {
+            let old = self.output.scroll_key;
+            let start = old.filter(|old| old.version == key.version && old.num_lines <= key.num_lines)
+                .map_or_else(|| { self.output.content_end = 0; 0 }, |old| old.num_lines);
+            if let Some(i) = self.output.result.lines[start..].iter().rposition(|line| has_visible_content(line)) {
+                self.output.content_end = start + i + 1;
+            }
+            self.output.scroll = self.measure(context).measure_preview_scroll(&self.output.result.lines, self.output.content_end);
+            self.output.scroll_key = Some(key);
+        }
+        self.output.scroll
     }
 
     pub fn update_preview_scroll(
@@ -546,7 +713,25 @@ impl PreviewPane {
         previous: &PreviewOpts,
         resume_follow: bool,
     ) {
-        todo!("updatePreviewScroll")
+        let follow = self.active_opts().follow;
+        if resume_follow || previous.follow != follow {
+            self.output.following.force(follow);
+        }
+        let previous_scroll = if previous.follow && !follow { "" } else { &previous.scroll };
+        if previous_scroll != self.active_opts().scroll {
+            self.output.offset_pending = true;
+        }
+        if !self.has_preview_window() || self.output.result.lines.is_empty() {
+            return;
+        }
+        if self.output.following.enabled() {
+            self.output.offset_pending = false;
+            self.output.offset = self.preview_scroll(context).bottom;
+        } else if self.output.offset_pending {
+            let (offset, pending) = self.measure(context).evaluate_scroll_offset(placeholders, &self.output.result);
+            self.output.offset = offset.min(self.output.result.lines.len() as i32 - 1);
+            self.output.offset_pending = pending;
+        }
     }
 
     fn render_preview_spinner(&mut self, renderer: &mut LightRenderer, context: PreviewContext) {
