@@ -1,7 +1,7 @@
 //! Text, event and process primitives.
 
-pub mod chars;
 pub mod atexit;
+pub mod chars;
 pub mod concurrent_set;
 pub mod eventbox;
 pub mod util;

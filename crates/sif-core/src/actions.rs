@@ -1,6 +1,6 @@
-use std::collections::HashMap;
-use std::borrow::Cow;
 use sif_tui::tui::{Event, EventType, alt_key};
+use std::borrow::Cow;
+use std::collections::HashMap;
 
 pub type Keymap = HashMap<Event, Vec<Action>>;
 
@@ -13,7 +13,11 @@ pub struct Action {
 
 impl Action {
     pub const fn new(t: ActionType) -> Self {
-        Self { t, a: String::new(), preview2: false }
+        Self {
+            t,
+            a: String::new(),
+            preview2: false,
+        }
     }
 
     pub fn name(&self) -> Cow<'static, str> {
@@ -405,8 +409,55 @@ impl ActionType {
 
 pub fn process_execution(action: ActionType) -> bool {
     use ActionType::*;
-    matches!(action,
-Transform | TransformBorderLabel | TransformGhost | TransformHeader | TransformHeaderLines | TransformFooter | TransformHeaderLabel | TransformFooterLabel | TransformInfoCommand | TransformInputLabel | TransformListLabel | TransformNth | TransformWithNth | TransformPointer | TransformPreviewLabel | TransformPrompt | TransformQuery | TransformSearch | BgTransform | BgTransformBorderLabel | BgTransformGhost | BgTransformHeader | BgTransformHeaderLines | BgTransformFooter | BgTransformHeaderLabel | BgTransformFooterLabel | BgTransformInfoCommand | BgTransformInputLabel | BgTransformListLabel | BgTransformNth | BgTransformWithNth | BgTransformPointer | BgTransformPreviewLabel | BgTransformPrompt | BgTransformQuery | BgTransformSearch | Preview | ChangePreview | ChangeInfoCommand | RefreshPreview | Execute | ExecuteSilent | ExecuteMulti | Reload | ReloadSync | Become)
+    matches!(
+        action,
+        Transform
+            | TransformBorderLabel
+            | TransformGhost
+            | TransformHeader
+            | TransformHeaderLines
+            | TransformFooter
+            | TransformHeaderLabel
+            | TransformFooterLabel
+            | TransformInfoCommand
+            | TransformInputLabel
+            | TransformListLabel
+            | TransformNth
+            | TransformWithNth
+            | TransformPointer
+            | TransformPreviewLabel
+            | TransformPrompt
+            | TransformQuery
+            | TransformSearch
+            | BgTransform
+            | BgTransformBorderLabel
+            | BgTransformGhost
+            | BgTransformHeader
+            | BgTransformHeaderLines
+            | BgTransformFooter
+            | BgTransformHeaderLabel
+            | BgTransformFooterLabel
+            | BgTransformInfoCommand
+            | BgTransformInputLabel
+            | BgTransformListLabel
+            | BgTransformNth
+            | BgTransformWithNth
+            | BgTransformPointer
+            | BgTransformPreviewLabel
+            | BgTransformPrompt
+            | BgTransformQuery
+            | BgTransformSearch
+            | Preview
+            | ChangePreview
+            | ChangeInfoCommand
+            | RefreshPreview
+            | Execute
+            | ExecuteSilent
+            | ExecuteMulti
+            | Reload
+            | ReloadSync
+            | Become
+    )
 }
 
 pub fn to_actions(types: &[ActionType]) -> Vec<Action> {
@@ -486,9 +537,21 @@ pub fn default_keymap() -> Keymap {
         keymap.insert(alt_key(key), to_actions(&[action]));
     }
     keymap.insert(EventType::SScrollUp.as_event(), to_actions(&[Toggle, Up]));
-    keymap.insert(EventType::SScrollDown.as_event(), to_actions(&[Toggle, Down]));
-    for (event, t) in [(EventType::Preview2ScrollUp, PreviewUp), (EventType::Preview2ScrollDown, PreviewDown)] {
-        keymap.insert(event.as_event(), vec![Action { preview2: true, ..Action::new(t) }]);
+    keymap.insert(
+        EventType::SScrollDown.as_event(),
+        to_actions(&[Toggle, Down]),
+    );
+    for (event, t) in [
+        (EventType::Preview2ScrollUp, PreviewUp),
+        (EventType::Preview2ScrollDown, PreviewDown),
+    ] {
+        keymap.insert(
+            event.as_event(),
+            vec![Action {
+                preview2: true,
+                ..Action::new(t)
+            }],
+        );
     }
     keymap
 }

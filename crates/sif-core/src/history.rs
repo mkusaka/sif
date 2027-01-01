@@ -129,8 +129,8 @@ mod tests {
         {
             let h = History::new(&file, max_history).unwrap();
             assert_eq!(h.lines.len(), max_history + 1);
-            for i in 0..max_history {
-                assert_eq!(h.lines[i], b"foobar");
+            for line in &h.lines[..max_history] {
+                assert_eq!(line, b"foobar");
             }
         }
         {

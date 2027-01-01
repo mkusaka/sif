@@ -17,20 +17,35 @@ impl Item {
     pub fn new(bytes: &[u8], index: i32) -> Self {
         let mut text = to_chars(bytes);
         text.index = index;
-        Self { text, ..Self::default() }
+        Self {
+            text,
+            ..Self::default()
+        }
     }
 
-    pub fn index(&self) -> i32 { self.text.index }
+    pub fn index(&self) -> i32 {
+        self.text.index
+    }
 
-    pub fn trim_length(&self) -> u16 { self.text.trim_length() }
+    pub fn trim_length(&self) -> u16 {
+        self.text.trim_length()
+    }
 
-    pub fn colors(&self) -> &[AnsiOffset] { self.colors.as_deref().unwrap_or_default() }
+    pub fn colors(&self) -> &[AnsiOffset] {
+        self.colors.as_deref().unwrap_or_default()
+    }
 
     pub fn original_bytes(&self) -> Cow<'_, [u8]> {
-        self.orig_text.as_deref().map_or_else(|| self.text.to_bytes(), Cow::Borrowed)
+        self.orig_text
+            .as_deref()
+            .map_or_else(|| self.text.to_bytes(), Cow::Borrowed)
     }
 
     pub fn uncached_copy(&self) -> Self {
-        Self { text: self.text.uncached_copy(), orig_text: self.orig_text.clone(), colors: self.colors.clone() }
+        Self {
+            text: self.text.uncached_copy(),
+            orig_text: self.orig_text.clone(),
+            colors: self.colors.clone(),
+        }
     }
 }

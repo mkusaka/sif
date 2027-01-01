@@ -51,3 +51,14 @@ sif is a port of fzf at commit `f344eab223f217f3ab2bad8005c4eedb19a96634` (v0.77
   every block.
 - Port every Go test of a file, in the same order and with the same name in `snake_case`.
 - Everything in the repository is in English. Never write local paths, user names or credentials.
+
+## Local toolchain
+
+CI uses stable Rust. For faster local builds, [Ohm](https://github.com/astral-sh/ohm) (`cargo +ohm`) and
+[mold](https://github.com/rui314/mold) 3.1 or later work on Linux and macOS (beta there):
+
+```bash
+RUSTFLAGS="-Clink-arg=-fuse-ld=mold" cargo +ohm nextest run --workspace
+```
+
+Neither is required, and neither is used for release builds.
