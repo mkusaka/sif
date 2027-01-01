@@ -42,14 +42,15 @@ jobs:
       - name: Build
         run: |
           cargo build --release --locked && cp target/release/sif new
-          git worktree add -q target/base "$BASE"
-          (cd target/base && CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" cargo build --release --locked)
+          # Outside target/, which is cached between runs.
+          git worktree add -q "$RUNNER_TEMP/base" "$BASE"
+          (cd "$RUNNER_TEMP/base" && CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" cargo build --release --locked)
           cp target/release/sif base
           commit=$(sed -n 's/^FZF_COMMIT=//p' scripts/integration.sh)
-          git init -q target/original
-          git -C target/original fetch -q --depth 1 https://github.com/junegunn/fzf "$commit"
-          git -C target/original checkout -q FETCH_HEAD
-          (cd target/original && go build -o ../../fzf .)
+          git init -q "$RUNNER_TEMP/original"
+          git -C "$RUNNER_TEMP/original" fetch -q --depth 1 https://github.com/junegunn/fzf "$commit"
+          git -C "$RUNNER_TEMP/original" checkout -q FETCH_HEAD
+          (cd "$RUNNER_TEMP/original" && go build -o "$GITHUB_WORKSPACE/fzf" .)
         env:
           BASE: ${{ inputs.base }}
       - name: Measure
