@@ -172,9 +172,6 @@ impl EventLoop<'_> {
         if !previous.same_geometry(next)
             || primary && self.locked.measure_layout().input_height(Some(next)) != old_height
         {
-            // The old active variant can refer to an alternative that was
-            // removed by the new options. Keep the pane valid during layout.
-            self.locked.previews[id].active_variant = variant;
             self.update_preview_window(Some(id));
             if self.locked.previews[id].active && previous.hidden {
                 self.locked.previews[id].refresh = PreviewRefresh::Pending;

@@ -1,7 +1,7 @@
 use super::*;
 use crate::actions::{Keymap, parse_single_action_list};
-use crate::options::Options;
-use sif_tui::key;
+use crate::options::{Options, parse_preview_window};
+use sif_tui::{MouseEvent, key};
 
 fn terminal(keymap: Keymap) -> Terminal {
     super::super::test_terminal(Options {
@@ -182,8 +182,121 @@ fn callback_wait_appends_pending_actions_with_binding_identity() {
     assert_eq!(input(&loop_), "");
     loop_.in_bg_callback = false;
     loop_.locked.unblock_wait();
-    assert!(loop_.run_pending());
+    assert!(loop_.prepare_batch(LoopEvent::Wake));
+    assert!(loop_.process_iteration());
     assert_eq!(input(&loop_), "x");
+    assert!(loop_.changed);
+}
+
+#[test]
+fn expected_timer_can_exceed_unicode() {
+    let interval = 2_000_000;
+    let event = BindingEvent::Every(interval);
+    let terminal = super::super::test_terminal(Options {
+        keymap: Keymap::from([(event, actions("put(ignored)"))]),
+        expect: [(event, "every(2000s)".into())].into(),
+        ..Options::default()
+    });
+    let (permit, _) = mpsc::sync_channel(1);
+    let mut loop_ = EventLoop::new(&terminal.0, take_inbox(&terminal), permit);
+    loop_.locked.relock();
+    let (accepted, ack) = mpsc::channel();
+    assert!(loop_.prepare_batch(LoopEvent::Timer { interval, accepted }));
+    assert_eq!(ack.try_recv(), Ok(()));
+    assert!(!loop_.process_iteration());
+    assert_eq!(input(&loop_), "");
+    assert_eq!(loop_.locked.binding.pressed, "every(2000s)");
+    assert!(terminal.0.req_box.peek(Req::Close));
+}
+
+#[test]
+fn input_worker_reads_once_per_permit() {
+    let terminal = terminal(Keymap::new());
+    let inbox = take_inbox(&terminal);
+    let input = terminal.0.input.lock().unwrap().take().unwrap();
+    let shared = Arc::clone(&terminal.0);
+    let (permit, barrier) = mpsc::sync_channel(1);
+    let worker = thread::spawn(move || shared.read_keys(input, barrier));
+    let expect_blocked = || {
+        assert!(matches!(
+            inbox.recv_timeout(Duration::from_millis(20)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ))
+    };
+    expect_blocked();
+    permit.send(()).unwrap();
+    assert!(matches!(
+        inbox.recv_timeout(Duration::from_secs(1)).unwrap(),
+        LoopEvent::Key(Event {
+            event_type: EventType::Fatal,
+            ..
+        })
+    ));
+    expect_blocked();
+    drop(permit);
+    worker.join().unwrap();
+}
+
+#[test]
+fn preview_window_restores_the_original_alternative_toggles() {
+    let mut opts = Options::default();
+    opts.preview.command = "echo preview".into();
+    parse_preview_window(&mut opts.preview, "down:30%,<1000(up:4)", false).unwrap();
+    let terminal = super::super::test_terminal(opts);
+    let (permit, _) = mpsc::sync_channel(1);
+    let mut loop_ = EventLoop::new(&terminal.0, take_inbox(&terminal), permit);
+    loop_.locked.relock();
+    loop_.locked.resize_windows(&terminal.0.config, None, false);
+    assert_eq!(
+        loop_.locked.previews.primary().active_variant,
+        super::super::preview::PreviewVariant::Alternative
+    );
+    for (binding, wrap) in [
+        ("toggle-preview-wrap", true),
+        ("change-preview-window(<1000(up:4:nowrap))", false),
+        ("change-preview-window()", true),
+    ] {
+        let invocations: Vec<_> = actions(binding).into_iter().map(Invocation::from).collect();
+        assert!(loop_.do_actions(&invocations));
+        assert_eq!(loop_.locked.previews.primary().active_opts().wrap, wrap);
+    }
+    let default = actions("change-preview-window(default)").pop().unwrap();
+    assert!(loop_.do_action(&default.into()));
+    assert!(loop_.locked.previews.primary().opts.alternative.is_none());
+}
+
+#[test]
+fn header_click_runs_binding_on_release_and_keeps_its_action() {
+    let terminal = super::super::test_terminal(Options {
+        keymap: [(EventType::ClickHeader.into(), actions("put(x)"))].into(),
+        header: vec!["header".into()],
+        header_border_shape: BorderShape::Rounded,
+        ..Options::default()
+    });
+    let (permit, _) = mpsc::sync_channel(1);
+    let mut loop_ = EventLoop::new(&terminal.0, take_inbox(&terminal), permit);
+    loop_.locked.relock();
+    loop_.locked.resize_windows(&terminal.0.config, None, false);
+    let window = loop_.locked.windows.get(WindowId::Header);
+    let x = window.left() + loop_.locked.header_indent(BorderShape::Rounded) + 1;
+    let y = window.top();
+    for down in [true, false] {
+        let event = Event {
+            mouse_event: Some(MouseEvent {
+                x,
+                y,
+                down,
+                left: true,
+                ..MouseEvent::default()
+            }),
+            ..EventType::Mouse.as_event()
+        };
+        assert!(loop_.prepare_batch(LoopEvent::Key(event)));
+        assert!(loop_.process_iteration());
+        assert_eq!(input(&loop_), if down { "" } else { "x" });
+    }
+    assert_eq!(loop_.locked.sections.click_header, Some((1, 2)));
+    assert_eq!(loop_.locked.binding.last_action.t, ActionType::Put);
 }
 
 #[test]

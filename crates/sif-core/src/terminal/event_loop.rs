@@ -196,6 +196,7 @@ pub(super) struct EventLoop<'a> {
     pub in_bg_callback: bool,
     pub callbacks: Vec<VersionedCallback>,
     pub event: Event,
+    timer_interval: Option<u32>,
     pub actions: Vec<Invocation>,
     pub current_action_slot: Option<ActionSlot>,
     pub triggering: HashSet<BindingEvent>,
@@ -349,13 +350,14 @@ impl Terminal {
         if result.is_err() {
             shared.request(Req::Fatal);
         }
-        render.join().expect("render worker panicked");
+        let render_result = render.join();
         // Cancellation can race with the input worker arming a new read.
         while !keys.is_finished() {
             shared.cancel_input.cancel();
             thread::sleep(Duration::from_millis(1));
         }
         keys.join().expect("input worker panicked");
+        render_result.map_err(|_| io::Error::other("render worker panicked"))?;
         result
     }
 }
@@ -433,6 +435,16 @@ impl Shared {
     }
 
     fn render_loop(self: Arc<Self>) {
+        struct NotifyPanic<'a>(&'a Shared);
+        impl Drop for NotifyPanic<'_> {
+            fn drop(&mut self) {
+                if thread::panicking() {
+                    self.0
+                        .notify_exit(EXIT_ERROR, Some(io::Error::other("render worker panicked")));
+                }
+            }
+        }
+        let _notify_panic = NotifyPanic(&self);
         loop {
             let batch = self.req_box.wait(std::mem::take);
             if batch.is_empty() {
@@ -698,6 +710,7 @@ impl LockedState<'_> {
             Req::Fatal => EXIT_ERROR,
             _ => unreachable!("non-terminal request"),
         };
+        self.shared.running.store(false, Ordering::Release);
         if (code <= EXIT_NO_MATCH || code == EXIT_BECOME) && self.input.history.is_some() {
             let query = self.input.text.iter().collect::<String>();
             if let Some(history) = &mut self.input.history {
@@ -741,6 +754,7 @@ impl<'a> EventLoop<'a> {
             in_bg_callback: false,
             callbacks: Vec::new(),
             event: EventType::Invalid.as_event(),
+            timer_interval: None,
             actions: Vec::new(),
             current_action_slot: None,
             triggering: HashSet::new(),
@@ -795,13 +809,27 @@ impl<'a> EventLoop<'a> {
                 break;
             }
             self.locked.relock();
+            if !self.locked.shared.running.load(Ordering::Acquire) {
+                self.locked.unlock();
+                break;
+            }
             for pane in self.locked.previews.iter_mut() {
                 pane.refresh = PreviewRefresh::None;
             }
-            if self.prepare_batch(event) && self.process_iteration() {
+            if self.prepare_batch(event) && self.process_iteration() || self.becoming {
                 self.finish_iteration();
             } else {
                 self.locked.unlock();
+                if !self.looping {
+                    // A later binding can skip normal dispatch, but it cannot
+                    // retract a terminal request that already ended the loop.
+                    self.locked.shared.req_box.set_many(
+                        self.requests
+                            .drain(..)
+                            .filter(|request| is_terminal_event(*request))
+                            .map(ReqEvent::Request),
+                    );
+                }
             }
         }
         if let Some(mut command) = self.new_command.take() {
@@ -815,9 +843,16 @@ impl<'a> EventLoop<'a> {
     fn process_iteration(&mut self) -> bool {
         if !self.locked.wait.blocked
             && !self.locked.tracking.blocked
-            && let Some((_, value)) = self.locked.shared.config.expect.iter().find(
-                |(key, _)| matches!(key, BindingEvent::Key(key) if key_match(*key, self.event)),
-            )
+            && let Some((_, value)) =
+                self.locked
+                    .shared
+                    .config
+                    .expect
+                    .iter()
+                    .find(|(key, _)| match key {
+                        BindingEvent::Key(key) => key_match(*key, self.event),
+                        BindingEvent::Every(interval) => self.timer_interval == Some(*interval),
+                    })
         {
             self.locked.binding.pressed.clone_from(value);
             self.locked.shared.request(Req::Close);
@@ -903,9 +938,12 @@ impl<'a> EventLoop<'a> {
 
     fn prepare_batch(&mut self, event: LoopEvent) -> bool {
         self.event = EventType::Invalid.as_event();
+        self.timer_interval = None;
         match event {
             LoopEvent::Shutdown => return false,
-            LoopEvent::Wake => {}
+            // A wake-up is an explicit no-op action, not an invalid key.
+            // The latter would discard requests from actions resumed by wait.
+            LoopEvent::Wake => self.actions.push(Action::new(ActionType::Ignore).into()),
             LoopEvent::Key(event) => {
                 self.need_barrier = true;
                 match event.event_type {
@@ -924,6 +962,7 @@ impl<'a> EventLoop<'a> {
             LoopEvent::Timer { interval, accepted } => {
                 let _ = accepted.send(());
                 self.event = EventType::Every.as_event();
+                self.timer_interval = Some(interval);
                 self.actions = self.actions_for(BindingEvent::Every(interval));
             }
             LoopEvent::Server {
