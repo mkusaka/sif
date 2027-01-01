@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use sif_util::chars::{Chars, to_chars};
+use sif_util::chars::{ByteSlice, Chars, to_chars};
 
 use crate::{
     ansi::{AnsiOffset, strip_ansi},
@@ -12,7 +12,7 @@ use crate::{
 #[derive(Clone, Debug, Default)]
 pub struct Item {
     pub text: Chars,
-    pub orig_text: Option<Arc<[u8]>>,
+    pub orig_text: Option<ByteSlice>,
     pub colors: Option<Arc<[AnsiOffset]>>,
 }
 
@@ -62,6 +62,14 @@ impl Item {
         let mut bytes = transformer(&tokens, self.index());
         bytes.truncate(strip_last_delimiter(&bytes, delimiter).len());
         bytes
+    }
+
+    pub(crate) fn detached_copy(&self) -> Self {
+        Self {
+            text: self.text.detached_copy(),
+            orig_text: self.orig_text.as_ref().map(ByteSlice::detached),
+            colors: self.colors.clone(),
+        }
     }
 
     pub fn uncached_copy(&self) -> Self {

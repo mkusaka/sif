@@ -1,4 +1,224 @@
-# Interactive performance
+# Filter and matching performance
+
+## Reproduce
+
+Build both revisions with the same release toolchain. The original Rust baseline
+was `345debf`; use the fzf revision in [the porting guide](porting.md) for the Go
+comparison. Set `BASE`, `SIF`, and `FZF` to the respective executables.
+
+```sh
+cargo +1.101.0 build --release -j2
+scripts/bench.sh "$BASE" "$SIF" --corpus all --rounds 3 --duration 250ms
+scripts/bench.sh "$FZF" "$SIF" --corpus mixed --threads 10
+```
+
+`benches/filter.py` generates deterministic ASCII paths, mixed Unicode paths,
+prose, CJK and long lines. Each invocation measures ingestion once and repeated
+cold-cache scans (`--bench`). The script alternates launch order, checks item and
+match counts, and reports the median of per-process scan means and the best
+observed scan and ingestion times. The round-one tables below predate the
+switch from mean to median. These are filter workloads, not interactive latency.
+Use `--input "$CORPUS"` to substitute an existing corpus. Use full differential
+checks, not benchmark counts, to verify ordering and stdout.
+
+For a sampling profile on macOS (repeat scans long enough to sample past
+process startup and ingestion):
+
+```sh
+mkdir -p target/perf
+scripts/bench.sh --corpus paths --generate target/perf/paths
+"$BASE" --bench 4s --threads=2 --filter fzm < target/perf/paths &
+pid=$!
+sample "$pid" 2 1 -file target/perf/fzm.sample
+wait "$pid"
+```
+
+On the baseline, about 1,500 on-CPU leaf samples for `fzm` landed in V2 scoring,
+about 900 in forward byte search and 280 in subsequence orchestration. For
+`zzzz`, forward byte search dominated (~1,700 samples vs. ~430 in V2 scoring).
+An empty-query run over 8M path lines showed allocation, copying and `to_chars`
+as major ingestion costs. Idle joins and poller sleep are not included in these
+hotspot counts.
+
+## Optimization steps
+
+Apple Silicon, Rust 1.101.0. Numbers are milliseconds, **mean / minimum**;
+each row is one interleaved before/after comparison. Comparisons made at
+different times are not paired with one another. To measure individual steps,
+set `BASE` and `SIF` to binaries immediately before and after the relevant commit
+(`988d31e`, `7dd24e1`, `8297eed`, `9312d5a`, respectively) and use:
+
+```sh
+scripts/bench.sh "$BASE" "$SIF" --corpus paths --query zzzz --rounds 3
+scripts/bench.sh "$BASE" "$SIF" --corpus mixed --query fzm --query zzzz --rounds 3
+```
+
+| Change | Workload | Before | After |
+| --- | --- | ---: | ---: |
+| One list lock per input block | ASCII paths, `zzzz` ingestion, 2 threads | 50.48 / 49.61 | 48.15 / 47.80 |
+| Shared backing for ASCII blocks | ASCII paths, `zzzz` ingestion, 2 threads | 45.61 / 44.96 | 23.61 / 23.32 |
+| Shared backing for ASCII blocks | ASCII paths, `zzzz` scan, 2 threads | 10.83 / 10.54 | 11.91 / 11.71 |
+| Share ASCII records in mixed blocks as well | Generated mixed paths, `zzzz` ingestion, 2 threads | 87.61 / 87.32 | 79.22 / 78.05 |
+| Reject foldable rune misses before filling the first DP row | Generated mixed paths, `fzm` scan, 2 threads | 57.35 / 54.26 | 37.82 / 36.55 |
+| Same prefilter | Generated mixed paths, `zzzz` scan, 2 threads | 41.57 / 40.64 | 23.54 / 22.99 |
+
+At the end of round one, the arena applied to collected filter input
+(including `--bench`), not to the interactive reader or streaming `--no-sort`
+path. Colored or transformed input still went through the record builder;
+non-ASCII records kept their decoded representation. No change to the scoring
+scope or tie-breaking was needed for the folded prefilter.
+
+## Final results on generated corpora
+
+Representative scans from the two-thread, three-round comparison against the
+original Rust baseline. Several cheap ASCII-only scans got slower with arena
+views; faster ingestion does not make those repeated scans faster.
+
+| Corpus / query | Baseline scan | Final scan | Baseline ingestion | Final ingestion |
+| --- | ---: | ---: | ---: | ---: |
+| ASCII paths / `fzm` | 29.72 / 29.47 | 29.26 / 28.86 | 47.93 / 47.67 | 23.52 / 23.29 |
+| ASCII paths / `zzzz` | 10.79 / 10.57 | 11.85 / 11.72 | 48.64 / 48.10 | 23.49 / 23.29 |
+| ASCII paths / `p` | 5.60 / 5.44 | 7.15 / 7.07 | 47.93 / 47.79 | 23.33 / 23.19 |
+| Mixed paths / `fzm` | 50.22 / 49.68 | 34.67 / 34.28 | 95.38 / 95.20 | 78.68 / 78.64 |
+| Mixed paths / `zzzz` | 37.93 / 37.53 | 22.03 / 21.65 | 95.89 / 95.45 | 79.77 / 79.25 |
+| Prose / `qbf` | 6.87 / 6.08 | 6.19 / 5.70 | 6.77 / 6.55 | 3.64 / 3.54 |
+| CJK / `fzm` | 24.25 / 22.85 | 4.12 / 3.85 | 21.76 / 21.43 | 20.76 / 19.98 |
+| CJK / `東京` | 6.44 / 5.88 | 6.42 / 5.88 | 21.84 / 21.82 | 20.52 / 20.16 |
+| Long lines / `fzm` | 125.02 / 123.27 | 112.06 / 108.60 | 6.31 / 5.89 | 4.93 / 4.69 |
+
+## Result versus fzf
+
+On the original 1M-line mixed path corpus (`--input "$CORPUS" --corpus mixed
+--threads 10`, four 350 ms rounds), all four scan and ingestion measurements
+were ahead of fzf. Use the generated `mixed` corpus for a self-contained replay
+of the same kinds of workload; it is not the same input.
+
+| Query | fzf scan | sif scan | fzf ingestion | sif ingestion |
+| --- | ---: | ---: | ---: | ---: |
+| `fzm` | 12.64 / 11.66 | 8.34 / 8.02 | 86.88 / 86.32 | 77.22 / 76.17 |
+| `zzzz` | 9.36 / 8.79 | 5.38 / 5.12 | 86.67 / 85.94 | 76.57 / 75.50 |
+| `a` | 20.75 / 14.84 | 12.14 / 11.47 | 87.16 / 85.55 | 77.03 / 76.42 |
+| `src 'main !lib` | 51.04 / 49.15 | 18.28 / 17.79 | 87.33 / 86.47 | 77.16 / 76.83 |
+
+### Round-one experiments not retained
+
+- A 16-byte NEON/SSE2 window reused across several pattern letters. This did
+  not beat the existing `memchr` implementation consistently. For ASCII
+  `zzzz`, scan time went from 11.32 / 10.96 to 12.17 / 11.88 ms; `fzm`
+  was effectively flat (32.32 / 31.18 to 32.62 / 31.41 ms).
+- Fusing widening, folding and first-row initialization for ASCII V2 widened
+  the hot loop. ASCII `fzm` went from 31.32 / 30.82 to 37.04 / 36.19 ms;
+  long-line `fzm` regressed from 116.56 / 115.82 to 147.16 / 146.41 ms.
+- Four-lane portable comparisons for forward ASCII-in-rune search changed
+  mixed `fzm` from 37.85 / 36.43 to 36.78 / 35.91 ms, but CJK `fzm`
+  from 4.15 / 3.84 to 4.18 / 3.98 ms. The small, mixed effect did not justify
+  the more complex search loop.
+
+## Round two
+
+Use `scripts/profile.sh CORPUS QUERY THREADS` to build with line tables and
+print the hottest samply functions and source lines. Set `SAMPLY` if the
+executable is not on `PATH`, `PROFILE_TOOLCHAIN=1.101.0` for the release
+compiler, or `PROFILE_BIN` to reuse a build. On macOS the report uses `atos`;
+when moving an executable, keep its dSYM alongside it.
+
+### Interactive input
+
+```sh
+scripts/bench.sh --corpus paths --rows 10000000 --generate target/paths-10m
+python3 benches/interactive.py target/paths-10m 10000000 "$BASE" "$SIF" "$FZF"
+```
+
+Apple Silicon, Rust 1.101.0. Figures are **median / minimum** from interleaved
+launches. First list is the first nonempty count on the PTY; full list is the
+screen with the final count, not source EOF. The mixed corpus had 62% ASCII
+records and was repeated ten times for 10M. This compares the reader rollout
+before later matcher changes.
+
+| Corpus / process | First list (ms) | Full list (ms) | Peak RSS (MiB) |
+| --- | ---: | ---: | ---: |
+| Mixed 1M / before | 37.0 / 31.5 | 126.0 / 105.4 | 152.0 / 151.9 |
+| Mixed 1M / arena | 42.5 / 39.2 | 111.9 / 98.6 | 163.6 / 163.5 |
+| Mixed 1M / fzf | 31.8 / 30.9 | 126.4 / 124.9 | 168.1 / 168.0 |
+| Mixed 10M / before | 44.8 / 37.2 | 1068.8 / 1056.3 | 1482.4 / 1482.4 |
+| Mixed 10M / arena | 43.1 / 42.7 | 865.8 / 864.9 | 1600.9 / 1600.8 |
+| Mixed 10M / fzf | 33.1 / 31.1 | 989.6 / 986.3 | 1599.7 / 1599.6 |
+| ASCII 10M / before | 43.0 / 29.1 | 546.8 / 515.0 | 1078.5 / 1078.4 |
+| ASCII 10M / arena | 41.9 / 38.8 | 280.2 / 260.3 | 1026.6 / 1026.5 |
+| ASCII 10M / fzf | 32.9 / 32.3 | 486.2 / 479.8 | 1030.5 / 1030.2 |
+
+First draw did not improve consistently. Read events are coalesced, and a
+snapshot can now wait for a read block rather than one record. In a heavily
+loaded follow-up the mixed 10M median was 1903 ms versus fzf's 1536 ms, but
+the minima were 1009 and 1365 ms respectively; the ranking is not robust.
+
+Complete pipe and command-output blocks share storage, including unchanged
+ANSI text and raw `--with-nth` input. Rewritten colored/transformed text,
+decoded runes, walker results and boundary-spanning records may still allocate
+individually. Headers detach from the arena, and tail drops release arenas
+when neither live items nor old snapshots use them. Mixed blocks can retain
+raw Unicode spans alongside their decoded forms, explaining the 119 MiB RSS
+increase over the Rust baseline. On the mixed profile, `to_chars` and the
+per-record callback fell from 9.3% and 7.3% of CPU weight to below 0.5% each.
+
+### Matching
+
+Two-thread stable release scans, median / minimum, in milliseconds:
+
+| Corpus / query | Before | After |
+| --- | ---: | ---: |
+| Paths / `p` | 10.14 / 7.44 | 8.23 / 5.83 |
+| Paths / `zzzz` | 14.79 / 12.27 | 11.77 / 9.10 |
+| Paths / `fzm` | 37.23 / 31.54 | 34.92 / 29.27 |
+| Paths / `a` | 36.01 / 28.04 | 35.26 / 29.07 |
+| Mixed / `fzm` | 43.86 / 35.25 | 42.72 / 35.80 |
+| Mixed / `zzzz` | 27.01 / 22.54 | 29.15 / 23.68 |
+| Mixed / `a` | 62.12 / 50.82 | 65.58 / 51.57 |
+| Prose / `qbf` | 8.03 / 5.74 | 7.15 / 5.19 |
+| CJK / `東京` | 9.23 / 6.14 | 8.59 / 5.98 |
+| Long / `fzm` | 116.45 / 106.15 | 84.15 / 77.23 |
+| Long / `zzzz` | 104.88 / 96.88 | 77.32 / 67.44 |
+
+Short consecutive ASCII spans amortize `memchr` startup across records.
+Cold scans build span indexes, even when mixed input has few useful spans.
+Dense probes, long lines and cached candidates go straight to scoring.
+The ASCII `zzzz` byte-search and subsequence leaves fell from 77.2% to
+under 1%, replaced by the candidate pass (82.3%). For `p`, forward search
+fell from 43.8% to 6.9%, and the candidate pass took 44.8%.
+
+The V2 fill zips aligned slices for inputs, diagonals and destinations. Its
+best-score update is specialized out of interior rows; the dynamic first-bonus
+lookup remains checked. On long `fzm`, V2 took 97.2% of CPU weight before and
+95.6% including the final-row kernel after, with a shorter scan. The empty
+query still bypasses scoring; merge and radix sort are unchanged.
+
+On ASCII paths, `zzzz` at 1, 2 and 10 threads took 20.84 / 17.43,
+11.60 / 9.06 and 8.19 / 4.24 ms; fzf took 36.48 / 30.80, 20.40 / 15.59
+and 13.88 / 6.60 ms. The ten-thread spread was large. Typing `f`, `fz`, `fzm`
+on 1M paths with two threads took 33.3 / 26.8, 36.7 / 26.5 and 27.1 / 24.1 ms
+versus 26.2 / 21.9, 34.8 / 26.2 and 30.5 / 28.5 ms before, and 56.2 / 39.3,
+49.0 / 33.9 and 34.3 / 30.3 ms in fzf. The first uncached key pays indexing;
+the last can reuse `fz` candidates. To reproduce:
+
+```sh
+scripts/bench.sh --corpus paths --generate target/paths
+python3 benches/interactive.py target/paths 1000000 "$BASE" "$SIF" "$FZF" \
+    --flag=--threads=2 --step f:676531 --step z:332495 --step m:145226
+```
+
+### Round-two experiments not retained
+
+- An eight-byte arithmetic case-pair scan regressed the ASCII `zzzz` minimum
+  from 12.10 to 14.54 ms and `p` from 7.13 to 9.52 ms. Kept `memchr`.
+- Without the density probe the arena scan regressed dense ASCII `a` from
+  26.96 to 43.66 ms minimum. Long runs also need the short-line cutoff.
+- Iterating only set candidate bits improved `zzzz` but worsened `p`
+  minimum in two reruns (5.70 to 6.21 and 5.77 to 6.20 ms, two threads).
+- Packing only ASCII records added a classification/copy pass. Mixed `fzm`
+  ingestion minimum went from 88.64 to 104.69 ms and CJK `東京` from 20.85 to
+  31.37 ms. Kept the single-copy mixed arena.
+
+## Interactive performance
 
 Run from the checkout root. Set `FZF` to the reference release executable,
 `SIF` to the release executable under test, and `TRACE_SIF` to a separate build
@@ -22,7 +242,7 @@ with `--features profiling`. Use the same toolchain for compared Rust releases.
 | How fast is one kernel in isolation? | `cargo +ohm bench -j2 -p sif-core --features bench-internals --bench kernels -- matcher` (omit `matcher` for all kernels) |
 | Do all the kernel fixtures run once? | `cargo +ohm bench -j2 --profile dev -p sif-core --features bench-internals --bench kernels -- --test` |
 
-## Measurement details
+### Measurement details
 
 - No options means the entire scenario suite. Options can select concrete
   names or groups, repeatedly. The table reports per-binary median, nearest-rank
@@ -61,7 +281,7 @@ with `--features profiling`. Use the same toolchain for compared Rust releases.
   `bench-internals` adapters feed framed bytes to the real key parser and
   render real list rows into `io::sink()` without starting a terminal loop.
 
-## Traces and sampling
+### Traces and sampling
 
 ```sh
 CARGO_TARGET_DIR=target/profile-trace cargo +1.101.0 build --release -j2 --features profiling

@@ -79,12 +79,21 @@ pub fn run_interactive(mut opts: Options, native_pane: &NativePaneEnv) -> io::Re
             true
         }) as Pusher
     };
-    let reader = Arc::new(Reader::new(
+    let batch = {
+        let ingestion = Arc::clone(&ingestion);
+        Box::new(move |bytes: &[u8], delim| {
+            let Ingestion { builder, chunks } = &mut *ingestion.lock().unwrap();
+            builder.push_block(chunks, bytes, delim);
+            true
+        }) as BatchPusher
+    };
+    let reader = Arc::new(Reader::with_batch(
         pusher,
         Arc::clone(&events),
         Executor::new(&opts.with_shell),
         opts.read_zero,
         true,
+        Some(batch),
     ));
     let (ready, started) = mpsc::sync_channel(0);
     let input = opts.input.take();
@@ -275,6 +284,7 @@ fn remap_snapshot(snapshot: &mut ChunkSnapshot, builder: &mut ItemBuilder) {
 }
 
 type Pusher = Box<dyn Fn(&[u8]) -> bool + Sync + Send>;
+type BatchPusher = Box<dyn Fn(&[u8], u8) -> bool + Sync + Send>;
 
 /// Shared between ingestion and snapshot publication; the matcher only reads immutable chunks.
 struct Ingestion {
@@ -286,7 +296,7 @@ struct Coordinator<'a> {
     opts: &'a Options,
     terminal: Terminal,
     events: Arc<CoordinatorEvents>,
-    reader: Arc<Reader<Pusher, SearchRequest>>,
+    reader: Arc<Reader<Pusher, SearchRequest, BatchPusher>>,
     matcher: Matcher,
     ingestion: Arc<Mutex<Ingestion>>,
     snapshot: ChunkSnapshot,

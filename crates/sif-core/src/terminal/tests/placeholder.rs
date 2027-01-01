@@ -4,7 +4,7 @@ use std::os::unix::ffi::OsStrExt;
 
 fn item(text: &str) -> PlaceholderItem {
     PlaceholderItem::Item(OwnedItemRef::single(Item {
-        orig_text: Some(Arc::from(text.as_bytes())),
+        orig_text: Some(text.as_bytes().into()),
         ..Item::new(&crate::ansi::strip_ansi(text.as_bytes()), 0)
     }))
 }

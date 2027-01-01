@@ -78,7 +78,8 @@ impl TestDir {
         drop(file);
         let path = path.with_extension("dir");
         fs::create_dir(&path).unwrap();
-        fs::remove_file(path.with_extension("")).unwrap();
+        // Keep the name reserved while the directory exists. Parallel tests
+        // can receive the same wall-clock timestamp.
         Self(path)
     }
 }
@@ -87,5 +88,6 @@ impl TestDir {
 impl Drop for TestDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
+        let _ = fs::remove_file(self.0.with_extension(""));
     }
 }
