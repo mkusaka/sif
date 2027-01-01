@@ -34,6 +34,15 @@ impl RankedItem {
         a | (b << 16) | (c << 32) | (d << 48)
     }
 
+    /// Go's rank predicate treats equal keys and indices as preceding in normal order.
+    pub fn precedes(self, other: Self, tac: bool) -> bool {
+        match self.compare(other,tac) {
+            Ordering::Less => true,
+            Ordering::Equal => !tac,
+            Ordering::Greater => false,
+        }
+    }
+
     pub fn compare(self, other: Self, tac: bool) -> Ordering {
         let a = (self.chunk, self.item);
         let b = (other.chunk, other.item);

@@ -117,6 +117,9 @@ impl<B: FnMut(&[u8]) -> Option<Item>> ChunkList<B> {
         }
     }
 
+    pub fn len(&self) -> usize { self.count }
+    pub fn is_empty(&self) -> bool { self.count == 0 }
+
     pub fn clear(&mut self) {
         for c in &self.chunks { c.retire(); }
         self.chunks.clear();
