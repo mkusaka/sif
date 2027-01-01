@@ -1,10 +1,10 @@
 //! Discover the controlling tty using stderr's device number.
 
 use crate::light::DEFAULT_TTY_DEVICE;
-use crate::light_unix::{is_tty, stderr_rdev};
+use crate::light_unix::stderr_rdev;
 use std::fs::{self, File, OpenOptions};
-use std::io;
-use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
+use std::io::{self, IsTerminal};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 fn ttyname() -> Option<PathBuf> {
@@ -29,7 +29,7 @@ fn open_tty(tty_default: &str, write: bool) -> io::Result<File> {
     let open = |path: &Path| OpenOptions::new().read(!write).write(write).open(path);
     if !tty_default.is_empty()
         && let Ok(file) = open(Path::new(tty_default))
-        && (tty_default == DEFAULT_TTY_DEVICE || is_tty(file.as_raw_fd()))
+        && (tty_default == DEFAULT_TTY_DEVICE || file.is_terminal())
     {
         return Ok(file);
     }

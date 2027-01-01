@@ -362,6 +362,23 @@ fn interpret_code_underline_color() {
 }
 
 #[test]
+fn interpret_code_hyperlink_preserves_malformed_utf8() {
+    let link = b"\x1b]8;id=\xfe;https://example.org/\xff\x1b\\";
+    let state = interpret_code(link, None);
+    let url = state.url.as_ref().unwrap();
+    assert_eq!(url.params, b"id=\xfe");
+    assert_eq!(url.uri, b"https://example.org/\xff");
+    let mut bytes = Vec::new();
+    state.write_ansi(&mut bytes);
+    assert!(bytes.starts_with(link));
+    assert!(
+        interpret_code(b"\x1b]8;id=\xfe;https://example.org/\xc2\x80\x1b\\", None)
+            .url
+            .is_none()
+    );
+}
+
+#[test]
 fn interpret_code_hyperlink_control_char() {
     let link = interpret_code(b"\x1b]8;id=1;https://x.com\x1b\\", None)
         .url

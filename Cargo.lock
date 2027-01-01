@@ -216,6 +216,7 @@ dependencies = [
  "libc",
  "memchr",
  "regex",
+ "rustix",
  "sif-algo",
  "sif-tui",
  "sif-util",

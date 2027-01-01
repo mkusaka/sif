@@ -8,6 +8,22 @@ use std::time::Duration;
 
 #[test]
 fn selects_a_descriptor_above_fd_setsize() {
+    use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+
+    // This integration test binary owns its process limits. Some macOS CI
+    // processes start with a soft limit of just 256 descriptors.
+    let minimum = libc::FD_SETSIZE as u64 + 1;
+    let limit = getrlimit(Resource::Nofile);
+    if limit.current.is_some_and(|current| current < minimum) {
+        setrlimit(
+            Resource::Nofile,
+            Rlimit {
+                current: Some(minimum),
+                ..limit
+            },
+        )
+        .unwrap();
+    }
     let (left, mut right) = std::os::unix::net::UnixStream::pair().unwrap();
     let high = rustix::io::fcntl_dupfd_cloexec(&left, libc::FD_SETSIZE as i32).unwrap();
     right.write_all(b"ready").unwrap();

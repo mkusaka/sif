@@ -158,13 +158,8 @@ impl Drop for SignalWorker {
     }
 }
 
-#[allow(unsafe_code)]
 pub(super) fn suspend_process_group() {
-    // SAFETY: getpgrp has no arguments; the negative process group identifies
-    // our own job, including any processes that should suspend with the UI.
-    unsafe {
-        libc::kill(-libc::getpgrp(), libc::SIGTSTP);
-    }
+    let _ = rustix::process::kill_current_process_group(rustix::process::Signal::TSTP);
 }
 
 #[derive(Clone, Default)]

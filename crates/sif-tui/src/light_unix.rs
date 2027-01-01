@@ -29,11 +29,6 @@ pub fn default_theme() -> &'static ColorTheme {
     }
 }
 
-pub(crate) fn is_tty(fd: RawFd) -> bool {
-    // SAFETY: isatty only inspects the descriptor and accepts invalid descriptors.
-    unsafe { libc::isatty(fd) == 1 }
-}
-
 #[allow(clippy::unnecessary_cast)] // dev_t is not u64 on all Unix targets.
 pub(crate) fn stderr_rdev() -> io::Result<u64> {
     let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
