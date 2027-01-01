@@ -585,6 +585,8 @@ impl Coordinator<'_> {
             self.snapshot_revision.bump_minor();
         }
         if let Some(spec) = with_nth {
+            #[cfg(feature = "profiling")]
+            let _span = sif_util::trace::span("rebuild_with_nth");
             self.matcher.cancel_scan();
             let keep_snapshot = self.use_snapshot || request.command.is_some();
             let same_input = self.snapshot_revision.compatible(self.input_revision);

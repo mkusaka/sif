@@ -48,6 +48,8 @@ impl EventLoop<'_> {
                 self.req(&[Req::List, Req::Info]);
             }
             SelectAll | DeselectAll | ToggleAll if multi => {
+                #[cfg(feature = "profiling")]
+                let _span = sif_util::trace::span("bulk_selection");
                 let merger = Arc::clone(&self.locked.list.result_merger);
                 let mut previous = HashSet::new();
                 if action.t != SelectAll {

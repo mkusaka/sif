@@ -751,7 +751,10 @@ impl LockedState<'_> {
         self.unlock();
         let acquired_ui = self.ui.is_none();
         if acquired_ui {
-            self.ui = Some(shared.ui.lock().unwrap());
+            self.ui = Some(sif_util::trace_measure!(
+                "wait_ui",
+                shared.ui.lock().unwrap()
+            ));
         }
         let output = if !background {
             self.relock();

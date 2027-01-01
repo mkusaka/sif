@@ -598,7 +598,16 @@ impl Pattern {
         };
         let cached = cached.or_else(|| {
             let term = direct?;
-            ascii_batch_candidates(chunk, term)
+            let candidates = ascii_batch_candidates(chunk, term);
+            #[cfg(feature = "profiling")]
+            if let Some(words) = candidates {
+                // The bitmap leaves unused and unfiltered bits set.
+                slab.scan_counters.prefilter_rejected += words
+                    .iter()
+                    .map(|bits| bits.count_zeros() as usize)
+                    .sum::<usize>();
+            }
+            candidates
         });
         for (i, item) in chunk.items().iter().enumerate() {
             if i % 64 == 0 && cancelled() {
