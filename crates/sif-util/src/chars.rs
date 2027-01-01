@@ -1,6 +1,7 @@
 //! Compact, owned input text indexed by Unicode scalar value.
 
 use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::fmt;
 use std::ops::Range;
 use std::sync::{Arc, atomic::{AtomicU32, Ordering::Relaxed}};
@@ -21,24 +22,33 @@ struct InvalidText {
     runes: Box<[char]>,
 }
 
-/// Immutable backing for a batch of ASCII records. Each view owns its share
-/// of the backing without allocating or copying its actual text.
-#[derive(Debug)]
-pub struct AsciiArena(Arc<Vec<u8>>);
+/// Builds owned records from a borrowed batch, sharing a copy of the backing
+/// bytes between its ASCII records. Non-ASCII records still decode separately.
+pub struct TextArena<'a> {
+    input: &'a [u8],
+    ascii: bool,
+    backing: OnceCell<Arc<Vec<u8>>>,
+}
 
-impl AsciiArena {
-    pub fn new(bytes: &[u8]) -> Option<Self> {
-        (u32::try_from(bytes.len()).is_ok() && bytes.is_ascii())
-            .then(|| Self(Arc::new(bytes.to_vec())))
+impl<'a> TextArena<'a> {
+    pub fn new(input: &'a [u8]) -> Self {
+        Self { input, ascii: input.is_ascii(), backing: OnceCell::new() }
     }
 
     /// Panics if the range is outside this arena.
     pub fn view(&self, range: Range<usize>) -> Chars {
-        assert!(range.start <= range.end && range.end <= self.0.len());
+        let bytes = &self.input[range.clone()];
+        if !self.ascii && !bytes.is_ascii() {
+            return from_non_ascii(bytes);
+        }
+        let Ok(end) = u32::try_from(range.end) else {
+            return to_chars(bytes);
+        };
+        let backing = self.backing.get_or_init(|| Arc::new(self.input.to_vec()));
         Chars::new(Text::SharedAscii(AsciiSlice {
-            arena: Arc::clone(&self.0),
+            arena: Arc::clone(backing),
             start: range.start as u32,
-            end: range.end as u32,
+            end,
         }), false)
     }
 }
@@ -152,6 +162,10 @@ pub fn to_chars(bytes: impl AsRef<[u8]>) -> Chars {
     if bytes.is_ascii() {
         return Chars::new(Text::Bytes(bytes.into()), false);
     }
+    from_non_ascii(bytes)
+}
+
+fn from_non_ascii(bytes: &[u8]) -> Chars {
     let mut runes = Vec::with_capacity(count_runes(bytes));
     let mut fold = false;
     let mut invalid = false;
@@ -1524,9 +1538,12 @@ mod tests {
 
     #[test]
     fn ascii_arena_views_outlive_the_arena_and_trim_independently() {
-        assert!(AsciiArena::new(b"bad\xff").is_none());
         let (mut shared, other, mut empty) = {
-            let arena = AsciiArena::new(b"x\0 cat \0tail").unwrap();
+            let arena = TextArena::new(b"x\0 cat \0tail\xff");
+            let invalid = arena.view(8..13);
+            assert!(!invalid.is_bytes());
+            assert_eq!(invalid.to_bytes().as_ref(), b"tail\xff");
+            assert!(arena.backing.get().is_none(), "no copy until the first ASCII view");
             (arena.view(2..7), arena.view(8..12), arena.view(0..0))
         };
         let retained = shared.clone();

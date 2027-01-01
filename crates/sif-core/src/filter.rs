@@ -7,7 +7,7 @@ use std::{
 use sif_algo::Scheme;
 use sif_tui::{Attr, Color, EventType};
 use sif_util::{
-    chars::{AsciiArena, Chars, to_chars},
+    chars::{Chars, TextArena, to_chars},
     eventbox::EventBox,
     slab::make_slab,
     util_unix::Executor,
@@ -138,11 +138,7 @@ impl ItemBuilder {
     }
 
     fn push_block(&mut self, list: &mut ChunkList<()>, bytes: &[u8], delim: u8) {
-        let arena = if !self.ansi && !self.keep_original {
-            AsciiArena::new(bytes)
-        } else {
-            None
-        };
+        let arena = (!self.ansi && !self.keep_original).then(|| TextArena::new(bytes));
         let mut start = 0;
         for end in memchr::memchr_iter(delim, bytes) {
             let item = if let Some(arena) = &arena {
