@@ -2,13 +2,15 @@
 
 use std::borrow::Cow;
 use std::fmt;
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::ops::Range;
+use std::sync::{Arc, atomic::{AtomicU32, Ordering::Relaxed}};
 
 use crate::kernels::{continuation_bits, trim_right_end, trimmed_len};
 
 #[derive(Clone, Debug)]
 enum Text {
     Bytes(Box<[u8]>),
+    SharedAscii(AsciiSlice),
     Runes(Box<[char]>),
     Invalid(Box<InvalidText>),
 }
@@ -17,6 +19,49 @@ enum Text {
 struct InvalidText {
     bytes: Box<[u8]>,
     runes: Box<[char]>,
+}
+
+/// Immutable backing for a batch of ASCII records. Each view owns its share
+/// of the backing without allocating or copying its actual text.
+#[derive(Debug)]
+pub struct AsciiArena(Arc<Vec<u8>>);
+
+impl AsciiArena {
+    pub fn new(bytes: &[u8]) -> Option<Self> {
+        (u32::try_from(bytes.len()).is_ok() && bytes.is_ascii())
+            .then(|| Self(Arc::new(bytes.to_vec())))
+    }
+
+    /// Panics if the range is outside this arena.
+    pub fn view(&self, range: Range<usize>) -> Chars {
+        assert!(range.start <= range.end && range.end <= self.0.len());
+        Chars::new(Text::SharedAscii(AsciiSlice {
+            arena: Arc::clone(&self.0),
+            start: range.start as u32,
+            end: range.end as u32,
+        }), false)
+    }
+}
+
+#[derive(Clone)]
+struct AsciiSlice {
+    // A thin Arc and two u32 offsets fit in the payload of Text::Bytes.
+    arena: Arc<Vec<u8>>,
+    start: u32,
+    end: u32,
+}
+
+impl AsciiSlice {
+    #[inline]
+    fn bytes(&self) -> &[u8] {
+        &self.arena[self.start as usize..self.end as usize]
+    }
+}
+
+impl fmt::Debug for AsciiSlice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("AsciiSlice").field(&self.bytes()).finish()
+    }
 }
 
 /// Text is immutable through shared references; only the trim cache can change.
@@ -165,12 +210,13 @@ impl Chars {
     }
 
     pub fn is_bytes(&self) -> bool {
-        matches!(self.text, Text::Bytes(_))
+        matches!(self.text, Text::Bytes(_) | Text::SharedAscii(_))
     }
 
     pub fn bytes(&self) -> Option<&[u8]> {
         match &self.text {
             Text::Bytes(bytes) => Some(bytes),
+            Text::SharedAscii(slice) => Some(slice.bytes()),
             _ => None,
         }
     }
@@ -184,7 +230,7 @@ impl Chars {
     /// ```
     pub fn runes(&self) -> Option<&[char]> {
         match &self.text {
-            Text::Bytes(_) => None,
+            Text::Bytes(_) | Text::SharedAscii(_) => None,
             Text::Runes(runes) => Some(runes),
             Text::Invalid(invalid) => Some(&invalid.runes),
         }
@@ -198,6 +244,7 @@ impl Chars {
     pub fn get(&self, i: usize) -> char {
         match &self.text {
             Text::Bytes(bytes) => char::from(bytes[i]),
+            Text::SharedAscii(slice) => char::from(slice.bytes()[i]),
             Text::Runes(runes) => runes[i],
             Text::Invalid(invalid) => invalid.runes[i],
         }
@@ -207,6 +254,7 @@ impl Chars {
     pub fn len(&self) -> usize {
         match &self.text {
             Text::Bytes(bytes) => bytes.len(),
+            Text::SharedAscii(slice) => (slice.end - slice.start) as usize,
             Text::Runes(runes) => runes.len(),
             Text::Invalid(invalid) => invalid.runes.len(),
         }
@@ -296,6 +344,10 @@ impl Chars {
         }
         match &mut self.text {
             Text::Bytes(bytes) => *bytes = bytes[..end].into(),
+            Text::SharedAscii(slice) => {
+                assert!(end <= (slice.end - slice.start) as usize);
+                slice.end = slice.start + end as u32;
+            }
             Text::Runes(runes) => *runes = runes[..end].into(),
             Text::Invalid(invalid) => {
                 invalid.runes = invalid.runes[..end].into();
@@ -309,6 +361,9 @@ impl Chars {
     pub fn to_str(&self) -> Cow<'_, str> {
         match &self.text {
             Text::Bytes(bytes) => Cow::Borrowed(str::from_utf8(bytes).expect("ASCII storage")),
+            Text::SharedAscii(slice) => {
+                Cow::Borrowed(str::from_utf8(slice.bytes()).expect("ASCII storage"))
+            }
             Text::Runes(runes) => Cow::Owned(runes.iter().collect()),
             Text::Invalid(invalid) => Cow::Owned(invalid.runes.iter().collect()),
         }
@@ -318,6 +373,7 @@ impl Chars {
     pub fn to_bytes(&self) -> Cow<'_, [u8]> {
         match &self.text {
             Text::Bytes(bytes) => Cow::Borrowed(bytes),
+            Text::SharedAscii(slice) => Cow::Borrowed(slice.bytes()),
             Text::Runes(runes) => Cow::Owned(runes.iter().collect::<String>().into_bytes()),
             Text::Invalid(invalid) => Cow::Borrowed(&invalid.bytes),
         }
@@ -353,27 +409,22 @@ impl Chars {
         if prefix.is_empty() {
             return;
         }
-        match &mut self.text {
-            Text::Bytes(bytes) if prefix.is_ascii() => {
-                *bytes = [prefix.as_bytes(), bytes].concat().into_boxed_slice()
-            }
-            Text::Bytes(bytes) => {
-                self.text = Text::Runes(
-                    prefix
-                        .chars()
-                        .chain(bytes.iter().copied().map(char::from))
-                        .collect(),
-                )
-            }
-            Text::Runes(runes) => *runes = prefix.chars().chain(runes.iter().copied()).collect(),
-            Text::Invalid(invalid) => {
-                invalid.bytes = [prefix.as_bytes(), &invalid.bytes]
-                    .concat()
-                    .into_boxed_slice();
-                invalid.runes = prefix
-                    .chars()
-                    .chain(invalid.runes.iter().copied())
-                    .collect();
+        if let Some(bytes) = self.bytes() {
+            self.text = if prefix.is_ascii() {
+                Text::Bytes([prefix.as_bytes(), bytes].concat().into_boxed_slice())
+            } else {
+                Text::Runes(prefix.chars().chain(bytes.iter().copied().map(char::from)).collect())
+            };
+        } else {
+            match &mut self.text {
+                Text::Runes(runes) => *runes = prefix.chars().chain(runes.iter().copied()).collect(),
+                Text::Invalid(invalid) => {
+                    invalid.bytes = [prefix.as_bytes(), &invalid.bytes]
+                        .concat()
+                        .into_boxed_slice();
+                    invalid.runes = prefix.chars().chain(invalid.runes.iter().copied()).collect();
+                }
+                Text::Bytes(_) | Text::SharedAscii(_) => unreachable!("handled byte storage"),
             }
         }
         *self.metadata.get_mut() =
@@ -1469,6 +1520,29 @@ mod tests {
         assert_eq!(copy.to_bytes(), text.to_bytes());
         assert_eq!(copy.trim_length(), 1);
         assert_eq!(copy.metadata.load(Relaxed), text.metadata.load(Relaxed));
+    }
+
+    #[test]
+    fn ascii_arena_views_outlive_the_arena_and_trim_independently() {
+        assert!(AsciiArena::new(b"bad\xff").is_none());
+        let (mut shared, other, mut empty) = {
+            let arena = AsciiArena::new(b"x\0 cat \0tail").unwrap();
+            (arena.view(2..7), arena.view(8..12), arena.view(0..0))
+        };
+        let retained = shared.clone();
+        assert!(shared.is_bytes());
+        assert_eq!(shared.trim_length(), 3);
+        assert_eq!(shared.get(1), 'c');
+        shared.trim_trailing_whitespaces(0);
+        assert_eq!(shared.to_bytes().as_ref(), b" cat");
+        shared.prepend("é");
+        assert_eq!(shared.to_str(), "é cat");
+        assert_eq!(shared.trim_length(), 5);
+        assert!(shared.may_fold_to_ascii());
+        assert_eq!(retained.uncached_copy().to_str(), " cat ");
+        assert_eq!(other.to_str(), "tail");
+        empty.prepend("ascii");
+        assert_eq!(empty.bytes(), Some(b"ascii".as_slice()));
     }
 
     #[test]
