@@ -111,7 +111,7 @@ def scenario(rng):
         maybe(.5, '--delimiter=:', '--delimiter=/', '--delimiter= ')
         options.append(rng.choice(['--nth=1', '--nth=2..', '--nth=-1', '--with-nth=2..', '--with-nth={1}-{2}', '--with-nth=1,1']))
         maybe(.2, '--accept-nth=1')
-    maybe(.1, '--freeze-left=1', '--freeze-right=1', '--freeze-left=2')
+    maybe(.25, '--freeze-left=1', '--freeze-right=1', '--freeze-left=2')
     maybe(.1, '--track')
     maybe(.15, '--tac')
     maybe(.15, '--no-sort')
