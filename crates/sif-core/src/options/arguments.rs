@@ -73,34 +73,18 @@ fn set_print_sep(opts: &mut Options, sep: &'static str) {
     });
 }
 
-fn history_options(path: &str, max_size: usize) -> Result<HistoryOptions, String> {
-    let format_error = |verb, err: io::Error| {
-        if err.kind() == io::ErrorKind::PermissionDenied { format!("permission denied: {path}") }
-        else { format!("invalid history file: {verb} {path}: {}", io_message(&err)) }
-    };
-    let data = match fs::read(path) {
-        Ok(data) => data,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            let mut open = fs::OpenOptions::new();
-            open.write(true).create(true).truncate(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                open.mode(0o600);
-            }
-            open.open(path).map_err(|e| format_error("open", e))?;
-            Vec::new()
-        }
-        Err(err) => return Err(format_error(if Path::new(path).is_dir() { "read" } else { "open" }, err)),
-    };
-    let decoded = decode_go(&data);
-    let mut lines: Vec<_> = decoded.trim_matches('\n').split('\n').map(str::to_owned).collect();
-    if !lines.last().unwrap().is_empty() { lines.push(String::new()); }
-    Ok(HistoryOptions { path: path.into(), max_size, lines })
+fn history_options(path: &str, max_size: usize) -> Result<History, String> {
+    History::new(path, max_size).map_err(|error| {
+        let message = error.to_string();
+        if error.kind() == io::ErrorKind::PermissionDenied { return message; }
+        let verb = if Path::new(path).is_dir() { "read" } else { "open" };
+        let prefix = format!("invalid history file: {path}: ");
+        let reason = io_message(message.strip_prefix(&prefix).unwrap_or(&message));
+        format!("invalid history file: {verb} {path}: {reason}")
+    })
 }
 
-fn io_message(error: &io::Error) -> String {
-    let message = error.to_string();
+fn io_message(message: &str) -> String {
     message.split(" (os error ").next().unwrap().to_ascii_lowercase()
 }
 
@@ -160,7 +144,7 @@ pub fn parse_options_with_env(use_defaults: bool, args: &[String], env: &EnvLook
         if let Some(path) = env("FZF_DEFAULT_OPTS_FILE").filter(|s| !s.is_empty()) {
             let bytes = fs::read(&path).map_err(|e| {
                 let verb = if Path::new(&path).is_dir() { "read" } else { "open" };
-                format!("$FZF_DEFAULT_OPTS_FILE: {verb} {path}: {}", io_message(&e))
+                format!("$FZF_DEFAULT_OPTS_FILE: {verb} {path}: {}", io_message(&e.to_string()))
             })?;
             apply_defaults(&mut opts, &mut index, &decode_go(&bytes)).map_err(|err| format!("{path}: {err}"))?;
         }
