@@ -2,6 +2,7 @@
 
 pub mod events;
 pub mod functions;
+pub mod filter;
 pub mod history;
 pub mod reader;
 pub mod server;
