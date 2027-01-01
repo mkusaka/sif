@@ -101,10 +101,10 @@ impl<B: FnMut(&[u8]) -> Option<Item>> ChunkList<B> {
     }
 
     pub fn push(&mut self, data: &[u8]) -> bool {
-        if self.filling.is_empty() && self.tail != 0 {
-            if let Some(first) = self.chunks.front() && self.count.saturating_sub(self.tail) >= first.items.len() {
-                self.trim_front(first.items.len());
-            }
+        if self.filling.is_empty() && self.tail != 0
+            && let Some(first) = self.chunks.front() && self.count.saturating_sub(self.tail) >= first.items.len()
+        {
+            self.trim_front(first.items.len());
         }
         let Some(item) = (self.build)(data) else { return false; };
         self.push_item(item);
