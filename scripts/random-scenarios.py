@@ -112,6 +112,9 @@ def scenario(rng):
         options.append(rng.choice(['--nth=1', '--nth=2..', '--nth=-1', '--with-nth=2..', '--with-nth={1}-{2}', '--with-nth=1,1']))
         maybe(.2, '--accept-nth=1')
     maybe(.25, '--freeze-left=1', '--freeze-right=1', '--freeze-left=2')
+    if '--freeze-right=1' in options:
+        # fzf writes the ellipsis of the middle over the first characters of the frozen fields.
+        options = [o for o in options if not o.startswith('--ellipsis')] + ['--ellipsis=']
     maybe(.1, '--track')
     maybe(.15, '--tac')
     maybe(.15, '--no-sort')

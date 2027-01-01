@@ -78,7 +78,7 @@ they run a fixed set of cases.
 ```sh
 # Output, messages and exit codes of --filter; prints a minimized input.
 scripts/diff-filter.py <sif> <fzf> --seed 7 --seconds 60 --failures 5
-# Screens after every key: seed, number of the first scenario, and count.
+# Visible screen cells after every key: seed, number of the first scenario, and count.
 scripts/tmux-compare.sh --random 7 0 100 <fzf> <sif>
 # Replay one scenario and show its screens.
 scripts/tmux-compare.sh -s --random 7 42 1 <fzf> <sif>

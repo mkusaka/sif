@@ -16,6 +16,7 @@ fi
 [[ $# -ge 2 ]] || { sed -n '2,8p' "$0" >&2; exit 2; }
 abs() { echo "$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"; }
 reference=$(abs "$1") subject=$(abs "$2") only=${3:-.}
+cells=$(cd "$(dirname "$0")" && pwd)/screen-cells.py
 
 tmp=$(mktemp -d /tmp/sif-cmp.XXXXXX)
 trap 'rm -rf "$tmp"' EXIT
@@ -68,7 +69,8 @@ scenario() { # name input options steps...
     status=0 step=0
     for keys in '(start)' "$@"; do
       if [[ -n $show ]]; then printf -- '--- %s, step %s: %s\n' "$name" "$step" "$keys"; cat "$tmp/$name.b/plain-$step"; fi
-      if ! diff "$tmp/$name.a/step-$step" "$tmp/$name.b/step-$step" > "$tmp/$name.diff"; then
+      if ! cmp -s "$tmp/$name.a/step-$step" "$tmp/$name.b/step-$step" &&
+         ! diff <("$cells" < "$tmp/$name.a/step-$step") <("$cells" < "$tmp/$name.b/step-$step") > "$tmp/$name.diff"; then
         status=1
         echo "DIFFERENT $name, step $step: $keys"
         LC_ALL=C cat -v "$tmp/$name.diff" | cut -c1-150 | awk 'NR <= 6'
