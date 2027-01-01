@@ -60,7 +60,7 @@ impl LightInput {
     }
 
     fn wait_readable(&self, timeout: Duration) -> bool {
-        unix::wait_readable(self.shared.tty.as_raw_fd(), None, Some(timeout))
+        sif_util::wait_readable(self.shared.tty.as_raw_fd(), None, Some(timeout))
             .is_ok_and(|(ready, _)| ready)
     }
 
@@ -82,7 +82,7 @@ impl LightInput {
             }
         } else if cancellable && let Ok((reader, writer)) = UnixStream::pair() {
             *self.cancel.0.lock().unwrap() = Some(writer);
-            let result = unix::wait_readable(fd, Some(reader.as_raw_fd()), None);
+            let result = sif_util::wait_readable(fd, Some(reader.as_raw_fd()), None);
             self.cancel.0.lock().unwrap().take();
             match result {
                 Ok((_, true)) => return Err(ReadError::Cancelled),

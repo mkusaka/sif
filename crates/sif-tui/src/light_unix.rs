@@ -5,7 +5,6 @@ use crate::tui::{ColorTheme, DARK256, DEFAULT16, TermSize};
 use std::io;
 use std::os::fd::RawFd;
 use std::process::Command;
-use std::time::{Duration, Instant};
 
 pub const fn is_light_renderer_supported() -> bool {
     true
@@ -102,77 +101,6 @@ pub fn size(fd: RawFd) -> io::Result<TermSize> {
         px_width: ws.ws_xpixel.into(),
         px_height: ws.ws_ypixel.into(),
     })
-}
-
-/// Wait until the tty or the cancellation pipe is readable, and report which.
-///
-/// This is select rather than poll because poll on macOS doesn't support `/dev/tty`: it returns at
-/// once with POLLNVAL. Descriptors beyond the reach of select still go to poll.
-pub(crate) fn wait_readable(
-    fd: RawFd,
-    cancel: Option<RawFd>,
-    timeout: Option<Duration>,
-) -> io::Result<(bool, bool)> {
-    let deadline = timeout.map(|t| Instant::now() + t);
-    let cancel = cancel.unwrap_or(-1);
-    let selectable = fd.max(cancel) < libc::FD_SETSIZE as RawFd;
-    loop {
-        let left = deadline.map(|d| d.saturating_duration_since(Instant::now()));
-        let result = if selectable {
-            select_once(fd, cancel, left)
-        } else {
-            poll_once(fd, cancel, left)
-        };
-        match result {
-            Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
-            other => return other,
-        }
-    }
-}
-
-fn select_once(fd: RawFd, cancel: RawFd, left: Option<Duration>) -> io::Result<(bool, bool)> {
-    let mut timeval = left.map(|left| libc::timeval {
-        tv_sec: left.as_secs().min(i32::MAX as u64) as libc::time_t,
-        tv_usec: left.subsec_micros() as libc::suseconds_t,
-    });
-    let timeout = timeval
-        .as_mut()
-        .map_or(std::ptr::null_mut(), std::ptr::from_mut);
-    // SAFETY: an all-zero fd_set is a valid empty set. Every descriptor added to it is non-negative
-    // and below FD_SETSIZE, as the caller checked. The set and the timeout outlive the call.
-    unsafe {
-        let mut set: libc::fd_set = std::mem::zeroed();
-        for fd in [fd, cancel].into_iter().filter(|fd| *fd >= 0) {
-            libc::FD_SET(fd, &mut set);
-        }
-        let none = std::ptr::null_mut();
-        if libc::select(fd.max(cancel) + 1, &mut set, none, none, timeout) < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok((
-            fd >= 0 && libc::FD_ISSET(fd, &set),
-            cancel >= 0 && libc::FD_ISSET(cancel, &set),
-        ))
-    }
-}
-
-fn poll_once(fd: RawFd, cancel: RawFd, left: Option<Duration>) -> io::Result<(bool, bool)> {
-    let mut fds = [fd, cancel].map(|fd| libc::pollfd {
-        fd,
-        events: libc::POLLIN,
-        revents: 0,
-    });
-    let millis = left.map_or(-1, |left| {
-        left.as_micros().div_ceil(1000).min(i32::MAX as u128) as i32
-    });
-    // SAFETY: fds points to two initialized pollfd entries writable for the duration of poll.
-    if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, millis) } < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    if fds[0].revents & libc::POLLNVAL != 0 {
-        return Err(io::ErrorKind::Unsupported.into());
-    }
-    Ok((fds[0].revents != 0, fds[1].revents != 0))
 }
 
 #[cfg(test)]

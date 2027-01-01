@@ -1,5 +1,4 @@
 #![allow(unsafe_code)]
-
 use std::ffi::OsStr;
 use std::fs::{self, Metadata};
 use std::io::{self, IsTerminal, Read};
@@ -365,23 +364,9 @@ pub(crate) fn read_cancellable(
     cancelled: BorrowedFd<'_>,
     buf: &mut [u8],
 ) -> io::Result<usize> {
-    let mut fds = [
-        libc::pollfd {
-            fd: src.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        },
-        libc::pollfd {
-            fd: cancelled.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        },
-    ];
-    // SAFETY: Both descriptors are borrowed for the call and the array has two entries.
-    if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) } < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    if fds[1].revents != 0 {
+    let (_, cancelled) =
+        sif_util::wait_readable(src.as_raw_fd(), Some(cancelled.as_raw_fd()), None)?;
+    if cancelled {
         return Ok(0);
     }
     sif_util::read(src, buf)

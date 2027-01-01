@@ -11,5 +11,6 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+sif-util.workspace = true
 libc = "0.2"
 memchr = "2"
