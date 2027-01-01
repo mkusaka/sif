@@ -260,9 +260,11 @@ with `--features profiling`. Use the same toolchain for compared Rust releases.
   controlled cold disk.
 - The PTY handles terminal queries, sends real key/resize events, and drains
   the rendered bytes. It waits for the closing synchronized-update sequence
-  after the relevant marker. Final search markers require the expected count,
-  a stopped reader and no progress percentage. Each step has a distinct count
-  from the previous one, or a distinct render witness for interface actions.
+  after the relevant marker. The initial list and final count can arrive in
+  separate frames, in either order; the full-count time requires both.
+  Final search markers require the expected count, a stopped reader and no
+  progress percentage. Each step has a distinct count from the previous one,
+  or a distinct render witness for interface actions.
   For typing during ingestion a gated pipe holds back the remainder until the
   first queried snapshot renders. Preview startup includes the child process
   and checks a visible line; preview scroll checks a newly exposed line.
@@ -400,3 +402,93 @@ locate work on the Rust side, not the reason for fzf's timing.
 The initially slower `q` step in fuzzy search reversed in the repeat
 (3.00 / 2.63 ms). The no-sort `x` step narrowed to 3.41 / 4.38 ms. Neither
 initial ratio on its own is a stable regression estimate.
+
+## Round three: interactive latency
+
+### Scan attribution
+
+The interactive coordinator passed `max(1, threads)` to the matcher. The
+option's default is zero, which selects the available CPUs in both the filter
+path and fzf. In a loaded 100k-row trace the default used one worker per key;
+`x` spent 3.59 and 2.27 ms in that worker on two runs. With ten workers
+passed explicitly, scan spans covered 2.07 ms of wall time, but starts were
+spread over 2.23 ms. Restoring the default lets the scanner use the same CPU
+limit as fzf, while preserving an explicit `--threads=1`. Two traces of the
+restored default put all ten `x` spans inside 0.73 and 1.61 ms. The `vyk`
+intervals overlapped the one-worker times; this is not evidence of a repeatable
+switch latency gain.
+
+The synthetic `z` query matches half of each full chunk, exactly the threshold
+at which the chunk cache stores a bitmap. `zx` can use that prefix bitmap;
+`vyk` cannot, and switching back to `zx` hit the whole-result cache in the
+trace. A 1M-row samply capture of the switch had 2.9% of CPU weight in the
+ASCII candidate pass and 2.2% in span-index initialization. No reason to move
+that work onto ingestion was established. At 10k the single-worker `x` scan
+was only 0.32 ms in a diagnostic trace; scheduling and tty writes could both
+exceed that. Scan spans alone are not a key-to-screen tail measurement.
+
+### First list attribution
+
+- Snapshotting took 238.28 and 79.96 ms cumulatively in two 1M-row
+  `--with-nth` traces. Before any sorting or rendering, the snapshot shared
+  the lock that protected ANSI parsing and field transformation. In the
+  staged variant, both traces spent at most 1.14 ms in snapshotting, including
+  just 3 and 4 microseconds waiting on the list lock. The coordinator can
+  snapshot previously published records while the reader is tokenizing the
+  next block; a field change still waits for that block to publish. Plain
+  input keeps the direct, single-pass insertion path.
+- The long flush was inside `write_tty`, after acquiring the output lock.
+  The PTY driver read the multi-kilobyte frame in 1024-byte pieces on this
+  macOS host, and could be descheduled between pieces. Synchronized updates
+  have no acknowledgement to wait for. Terminal reply traffic was in the
+  preceding startup query, not the list frame. A first frame could include
+  both blank-list clearing and list content. In the staged-reader control
+  it was 5,710 bytes in one fused frame. Erase-to-end-of-line reduced two
+  fused frames to 3,041 and 3,045 bytes. It is used only on the alternate
+  screen, with the default background and no window to the right. Smaller
+  writes still suffered scheduling delays on the loaded host.
+- Keep the startup query and activation sequence. An earlier usable frame
+  can use a previously committed snapshot, but a frame still cannot render
+  before the terminal startup handshake.
+
+### Experiment not retained
+
+Staging plain records along with transformed input added a move of every
+item. Plain 1M ingestion CPU was higher in one interleaved repeat and the
+ordering reversed in the other. Plain ingestion does not tokenize fields or
+parse ANSI, so it keeps direct block insertion.
+
+### Outside-in follow-up
+
+Compared the pre-round Rust release, the final release and fzf on Apple
+Silicon with Rust 1.101.0. The two interleaved sweeps covered the interactive
+scenario set at 10k, 100k and 1M lines (the separate walker used 100k files).
+The focused repeats used 12 trials per binary for 100k fuzzy and switch, and
+nine for the staged-reader versus line-erase startup comparison. Both
+all-corpus filter runs had identical match counts.
+
+The host stayed busy despite waiting: one-minute load was roughly 156–293
+on a ten-CPU machine during the release comparisons. The synthetic frame
+p95 reached 38.06 ms in a plain-load follow-up calibration. Median, minimum
+and p95 were collected, but these observations do not establish quiet-host
+latency gains or rule out regressions. In particular, the `vyk` switch was
+still slower than fzf in both focused medians, and the key-to-screen tail was
+not resolved. Two 15-trial plain-load repeats put median finder CPU within
+2% of the pre-round Rust release; the wall timings were less consistent.
+
+No 10k scenario exceeded 1.15× fzf in both sweep medians. Other follow-up
+candidates were first list on 1M plain, resize and field-change workloads,
+ANSI full count at 1M, and typing while loading at 100k and 1M. The ANSI
+traces still spent most of their wall time building items, not waiting for
+the snapshot lock. The gated partial query sometimes waited 24–26 ms from
+query change to snapshot while the coordinator was coalescing read events
+(on both the old and new binaries); the actual partial scan was below
+0.14 ms. Another run queued promptly but spent 36 ms in the tty write.
+Startup gating and read coalescing were not changed. The 100k scroll
+difference was below the calibration tail.
+
+One baseline benchmark timeout was reproduced: a completed frame contained
+the final count, followed by a frame with the first rows and no reprint of the
+count. The driver now tracks both witnesses together. No count or screen
+assertion was removed; the repaired driver completed 120 repetitions of the
+previously failing 10k toggle-all fixture.
