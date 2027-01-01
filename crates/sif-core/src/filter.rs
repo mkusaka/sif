@@ -257,12 +257,21 @@ pub fn run_filter(mut opts: Options) -> io::Result<i32> {
         list.tail = tail;
         list.header_lines = header;
         let list = Mutex::new(list);
-        let reader = Reader::new(
+        let reader = Reader::with_batch(
             |bytes: &[u8]| list.lock().unwrap().push(bytes),
             events,
             executor,
             opts.read_zero,
             false,
+            Some(|bytes: &[u8], delim| {
+                let mut list = list.lock().unwrap();
+                let mut start = 0;
+                for end in memchr::memchr_iter(delim, bytes) {
+                    list.push(&bytes[start..end]);
+                    start = end + 1;
+                }
+                true
+            }),
         );
         let started = Instant::now();
         reader.read_source(

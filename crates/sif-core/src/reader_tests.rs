@@ -231,6 +231,42 @@ fn feed_preserves_bytes_and_block_boundaries() {
 }
 
 #[test]
+fn batched_feed_preserves_order_and_incomplete_records() {
+    for delimiter in [b'\n', 0] {
+        let results = Mutex::new(Vec::new());
+        let one = |s: &[u8]| {
+            results.lock().unwrap().push(s.to_vec());
+            true
+        };
+        let reader = Reader::with_batch(
+            one,
+            Arc::new(EventBox::<Event>::new()),
+            Executor::new(""),
+            delimiter == 0,
+            false,
+            Some(|bytes: &[u8], delim| {
+                assert_eq!(delim, delimiter);
+                assert_eq!(bytes.last(), Some(&delimiter));
+                let mut push = false;
+                for record in bytes[..bytes.len() - 1].split(|&b| b == delim) {
+                    push |= one(record);
+                }
+                push
+            }),
+        );
+        let long = vec![0xff; 2 * READER_BUFFER_SIZE];
+        let input = [&[delimiter][..], &long, &[delimiter, delimiter], b"last\r"].concat();
+        let state = AtomicU8::new(READY);
+        reader.feed(&state, &input[..]);
+        assert_eq!(state.load(Ordering::Acquire), NEW);
+        assert_eq!(
+            results.into_inner().unwrap(),
+            [vec![], long, vec![], b"last\r".to_vec()]
+        );
+    }
+}
+
+#[test]
 fn read_channel_polls_for_updates_before_finish() {
     let events = Arc::new(EventBox::<Event>::new());
     let (input, source) = mpsc::channel();
