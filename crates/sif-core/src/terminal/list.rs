@@ -12,6 +12,7 @@ use sif_util::util::{constrain, runes_width_with};
 use sif_util::width::AmbiguousWidth;
 
 use crate::constants::PROGRESS_MIN_DURATION;
+use crate::kernels::list_scrollbar;
 use crate::options::{LayoutType, Options, TRACK_DISABLED};
 use crate::pattern::Pattern;
 use crate::tokenizer::{join_tokens, strip_last_delimiter, tokenize, transform};
@@ -269,16 +270,15 @@ pub(super) fn item_runes<'a>(item: ItemRef<'a>, scratch: &'a mut Vec<char>) -> &
 }
 
 pub(super) fn get_scrollbar(per_line: i32, total: i32, height: i32, offset: i32) -> (i32, i32) {
-    if total == 0 || total * per_line <= height {
-        return (0, 0);
-    }
-    let length = (height * height / (total * per_line)).max(1);
-    let start = if total == height {
-        0
-    } else {
-        (height - length).min((height * per_line - length) * offset / (total * per_line - height))
-    };
-    (length, start)
+    // None of these is negative; a screen and an item in it have at most 65536 lines.
+    let size = |n: i32| n.clamp(0, 0x10000) as u32;
+    let (length, start) = list_scrollbar(
+        size(per_line),
+        total.max(0) as u32,
+        size(height),
+        offset.max(0) as u32,
+    );
+    (length as i32, start as i32)
 }
 
 impl ListCache {
