@@ -1,0 +1,385 @@
+use regex::Regex;
+use sif_core::{
+    AnsiState,
+    ansi::{
+        extract_color as extract, interpret_code, next_ansi_escape_sequence as next,
+        parse_ansi_code as parse,
+    },
+};
+use sif_tui::{Attr, Color};
+
+const BENCH: &str = concat!(
+    "\x1b[38;5;81m\x1b[01;31m\x1b[Kkernel/\x1b[0m\x1b[38:5:81mbpf/",
+    "\x1b[0m\x1b[38:5:81mpreload/\x1b[0m\x1b[38:5:81miterators/",
+    "\x1b[0m\x1b[38:5:149mMakefile\x1b[m\x1b[K\x1b[0m"
+);
+const SEEDS: &[&str] = &[
+    "\x1b[0mhello world",
+    "\x1b[1mhello world",
+    "椙\x1b[1m椙",
+    "椙\x1b[1椙m椙",
+    "\x1b[1mhello \x1b[mw\x1b7o\x1b8r\x1b(Bl\x1b[2@d",
+    "\x1b[1mhello \x1b[Kworld",
+    "hello \x1b[34;45;1mworld",
+    "hello \x1b[34;45;1mwor\x1b[34;45;1mld",
+    "hello \x1b[34;45;1mwor\x1b[0mld",
+    "hello \x1b[34;48;5;233;1mwo\x1b[38;5;161mr\x1b[0ml\x1b[38;5;161md",
+    "hello \x1b[38;5;38;48;5;48;1mwor\x1b[38;5;48;48;5;38ml\x1b[0md",
+    "hello \x1b[32;1mworld",
+    "hello world",
+    "hello \x1b[0;38;5;200;48;5;100mworld",
+    BENCH,
+];
+
+fn oracle() -> Regex {
+    Regex::new(r"(?:\x1b[\\\[()][0-9;:]*[a-zA-Z@]|\x1b\][0-9][;:][[:print:]]+(?:\x1b\\|\x07)|\x1b.|[\x0e\x0f]|.\x08|\n)").unwrap()
+}
+fn check(reg: &Regex, mut s: &str) {
+    loop {
+        let expected = reg.find(s).map(|m| m.range());
+        assert_eq!(next(s.as_bytes()), expected, "{s:?}");
+        let Some(m) = expected else {
+            break;
+        };
+        s = &s[m.end..];
+    }
+}
+
+#[test]
+fn next_ansi_escape_sequence() {
+    let reg = oracle();
+    for s in SEEDS.iter().copied().chain([
+        "\x1b椙",
+        "椙\x08",
+        "\n\x08",
+        "X\x08",
+        "",
+        "\x1b]4;3;rgb:aa/bb/cc\x07 ",
+        "\x1b]4;3;rgb:aa/bb/cc\x1b\\ ",
+    ]) {
+        check(&reg, s);
+    }
+}
+
+fn random(state: &mut u64, n: u32) -> u32 {
+    *state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+    (*state >> 32) as u32 % n
+}
+
+#[test]
+fn next_ansi_escape_sequence_fuzz_modified() {
+    let reg = oracle();
+    let mut state = 1;
+    for text in SEEDS {
+        for _ in 0..=1000 {
+            let mut chars: Vec<_> = text.chars().collect();
+            for _ in 0..=random(&mut state, text.len() as u32) {
+                if chars.is_empty() {
+                    break;
+                }
+                let i = random(&mut state, chars.len() as u32) as usize;
+                match random(&mut state, 4) {
+                    0 => {
+                        chars.remove(i);
+                    }
+                    1 => chars[i] = ['\x0e', '\x0f', '\x1b'][random(&mut state, 3) as usize],
+                    2 => loop {
+                        if let Some(c) = char::from_u32(random(&mut state, 0x10ffff)) {
+                            chars[i] = c;
+                            break;
+                        }
+                    },
+                    _ => {
+                        chars[i] = char::from_u32(random(&mut state, 0x10ffff))
+                            .unwrap_or(char::REPLACEMENT_CHARACTER)
+                    }
+                }
+            }
+            check(&reg, &chars.into_iter().collect::<String>());
+        }
+    }
+}
+
+#[test]
+fn next_ansi_escape_sequence_fuzz_random() {
+    let reg = oracle();
+    let mut state = 1;
+    for _ in 0..100_000 {
+        let len = random(&mut state, 50);
+        let s: String = (0..len)
+            .map(|_| {
+                loop {
+                    if let Some(c) = char::from_u32(random(&mut state, 0x10ffff)) {
+                        break c;
+                    }
+                    if random(&mut state, 10) == 0 {
+                        break char::REPLACEMENT_CHARACTER;
+                    }
+                }
+            })
+            .collect();
+        check(&reg, &s);
+    }
+}
+
+#[test]
+fn extract_color() {
+    let mut state = None;
+    let rgb = (1 << 24) | (180 << 16) | (190 << 8) | 254;
+    let mut check = |reset,
+                     src: &str,
+                     expected: &[(i32, i32, i32, i32, bool)],
+                     last: Option<(i32, i32, Attr)>| {
+        if reset {
+            state = None;
+        }
+        let (out, offsets, next) = extract(src.as_bytes(), state.as_ref(), None);
+        assert_eq!(&*out, b"hello world");
+        assert_eq!(offsets.len(), expected.len());
+        for (o, &(b, e, fg, bg, bold)) in offsets.iter().zip(expected) {
+            assert_eq!(o.offset, [b, e]);
+            assert_eq!(
+                (o.color.fg.0, o.color.bg.0, o.color.attr),
+                (fg, bg, if bold { Attr::BOLD } else { Attr::UNDEFINED })
+            );
+        }
+        if let Some(last) = last {
+            let s = next.as_ref().unwrap();
+            assert_eq!((s.fg.0, s.bg.0, s.attr), last);
+        }
+        state = next;
+    };
+    check(false, "hello world", &[], None);
+    check(true, "\x1b[0mhello world", &[], None);
+    check(true, "\x1b[1mhello world", &[(0, 11, -1, -1, true)], None);
+    check(
+        true,
+        "\x1b[1mhello \x1b[mw\x1b7o\x1b8r\x1b(Bl\x1b[2@d",
+        &[(0, 6, -1, -1, true)],
+        None,
+    );
+    check(
+        true,
+        "\x1b[1mhello \x1b[Kworld",
+        &[(0, 11, -1, -1, true)],
+        None,
+    );
+    check(
+        true,
+        "hello \x1b[34;45;1mworld",
+        &[(6, 11, 4, 5, true)],
+        None,
+    );
+    check(
+        true,
+        "hello \x1b[34;45;1mwor\x1b[34;45;1mld",
+        &[(6, 11, 4, 5, true)],
+        None,
+    );
+    check(
+        true,
+        "hello \x1b[34;45;1mwor\x1b[0mld",
+        &[(6, 9, 4, 5, true)],
+        None,
+    );
+    check(
+        true,
+        "hello \x1b[34;48;5;233;1mwo\x1b[38;5;161mr\x1b[0ml\x1b[38;5;161md",
+        &[
+            (6, 8, 4, 233, true),
+            (8, 9, 161, 233, true),
+            (10, 11, 161, -1, false),
+        ],
+        None,
+    );
+    check(
+        true,
+        "hello \x1b[38;5;38;48;5;48;1mwor\x1b[38;5;48;48;5;38ml\x1b[0md",
+        &[(6, 9, 38, 48, true), (9, 10, 48, 38, true)],
+        None,
+    );
+    check(
+        false,
+        "hello \x1b[32;1mworld",
+        &[(6, 11, 2, -1, true)],
+        Some((2, -1, Attr::BOLD)),
+    );
+    check(
+        false,
+        "hello world",
+        &[(0, 11, 2, -1, true)],
+        Some((2, -1, Attr::BOLD)),
+    );
+    check(
+        false,
+        "hello \x1b[0;38;5;200;48;5;100mworld",
+        &[(0, 6, 2, -1, true), (6, 11, 200, 100, false)],
+        Some((200, 100, Attr::UNDEFINED)),
+    );
+    check(
+        true,
+        "\x1b[1mhello \x1b[22;1;38:2:180:190:254mworld",
+        &[(0, 6, -1, -1, true), (6, 11, rgb, -1, true)],
+        Some((rgb, -1, Attr::BOLD)),
+    );
+    check(
+        false,
+        "\x1b]133;A\x1b\\hello \x1b]133;C\x1b\\world",
+        &[(0, 11, rgb, -1, true)],
+        None,
+    );
+}
+
+#[test]
+fn ansi_code_string_conversion() {
+    let base = AnsiState::default();
+    let blue = AnsiState {
+        fg: Color(4),
+        bg: Color(4),
+        ..base.clone()
+    };
+    let blink = AnsiState {
+        fg: Color(0),
+        bg: Color(0),
+        attr: Attr::BLINK,
+        ..base.clone()
+    };
+    let rev = AnsiState {
+        fg: Color(2),
+        attr: Attr::REVERSE,
+        ..base.clone()
+    };
+    let dim = AnsiState {
+        fg: Color(1),
+        bg: Color(1),
+        attr: Attr::DIM | Attr::ITALIC,
+        lbg: Color(0),
+        ..base.clone()
+    };
+    let ul = AnsiState {
+        fg: Color(1),
+        ul: Color(100),
+        ..base
+    };
+    for (code, prev, expected) in [
+        ("m", None, ""),
+        ("m", Some(&blink), ""),
+        ("0m", Some(&blue), ""),
+        (";m", Some(&blue), ""),
+        (";;m", Some(&blue), ""),
+        ("31m", None, "31;49m"),
+        ("41m", None, "39;41m"),
+        ("92m", None, "92;49m"),
+        ("102m", None, "39;102m"),
+        ("31m", Some(&blue), "31;44m"),
+        ("1;2;31m", Some(&rev), "1;2;7;31;49m"),
+        ("38;5;100;48;5;200m", None, "38;5;100;48;5;200m"),
+        ("38:5:100:48:5:200m", None, "38;5;100;48;5;200m"),
+        ("48;5;100;38;5;200m", None, "38;5;200;48;5;100m"),
+        (
+            "48;5;100;38;2;10;20;30;1m",
+            None,
+            "1;38;2;10;20;30;48;5;100m",
+        ),
+        (
+            "48;5;100;38;2;10;20;30;7m",
+            Some(&dim),
+            "2;3;7;38;2;10;20;30;48;5;100m",
+        ),
+        ("4:3m", None, "4:3;39;49m"),
+        ("4:2m", None, "4:2;39;49m"),
+        ("4:4m", None, "4:4;39;49m"),
+        ("4:5m", None, "4:5;39;49m"),
+        ("4:1m", None, "4;39;49m"),
+        ("4;58;5;100m", None, "4;39;49;58;5;100m"),
+        ("4;58;2;255;0;128m", None, "4;39;49;58;2;255;0;128m"),
+        ("4:3;58;2;255;0;0m", None, "4:3;39;49;58;2;255;0;0m"),
+        ("59m", Some(&ul), "31;49m"),
+    ] {
+        let s = interpret_code(format!("\x1b[{code}").as_bytes(), prev);
+        assert_eq!(
+            s.to_string(),
+            if expected.is_empty() {
+                String::new()
+            } else {
+                format!("\x1b[{expected}")
+            },
+            "{code}"
+        );
+    }
+}
+
+#[test]
+fn parse_ansi_code() {
+    for (input, rest, n, sep) in [
+        ("123", "", 123, None),
+        ("1a", "", -1, None),
+        ("1a;12", "12", -1, Some(b';')),
+        ("12;a", "a", 12, Some(b';')),
+        ("-2", "", -1, None),
+        ("4:3", "3", 4, Some(b':')),
+        ("4:3;31", "3;31", 4, Some(b':')),
+        ("38:2:255:0:0", "2:255:0:0", 38, Some(b':')),
+        ("58:5:200", "5:200", 58, Some(b':')),
+        ("4;38:2:0:0:0", "38:2:0:0:0", 4, Some(b';')),
+    ] {
+        assert_eq!(
+            parse(input.as_bytes()),
+            (n, sep, rest.as_bytes()),
+            "{input}"
+        );
+    }
+}
+
+#[test]
+fn interpret_code_underline_styles() {
+    let s = |code: &str| interpret_code(format!("\x1b[{code}m").as_bytes(), None);
+    assert!(!s("4:0").attr.intersects(Attr::UNDERLINE));
+    assert!(s("4:1").attr.intersects(Attr::UNDERLINE));
+    let curly = s("4:3");
+    assert!(curly.attr.intersects(Attr::UNDERLINE));
+    assert_eq!(curly.attr.underline_style(), Attr::UL_STYLE_CURLY);
+    assert!(!curly.attr.intersects(Attr::ITALIC));
+    let double = s("4:2;31");
+    assert!(double.attr.intersects(Attr::UNDERLINE));
+    assert_eq!(double.fg, Color(1));
+    assert!(!double.attr.intersects(Attr::DIM));
+    assert!(s("4").attr.intersects(Attr::UNDERLINE));
+    let dim = s("4;2");
+    assert!(dim.attr.intersects(Attr::UNDERLINE));
+    assert!(dim.attr.intersects(Attr::DIM));
+}
+
+#[test]
+fn interpret_code_underline_color() {
+    let s = |code| interpret_code(code, None);
+    for code in [&b"\x1b[58:2:255:0:0m"[..], b"\x1b[58:5:200m"] {
+        assert_eq!((s(code).fg, s(code).bg), (Color::DEFAULT, Color::DEFAULT));
+    }
+    let combined = s(b"\x1b[58:2:255:0:0;38:2:0:255:0m");
+    assert_eq!(combined.fg, Color(1 << 24 | 255 << 8));
+    assert_eq!(combined.bg, Color::DEFAULT);
+}
+
+#[test]
+fn interpret_code_hyperlink_control_char() {
+    let link = interpret_code(b"\x1b]8;id=1;https://x.com\x1b\\", None)
+        .url
+        .unwrap();
+    assert_eq!(link.uri, b"https://x.com");
+    assert_eq!(link.params, b"id=1");
+    for code in [
+        &b"\x1b]8;;https://x.com\x18\rFAKE\x1b\\"[..],
+        b"\x1b]8;id=\x1b[5n;https://x.com\x1b\\",
+        "\x1b]8;;https://x.com\u{009b}5n\x07".as_bytes(),
+        b"\x1b]8;;https://x.com\x7f\x07",
+        b"\x1b]8;;https://x.com\x9b5n\x07",
+    ] {
+        assert!(interpret_code(code, None).url.is_none(), "{code:?}");
+    }
+    assert!(
+        interpret_code("\x1b]8;;file:///tmp/파일\x07".as_bytes(), None)
+            .url
+            .is_some()
+    );
+}

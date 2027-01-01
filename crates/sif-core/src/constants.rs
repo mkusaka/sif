@@ -1,6 +1,5 @@
 use std::time::Duration;
 
-
 // Core
 pub const COORDINATOR_DELAY_MAX: Duration = Duration::from_millis(100);
 pub const COORDINATOR_DELAY_STEP: Duration = Duration::from_millis(10);
@@ -47,8 +46,8 @@ pub const MERGER_CACHE_MAX: usize = 100000;
 pub const DEFAULT_HISTORY_MAX: usize = 1000;
 
 // Jump labels
-pub const DEFAULT_JUMP_LABELS: &str = "asdfghjklqwertyuiopzxcvbnm1234567890ASDFGHJKLQWERTYUIOPZXCVBNM`~;:,<.>/?'\"!@#$%^&*()[{]}-_=+";
-
+pub const DEFAULT_JUMP_LABELS: &str =
+    "asdfghjklqwertyuiopzxcvbnm1234567890ASDFGHJKLQWERTYUIOPZXCVBNM`~;:,<.>/?'\"!@#$%^&*()[{]}-_=+";
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, PartialOrd, Ord)]
 pub enum EventType {

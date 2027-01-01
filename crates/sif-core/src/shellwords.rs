@@ -1,6 +1,10 @@
 //! Shell-word parsing, ported from github.com/junegunn/go-shellwords (MIT).
 
-use std::{fmt, io, path::{Path, PathBuf}, process::{Command, ExitStatus}};
+use std::{
+    fmt, io,
+    path::{Path, PathBuf},
+    process::{Command, ExitStatus},
+};
 
 #[derive(Debug)]
 pub enum Error {
@@ -14,14 +18,23 @@ impl fmt::Display for Error {
         match self {
             Self::Invalid => f.write_str("invalid command line string"),
             Self::Io(err) => write!(f, ": {err}"),
-            Self::Exit { status, stderr } => write!(f, "{stderr}: {status}"),
+            Self::Exit { status, stderr } => {
+                if let Some(code) = status.code() {
+                    write!(f, "{stderr}: exit status {code}")
+                } else {
+                    write!(f, "{stderr}: {status}")
+                }
+            }
         }
     }
 }
 
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self { Self::Io(error) => Some(error), _ => None }
+        match self {
+            Self::Io(error) => Some(error),
+            _ => None,
+        }
     }
 }
 
@@ -39,14 +52,39 @@ pub struct Parser<'a> {
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
-enum ArgType { #[default] No, Single, Quoted }
+enum ArgType {
+    #[default]
+    No,
+    Single,
+    Quoted,
+}
 
 impl Parser<'_> {
     fn getenv(&self, name: &str) -> Option<String> {
-        self.getenv.map_or_else(|| std::env::var(name).ok(), |lookup| lookup(name))
+        self.getenv
+            .map_or_else(|| std::env::var(name).ok(), |lookup| lookup(name))
     }
 
-    fn finish_word(&self, args: &mut Vec<String>, buf: &mut String, got: ArgType) -> Result<(), Error> {
+    fn substitute(&self, command: &str, buf: &mut String, syntax_len: usize) -> Result<(), Error> {
+        let output = shell_run(command, &self.dir, &|name| std::env::var(name).ok())?;
+        let start = buf
+            .len()
+            .checked_sub(command.len() + syntax_len)
+            .ok_or(Error::Invalid)?;
+        if !buf.is_char_boundary(start) {
+            return Err(Error::Invalid);
+        }
+        buf.truncate(start);
+        buf.push_str(&output);
+        Ok(())
+    }
+
+    fn finish_word(
+        &self,
+        args: &mut Vec<String>,
+        buf: &mut String,
+        got: ArgType,
+    ) -> Result<(), Error> {
         if got != ArgType::No {
             let word = std::mem::take(buf);
             if self.parse_env {
@@ -67,22 +105,33 @@ impl Parser<'_> {
         let mut args = vec![];
         let mut buf = String::new();
         let mut backtick = String::new();
-        let (mut escaped, mut double, mut single, mut back, mut dollar, mut comment) = (false, false, false, false, false, false);
+        let (mut escaped, mut double, mut single, mut back, mut dollar, mut comment) =
+            (false, false, false, false, false, false);
         let mut got = ArgType::No;
         let mut position = None;
         for (i, r) in line.chars().enumerate() {
             if comment {
-                if r == '\n' { comment = false; }
+                if r == '\n' {
+                    comment = false;
+                }
                 continue;
             }
             if escaped {
-                buf.push(match r { 't' => '\t', 'n' => '\n', _ => r });
+                buf.push(match r {
+                    't' => '\t',
+                    'n' => '\n',
+                    _ => r,
+                });
                 escaped = false;
                 got = ArgType::Single;
                 continue;
             }
             if r == '\\' {
-                if single { buf.push(r); } else { escaped = true; }
+                if single {
+                    buf.push(r);
+                } else {
+                    escaped = true;
+                }
                 continue;
             }
             if matches!(r, ' ' | '\t' | '\r' | '\n') {
@@ -98,37 +147,43 @@ impl Parser<'_> {
             match r {
                 '`' if !single && !double && !dollar => {
                     if self.parse_backtick && back {
-                        let out = shell_run(&backtick, &self.dir, &|name| self.getenv(name))?;
-                        buf.truncate(buf.len() - backtick.len());
-                        buf.push_str(&out);
+                        self.substitute(&backtick, &mut buf, 0)?;
                     }
                     backtick.clear();
                     back = !back;
-                    if self.parse_backtick { continue; }
+                    if self.parse_backtick {
+                        continue;
+                    }
                 }
                 ')' if !single && !double && !back => {
                     if self.parse_backtick && dollar {
-                        let out = shell_run(&backtick, &self.dir, &|name| self.getenv(name))?;
-                        buf.truncate(buf.len() - backtick.len() - 2);
-                        buf.push_str(&out);
+                        self.substitute(&backtick, &mut buf, 2)?;
                     }
                     backtick.clear();
                     dollar = !dollar;
-                    if self.parse_backtick { continue; }
+                    if self.parse_backtick {
+                        continue;
+                    }
                 }
                 '(' if !single && !double && !back => {
-                    if dollar || !buf.ends_with('$') { return Err(Error::Invalid); }
+                    if dollar || !buf.ends_with('$') {
+                        return Err(Error::Invalid);
+                    }
                     dollar = true;
                     buf.push('(');
                     continue;
                 }
                 '"' if !single && !dollar => {
-                    if double { got = ArgType::Quoted; }
+                    if double {
+                        got = ArgType::Quoted;
+                    }
                     double = !double;
                     continue;
                 }
                 '\'' if !double && !dollar => {
-                    if single { got = ArgType::Quoted; }
+                    if single {
+                        got = ArgType::Quoted;
+                    }
                     single = !single;
                     continue;
                 }
@@ -149,24 +204,31 @@ impl Parser<'_> {
             }
             got = ArgType::Single;
             buf.push(r);
-            if back || dollar { backtick.push(r); }
+            if back || dollar {
+                backtick.push(r);
+            }
         }
         self.finish_word(&mut args, &mut buf, got)?;
-        if escaped || single || double || back || dollar { return Err(Error::Invalid); }
+        if escaped || single || double || back || dollar {
+            return Err(Error::Invalid);
+        }
         self.position = position;
         Ok(args)
     }
 
     pub fn parse_with_envs(&mut self, line: &str) -> Result<(Vec<String>, Vec<String>), Error> {
         let mut args = self.parse(line)?;
-        let first_arg = args.iter().position(|arg| arg.bytes().filter(|&b| b == b'=').count() != 1);
+        let first_arg = args
+            .iter()
+            .position(|arg| arg.bytes().filter(|&b| b == b'=').count() != 1);
         let argv = first_arg.map_or_else(Vec::new, |i| args.split_off(i));
         Ok((args, argv))
     }
 }
 
 fn replace_env(getenv: &Getenv<'_>, s: &str) -> String {
-    static NAME_CHAR: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^[\p{L}\p{Nd}_]$").unwrap());
+    static NAME_CHAR: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"^[\p{L}\p{Nd}_]$").unwrap());
     let rs: Vec<char> = s.chars().collect();
     let mut buf = String::new();
     let mut i = 0;
@@ -174,12 +236,17 @@ fn replace_env(getenv: &Getenv<'_>, s: &str) -> String {
         match rs[i] {
             '\\' => {
                 i += 1;
-                let Some(&r) = rs.get(i) else { break; };
+                let Some(&r) = rs.get(i) else {
+                    break;
+                };
                 buf.push(r);
             }
             '$' => {
                 i += 1;
-                if i == rs.len() { buf.push('$'); break; }
+                if i == rs.len() {
+                    buf.push('$');
+                    break;
+                }
                 let braced = rs[i] == '{';
                 i += usize::from(braced);
                 let start = i;
@@ -188,18 +255,26 @@ fn replace_env(getenv: &Getenv<'_>, s: &str) -> String {
                     last = rs[i];
                     if last == '\\' {
                         i += 1;
-                        if i == rs.len() { return s.to_owned(); }
+                        if i == rs.len() {
+                            return s.to_owned();
+                        }
                     } else if !NAME_CHAR.is_match(last.encode_utf8(&mut [0; 4])) {
                         break;
                     }
                     i += 1;
                 }
-                if braced && last != '}' { return s.to_owned(); }
+                if braced && last != '}' {
+                    return s.to_owned();
+                }
                 // Upstream uses rune offsets to slice the original bytes.
                 if i > start {
                     let key = String::from_utf8_lossy(&s.as_bytes()[start..i]);
-                    if let Some(value) = getenv(&key) { buf.push_str(&value); }
-                    if !braced { i -= 1; }
+                    if let Some(value) = getenv(&key) {
+                        buf.push_str(&value);
+                    }
+                    if !braced {
+                        i -= 1;
+                    }
                 } else if !braced {
                     buf.push_str(&String::from_utf8_lossy(&s.as_bytes()[start..]));
                 }
@@ -212,19 +287,30 @@ fn replace_env(getenv: &Getenv<'_>, s: &str) -> String {
 }
 
 fn shell_run(line: &str, dir: &Path, getenv: &Getenv<'_>) -> Result<String, Error> {
-    let (var, default, flag) = if cfg!(windows) { ("COMSPEC", "cmd", "/c") } else { ("SHELL", "/bin/sh", "-c") };
+    let (var, default, flag) = if cfg!(windows) {
+        ("COMSPEC", "cmd", "/c")
+    } else {
+        ("SHELL", "/bin/sh", "-c")
+    };
     let shell = getenv(var).filter(|s| !s.is_empty());
     let mut cmd = Command::new(shell.as_deref().unwrap_or(default));
     cmd.args([flag, line]);
-    if !dir.as_os_str().is_empty() { cmd.current_dir(dir); }
+    if !dir.as_os_str().is_empty() {
+        cmd.current_dir(dir);
+    }
     let out = cmd.output().map_err(Error::Io)?;
     if !out.status.success() {
-        return Err(Error::Exit { status: out.status, stderr: String::from_utf8_lossy(&out.stderr).into_owned() });
+        return Err(Error::Exit {
+            status: out.status,
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+        });
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
-pub fn parse(line: &str) -> Result<Vec<String>, Error> { Parser::default().parse(line) }
+pub fn parse(line: &str) -> Result<Vec<String>, Error> {
+    Parser::default().parse(line)
+}
 
 pub fn parse_with_envs(line: &str) -> Result<(Vec<String>, Vec<String>), Error> {
     Parser::default().parse_with_envs(line)
