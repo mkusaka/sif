@@ -1832,6 +1832,8 @@ impl State {
     }
 
     pub fn print_prompt(&mut self) {
+        #[cfg(feature = "profiling")]
+        let _span = sif_util::trace::span("render_prompt");
         if self.input.inputless {
             return;
         }
@@ -2163,6 +2165,8 @@ impl State {
     }
 
     pub fn print_header(&mut self, delimiter: &Delimiter) {
+        #[cfg(feature = "profiling")]
+        let _span = sif_util::trace::span("render_header");
         if !self.sections.header_visible {
             return;
         }
@@ -2247,6 +2251,8 @@ impl State {
     }
 
     pub fn print_footer(&mut self, delimiter: &Delimiter) {
+        #[cfg(feature = "profiling")]
+        let _span = sif_util::trace::span("render_footer");
         if self.sections.footer.is_empty() {
             return;
         }
@@ -2296,6 +2302,8 @@ impl State {
     }
 
     pub fn print_list(&mut self, delimiter: &Delimiter) {
+        #[cfg(feature = "profiling")]
+        let _span = sif_util::trace::span("render_list");
         let held = self.list_held();
         if held {
             let Some(last) = &mut self.last_list else {
@@ -2407,6 +2415,8 @@ impl State {
 
 impl LockedState<'_> {
     pub fn print_info(&mut self) {
+        #[cfg(feature = "profiling")]
+        let _span = sif_util::trace::span("render_info");
         if self.input.inputless {
             return;
         }

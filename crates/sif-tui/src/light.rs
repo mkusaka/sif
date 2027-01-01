@@ -68,7 +68,12 @@ impl Shared {
     }
     fn write_raw(&self, bytes: &[u8]) {
         if let Some(out) = self.output.lock().unwrap().as_mut() {
-            let _ = out.writer.write_all(bytes);
+            let result = sif_util::trace_measure!("write_tty", out.writer.write_all(bytes));
+            #[cfg(feature = "profiling")]
+            if result.is_ok() {
+                sif_util::trace::count("bytes_written", bytes.len());
+            }
+            let _ = result;
         }
     }
 }
@@ -219,6 +224,8 @@ impl LightRenderer {
         if self.queued.is_empty() {
             return;
         }
+        #[cfg(feature = "profiling")]
+        let _span = sif_util::trace::span("flush");
         self.set_sgr(RESET);
         // Use synchronized updates so cooperating terminals apply the whole frame at once.
         if self.show_cursor {
@@ -231,7 +238,12 @@ impl LightRenderer {
         self.queued.copy_within(..len, PREFIX.len());
         self.queued[..PREFIX.len()].copy_from_slice(PREFIX);
         if let Some(out) = self.shared.output.lock().unwrap().as_mut() {
-            let _ = out.writer.write_all(&self.queued);
+            let result = sif_util::trace_measure!("write_tty", out.writer.write_all(&self.queued));
+            #[cfg(feature = "profiling")]
+            if result.is_ok() {
+                sif_util::trace::count("bytes_written", self.queued.len());
+            }
+            let _ = result;
             (out.y, out.x) = (self.y, self.x);
         }
         self.queued.clear();

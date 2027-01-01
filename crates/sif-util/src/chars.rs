@@ -14,7 +14,7 @@ use crate::kernels::{continuation_bits, trim_right_end, trimmed_len};
 #[derive(Clone, Debug)]
 enum Text {
     Bytes(Box<[u8]>),
-    SharedAscii(AsciiSlice),
+    SharedAscii(ByteSpan),
     Runes(Box<[char]>),
     Invalid(Box<InvalidText>),
 }
@@ -51,36 +51,98 @@ impl<'a> TextArena<'a> {
         let Ok(end) = u32::try_from(range.end) else {
             return to_chars(bytes);
         };
-        let backing = self.backing.get_or_init(|| Arc::new(self.input.to_vec()));
         Chars::new(
-            Text::SharedAscii(AsciiSlice {
-                arena: Arc::clone(backing),
+            Text::SharedAscii(ByteSpan {
+                arena: self.backing(),
                 start: range.start as u32,
                 end,
             }),
             false,
         )
     }
+
+    /// Retain a record byte for byte, regardless of UTF-8 validity.
+    pub fn raw(&self, range: Range<usize>) -> ByteSlice {
+        let bytes = &self.input[range.clone()];
+        if let Ok(end) = u32::try_from(range.end)
+            && end < u32::MAX
+        {
+            return ByteSlice(ByteSpan {
+                arena: self.backing(),
+                start: range.start as u32,
+                end,
+            });
+        }
+        ByteSlice::from(bytes)
+    }
+
+    fn backing(&self) -> Arc<Vec<u8>> {
+        Arc::clone(self.backing.get_or_init(|| Arc::new(self.input.to_vec())))
+    }
+}
+
+/// An immutable record or a span within a shared input block.
+#[derive(Clone)]
+pub struct ByteSlice(ByteSpan);
+
+impl From<&[u8]> for ByteSlice {
+    fn from(bytes: &[u8]) -> Self {
+        Self(ByteSpan {
+            arena: Arc::new(bytes.to_vec()),
+            start: 0,
+            end: u32::try_from(bytes.len()).unwrap_or(u32::MAX),
+        })
+    }
+}
+
+impl ByteSlice {
+    /// Copy only this record rather than retaining unrelated input bytes.
+    pub fn detached(&self) -> Self {
+        if self.0.start == 0 && self.len() == self.0.arena.len() {
+            self.clone()
+        } else {
+            Self::from(&**self)
+        }
+    }
+}
+
+impl std::ops::Deref for ByteSlice {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        // A sentinel allows standalone records longer than a u32 offset.
+        if self.0.end == u32::MAX {
+            &self.0.arena
+        } else {
+            self.0.bytes()
+        }
+    }
+}
+
+impl fmt::Debug for ByteSlice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("ByteSlice").field(&&**self).finish()
+    }
 }
 
 #[derive(Clone)]
-struct AsciiSlice {
+struct ByteSpan {
     // A thin Arc and two u32 offsets fit in the payload of Text::Bytes.
     arena: Arc<Vec<u8>>,
     start: u32,
     end: u32,
 }
 
-impl AsciiSlice {
+impl ByteSpan {
     #[inline]
     fn bytes(&self) -> &[u8] {
         &self.arena[self.start as usize..self.end as usize]
     }
 }
 
-impl fmt::Debug for AsciiSlice {
+impl fmt::Debug for ByteSpan {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("AsciiSlice").field(&self.bytes()).finish()
+        f.debug_tuple("ByteSpan").field(&self.bytes()).finish()
     }
 }
 
@@ -233,6 +295,17 @@ impl Chars {
         }
     }
 
+    /// Copy text without retaining unrelated bytes in its input block.
+    pub fn detached_copy(&self) -> Self {
+        if let Text::SharedAscii(bytes) = &self.text {
+            let mut result = Self::new(Text::Bytes(bytes.bytes().into()), false);
+            result.index = self.index;
+            result
+        } else {
+            self.uncached_copy()
+        }
+    }
+
     pub fn is_bytes(&self) -> bool {
         matches!(self.text, Text::Bytes(_) | Text::SharedAscii(_))
     }
@@ -242,6 +315,15 @@ impl Chars {
             Text::Bytes(bytes) => Some(bytes),
             Text::SharedAscii(slice) => Some(slice.bytes()),
             _ => None,
+        }
+    }
+
+    /// The shared ASCII buffer and record offsets, if this text is a view of a batch.
+    pub fn ascii_span(&self) -> Option<(&[u8], Range<u32>)> {
+        if let Text::SharedAscii(span) = &self.text {
+            Some((&span.arena, span.start..span.end))
+        } else {
+            None
         }
     }
 

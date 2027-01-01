@@ -10,6 +10,10 @@ repository.workspace = true
 [lints]
 workspace = true
 
+[features]
+bench-internals = []
+profiling = ["sif-util/profiling"]
+
 [dev-dependencies]
 proptest = { version = "1", default-features = false, features = ["std"] }
 

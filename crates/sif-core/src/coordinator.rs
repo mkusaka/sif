@@ -40,12 +40,15 @@ pub fn run_interactive(mut opts: Options, native_pane: &NativePaneEnv) -> io::Re
     };
     let events = Arc::new(CoordinatorEvents::new());
     let initial = opts.extract_reload_on_start();
-    let terminal = Terminal::new(
-        &opts,
-        Arc::clone(&events),
-        Arc::new(Executor::new(&opts.with_shell)),
-        printer,
-        native_pane,
+    let terminal = sif_util::trace_measure!(
+        "startup_construct_terminal",
+        Terminal::new(
+            &opts,
+            Arc::clone(&events),
+            Arc::new(Executor::new(&opts.with_shell)),
+            printer,
+            native_pane,
+        )
     )?;
     let (command, env, current_files) = if initial.is_empty() {
         (std::ffi::OsString::new(), None, Vec::new())
@@ -76,12 +79,21 @@ pub fn run_interactive(mut opts: Options, native_pane: &NativePaneEnv) -> io::Re
             true
         }) as Pusher
     };
-    let reader = Arc::new(Reader::new(
+    let batch = {
+        let ingestion = Arc::clone(&ingestion);
+        Box::new(move |bytes: &[u8], delim| {
+            let Ingestion { builder, chunks } = &mut *ingestion.lock().unwrap();
+            builder.push_block(chunks, bytes, delim);
+            true
+        }) as BatchPusher
+    };
+    let reader = Arc::new(Reader::with_batch(
         pusher,
         Arc::clone(&events),
         Executor::new(&opts.with_shell),
         opts.read_zero,
         true,
+        Some(batch),
     ));
     let (ready, started) = mpsc::sync_channel(0);
     let input = opts.input.take();
@@ -272,6 +284,7 @@ fn remap_snapshot(snapshot: &mut ChunkSnapshot, builder: &mut ItemBuilder) {
 }
 
 type Pusher = Box<dyn Fn(&[u8]) -> bool + Sync + Send>;
+type BatchPusher = Box<dyn Fn(&[u8], u8) -> bool + Sync + Send>;
 
 /// Shared between ingestion and snapshot publication; the matcher only reads immutable chunks.
 struct Ingestion {
@@ -283,7 +296,7 @@ struct Coordinator<'a> {
     opts: &'a Options,
     terminal: Terminal,
     events: Arc<CoordinatorEvents>,
-    reader: Arc<Reader<Pusher, SearchRequest>>,
+    reader: Arc<Reader<Pusher, SearchRequest, BatchPusher>>,
     matcher: Matcher,
     ingestion: Arc<Mutex<Ingestion>>,
     snapshot: ChunkSnapshot,
@@ -375,6 +388,8 @@ impl Coordinator<'_> {
     }
 
     fn pattern_builder(&mut self, query: &[char]) -> Arc<Pattern> {
+        #[cfg(feature = "profiling")]
+        let _span = sif_util::trace::span("pattern_build");
         let query = query.iter().collect::<String>();
         self.pattern_cache
             .build(&query, &self.pattern_opts, &self.chunk_cache)
@@ -463,6 +478,8 @@ impl Coordinator<'_> {
     }
 
     fn take_snapshot(&mut self) -> ChunkSnapshot {
+        #[cfg(feature = "profiling")]
+        let _span = sif_util::trace::span("snapshot");
         let (snapshot, changed) = self
             .ingestion
             .lock()
@@ -568,6 +585,8 @@ impl Coordinator<'_> {
             self.snapshot_revision.bump_minor();
         }
         if let Some(spec) = with_nth {
+            #[cfg(feature = "profiling")]
+            let _span = sif_util::trace::span("rebuild_with_nth");
             self.matcher.cancel_scan();
             let keep_snapshot = self.use_snapshot || request.command.is_some();
             let same_input = self.snapshot_revision.compatible(self.input_revision);
@@ -627,6 +646,8 @@ impl Coordinator<'_> {
     }
 
     fn handle_result(&mut self, result: MatchResult) -> Option<i32> {
+        #[cfg(feature = "profiling")]
+        let _span = sif_util::trace::span("publish");
         let merger = result.merger.as_ref()?;
         if self.deferred {
             let count = merger.len();

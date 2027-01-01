@@ -705,7 +705,7 @@ pub(super) fn block_wait(shared: &Shared, state: &mut State, pending: &[Invocati
 
 impl Terminal {
     pub fn input(&self) -> (bool, Vec<char>) {
-        let state = self.0.state.lock().unwrap();
+        let state = sif_util::trace_measure!("wait_state", self.0.state.lock().unwrap());
         let (paused, input) = state.search_input();
         (paused, input.to_vec())
     }
@@ -731,7 +731,7 @@ impl Terminal {
         final_: bool,
         failed_command: Option<std::ffi::OsString>,
     ) {
-        let mut state = self.0.state.lock().unwrap();
+        let mut state = sif_util::trace_measure!("wait_state", self.0.state.lock().unwrap());
         state.info.count = count;
         if self.0.config.has_load_actions && state.info.reading && final_ {
             state.search.trigger_load = true;
@@ -776,7 +776,7 @@ impl Terminal {
             return;
         };
         let shared = &self.0;
-        let mut guard = shared.state.lock().unwrap();
+        let mut guard = sif_util::trace_measure!("wait_state", shared.state.lock().unwrap());
         let state = &mut *guard;
         let wait_was_blocked = state.wait.blocked;
         let mut wake_up = false;
@@ -968,7 +968,11 @@ impl Terminal {
                 shared.channels.send(LoopEvent::Internal(kind.as_event()));
             }
         };
-        if !state.info.reading {
+        // ReadFin can clear the spinner before an older partial match arrives.
+        // Do not run cardinality bindings on that snapshot (a preview action
+        // would otherwise remain visible even after the final result).
+        let complete = final_ && !state.info.reading;
+        if complete {
             match state.list.result_merger.len() {
                 0 => {
                     send_if_bound(EventType::Zero);
@@ -983,13 +987,19 @@ impl Terminal {
         }
         if shared.config.has_result_actions {
             send_if_bound(EventType::Result);
-            if !state.info.reading {
+            if complete {
                 send_if_bound(EventType::ResultFinal);
             }
         }
         let update_list = !state.list_held() && !state.search.pending_req_list;
         let update_prompt =
             track_was_blocked && !state.tracking.blocked || wait_was_blocked && !state.wait.blocked;
+        #[cfg(feature = "profiling")]
+        sif_util::trace::instant(if final_ {
+            "result_final"
+        } else {
+            "result_partial"
+        });
         drop(guard);
         if wake_up {
             shared.channels.send(LoopEvent::Wake);

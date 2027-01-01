@@ -11,10 +11,9 @@ repository.workspace = true
 workspace = true
 
 [features]
+bench-internals = ["sif-tui/bench-internals"]
 fuzzing = []
-
-[dev-dependencies]
-proptest = { version = "1", default-features = false, features = ["std"] }
+profiling = ["sif-util/profiling", "sif-tui/profiling", "sif-algo/profiling"]
 
 [dependencies]
 sif-util.workspace = true
@@ -26,3 +25,12 @@ regex = "1"
 rustix = { version = "1.1", features = ["fs", "process"] }
 signal-hook = "0.4"
 unicode-normalization = "0.1"
+
+[dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }
+criterion = { version = "0.8", default-features = false }
+
+[[bench]]
+name = "kernels"
+harness = false
+required-features = ["bench-internals"]

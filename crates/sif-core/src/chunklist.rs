@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -11,10 +12,19 @@ pub type Chunks = Arc<[Arc<Chunk>]>;
 pub struct Chunk {
     items: Vec<Item>,
     retired: AtomicBool,
+    ascii_runs: OnceLock<Box<[AsciiRun]>>,
     tokens: OnceLock<Mutex<Option<(Revision, TokenSlots)>>>,
 }
 
 pub(crate) type TokenSlots = Arc<[OnceLock<Vec<Token>>]>;
+
+#[derive(Debug)]
+pub(crate) struct AsciiRun {
+    pub first_item: usize,
+    pub bounds: Range<usize>,
+    // One end offset per record; the next starts just past the delimiter.
+    pub ends: Box<[u32]>,
+}
 
 impl Chunk {
     pub(crate) fn token_slots(&self, revision: Revision) -> TokenSlots {
@@ -35,6 +45,42 @@ impl Chunk {
             items,
             ..Self::default()
         }
+    }
+
+    pub(crate) fn ascii_runs(&self) -> &[AsciiRun] {
+        self.ascii_runs.get_or_init(|| {
+            let mut items = self.items.iter().enumerate().peekable();
+            let mut runs = Vec::new();
+            while let Some((first_item, first)) = items.next() {
+                let Some((bytes, first)) = first.text.ascii_span() else {
+                    continue;
+                };
+                let (mut end, mut len) = (first.end, 1);
+                while let Some(&(_, next)) = items.peek()
+                    && let Some((next_bytes, range)) = next.text.ascii_span()
+                    && std::ptr::eq(bytes, next_bytes)
+                    && end.checked_add(1) == Some(range.start)
+                {
+                    items.next();
+                    end = range.end;
+                    len += 1;
+                }
+                // The batch search is for short records: on long records the
+                // extra pass costs more than restarting the per-record search.
+                if len >= 16 && (end - first.start) as usize / len <= 128 {
+                    let ends = self.items[first_item..first_item + len]
+                        .iter()
+                        .map(|item| item.text.ascii_span().unwrap().1.end)
+                        .collect();
+                    runs.push(AsciiRun {
+                        first_item,
+                        bounds: first.start as usize..end as usize,
+                        ends,
+                    });
+                }
+            }
+            runs.into()
+        })
     }
 
     pub fn items(&self) -> &[Item] {
@@ -110,7 +156,7 @@ impl ChunkSnapshot {
         self.pinned.len() + count_items(&self.chunks)
     }
     pub fn header(&self, n: usize) -> Vec<Item> {
-        self.items().take(n).map(Item::uncached_copy).collect()
+        self.items().take(n).map(Item::detached_copy).collect()
     }
     pub fn body(&self, n: usize) -> Chunks {
         let skip = n.saturating_sub(self.pinned.len());
@@ -228,7 +274,7 @@ impl<B> ChunkList<B> {
                 .flat_map(|c| c.items())
                 .chain(&self.filling)
                 .take(n.min(remaining_headers))
-                .map(Item::uncached_copy),
+                .map(Item::detached_copy),
         );
         while n != 0 {
             let Some(first) = self.chunks.pop_front() else {

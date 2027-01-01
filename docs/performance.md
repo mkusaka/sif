@@ -15,8 +15,9 @@ scripts/bench.sh "$FZF" "$SIF" --corpus mixed --threads 10
 `benches/filter.py` generates deterministic ASCII paths, mixed Unicode paths,
 prose, CJK and long lines. Each invocation measures ingestion once and repeated
 cold-cache scans (`--bench`). The script alternates launch order, checks item and
-match counts, averages the per-process scan means and reports the best observed
-scan and ingestion times. These are filter workloads, not interactive latency.
+match counts, and reports the median of per-process scan means and the best
+observed scan and ingestion times. The round-one tables below predate the
+switch from mean to median. These are filter workloads, not interactive latency.
 Use `--input "$CORPUS"` to substitute an existing corpus. Use full differential
 checks, not benchmark counts, to verify ordering and stdout.
 
@@ -61,11 +62,11 @@ scripts/bench.sh "$BASE" "$SIF" --corpus mixed --query fzm --query zzzz --rounds
 | Reject foldable rune misses before filling the first DP row | Generated mixed paths, `fzm` scan, 2 threads | 57.35 / 54.26 | 37.82 / 36.55 |
 | Same prefilter | Generated mixed paths, `zzzz` scan, 2 threads | 41.57 / 40.64 | 23.54 / 22.99 |
 
-The arena applies to collected filter input (including `--bench`), not to the
-interactive reader or streaming `--no-sort` path. Colored or transformed input
-still goes through the record builder; non-ASCII records keep their decoded
-representation. No change to the scoring scope or tie-breaking was needed for
-the folded prefilter.
+At the end of round one, the arena applied to collected filter input
+(including `--bench`), not to the interactive reader or streaming `--no-sort`
+path. Colored or transformed input still went through the record builder;
+non-ASCII records kept their decoded representation. No change to the scoring
+scope or tie-breaking was needed for the folded prefilter.
 
 ## Final results on generated corpora
 
@@ -99,7 +100,7 @@ of the same kinds of workload; it is not the same input.
 | `a` | 20.75 / 14.84 | 12.14 / 11.47 | 87.16 / 85.55 | 77.03 / 76.42 |
 | `src 'main !lib` | 51.04 / 49.15 | 18.28 / 17.79 | 87.33 / 86.47 | 77.16 / 76.83 |
 
-### Experiments not retained
+### Round-one experiments not retained
 
 - A 16-byte NEON/SSE2 window reused across several pattern letters. This did
   not beat the existing `memchr` implementation consistently. For ASCII
@@ -112,3 +113,290 @@ of the same kinds of workload; it is not the same input.
   mixed `fzm` from 37.85 / 36.43 to 36.78 / 35.91 ms, but CJK `fzm`
   from 4.15 / 3.84 to 4.18 / 3.98 ms. The small, mixed effect did not justify
   the more complex search loop.
+
+## Round two
+
+Use `scripts/profile.sh CORPUS QUERY THREADS` to build with line tables and
+print the hottest samply functions and source lines. Set `SAMPLY` if the
+executable is not on `PATH`, `PROFILE_TOOLCHAIN=1.101.0` for the release
+compiler, or `PROFILE_BIN` to reuse a build. On macOS the report uses `atos`;
+when moving an executable, keep its dSYM alongside it.
+
+### Interactive input
+
+```sh
+scripts/bench.sh --corpus paths --rows 10000000 --generate target/paths-10m
+python3 benches/interactive.py target/paths-10m 10000000 "$BASE" "$SIF" "$FZF"
+```
+
+Apple Silicon, Rust 1.101.0. Figures are **median / minimum** from interleaved
+launches. First list is the first nonempty count on the PTY; full list is the
+screen with the final count, not source EOF. The mixed corpus had 62% ASCII
+records and was repeated ten times for 10M. This compares the reader rollout
+before later matcher changes.
+
+| Corpus / process | First list (ms) | Full list (ms) | Peak RSS (MiB) |
+| --- | ---: | ---: | ---: |
+| Mixed 1M / before | 37.0 / 31.5 | 126.0 / 105.4 | 152.0 / 151.9 |
+| Mixed 1M / arena | 42.5 / 39.2 | 111.9 / 98.6 | 163.6 / 163.5 |
+| Mixed 1M / fzf | 31.8 / 30.9 | 126.4 / 124.9 | 168.1 / 168.0 |
+| Mixed 10M / before | 44.8 / 37.2 | 1068.8 / 1056.3 | 1482.4 / 1482.4 |
+| Mixed 10M / arena | 43.1 / 42.7 | 865.8 / 864.9 | 1600.9 / 1600.8 |
+| Mixed 10M / fzf | 33.1 / 31.1 | 989.6 / 986.3 | 1599.7 / 1599.6 |
+| ASCII 10M / before | 43.0 / 29.1 | 546.8 / 515.0 | 1078.5 / 1078.4 |
+| ASCII 10M / arena | 41.9 / 38.8 | 280.2 / 260.3 | 1026.6 / 1026.5 |
+| ASCII 10M / fzf | 32.9 / 32.3 | 486.2 / 479.8 | 1030.5 / 1030.2 |
+
+First draw did not improve consistently. Read events are coalesced, and a
+snapshot can now wait for a read block rather than one record. In a heavily
+loaded follow-up the mixed 10M median was 1903 ms versus fzf's 1536 ms, but
+the minima were 1009 and 1365 ms respectively; the ranking is not robust.
+
+Complete pipe and command-output blocks share storage, including unchanged
+ANSI text and raw `--with-nth` input. Rewritten colored/transformed text,
+decoded runes, walker results and boundary-spanning records may still allocate
+individually. Headers detach from the arena, and tail drops release arenas
+when neither live items nor old snapshots use them. Mixed blocks can retain
+raw Unicode spans alongside their decoded forms, explaining the 119 MiB RSS
+increase over the Rust baseline. On the mixed profile, `to_chars` and the
+per-record callback fell from 9.3% and 7.3% of CPU weight to below 0.5% each.
+
+### Matching
+
+Two-thread stable release scans, median / minimum, in milliseconds:
+
+| Corpus / query | Before | After |
+| --- | ---: | ---: |
+| Paths / `p` | 10.14 / 7.44 | 8.23 / 5.83 |
+| Paths / `zzzz` | 14.79 / 12.27 | 11.77 / 9.10 |
+| Paths / `fzm` | 37.23 / 31.54 | 34.92 / 29.27 |
+| Paths / `a` | 36.01 / 28.04 | 35.26 / 29.07 |
+| Mixed / `fzm` | 43.86 / 35.25 | 42.72 / 35.80 |
+| Mixed / `zzzz` | 27.01 / 22.54 | 29.15 / 23.68 |
+| Mixed / `a` | 62.12 / 50.82 | 65.58 / 51.57 |
+| Prose / `qbf` | 8.03 / 5.74 | 7.15 / 5.19 |
+| CJK / `東京` | 9.23 / 6.14 | 8.59 / 5.98 |
+| Long / `fzm` | 116.45 / 106.15 | 84.15 / 77.23 |
+| Long / `zzzz` | 104.88 / 96.88 | 77.32 / 67.44 |
+
+Short consecutive ASCII spans amortize `memchr` startup across records.
+Cold scans build span indexes, even when mixed input has few useful spans.
+Dense probes, long lines and cached candidates go straight to scoring.
+The ASCII `zzzz` byte-search and subsequence leaves fell from 77.2% to
+under 1%, replaced by the candidate pass (82.3%). For `p`, forward search
+fell from 43.8% to 6.9%, and the candidate pass took 44.8%.
+
+The V2 fill zips aligned slices for inputs, diagonals and destinations. Its
+best-score update is specialized out of interior rows; the dynamic first-bonus
+lookup remains checked. On long `fzm`, V2 took 97.2% of CPU weight before and
+95.6% including the final-row kernel after, with a shorter scan. The empty
+query still bypasses scoring; merge and radix sort are unchanged.
+
+On ASCII paths, `zzzz` at 1, 2 and 10 threads took 20.84 / 17.43,
+11.60 / 9.06 and 8.19 / 4.24 ms; fzf took 36.48 / 30.80, 20.40 / 15.59
+and 13.88 / 6.60 ms. The ten-thread spread was large. Typing `f`, `fz`, `fzm`
+on 1M paths with two threads took 33.3 / 26.8, 36.7 / 26.5 and 27.1 / 24.1 ms
+versus 26.2 / 21.9, 34.8 / 26.2 and 30.5 / 28.5 ms before, and 56.2 / 39.3,
+49.0 / 33.9 and 34.3 / 30.3 ms in fzf. The first uncached key pays indexing;
+the last can reuse `fz` candidates. To reproduce:
+
+```sh
+scripts/bench.sh --corpus paths --generate target/paths
+python3 benches/interactive.py target/paths 1000000 "$BASE" "$SIF" "$FZF" \
+    --flag=--threads=2 --step f:676531 --step z:332495 --step m:145226
+```
+
+### Round-two experiments not retained
+
+- An eight-byte arithmetic case-pair scan regressed the ASCII `zzzz` minimum
+  from 12.10 to 14.54 ms and `p` from 7.13 to 9.52 ms. Kept `memchr`.
+- Without the density probe the arena scan regressed dense ASCII `a` from
+  26.96 to 43.66 ms minimum. Long runs also need the short-line cutoff.
+- Iterating only set candidate bits improved `zzzz` but worsened `p`
+  minimum in two reruns (5.70 to 6.21 and 5.77 to 6.20 ms, two threads).
+- Packing only ASCII records added a classification/copy pass. Mixed `fzm`
+  ingestion minimum went from 88.64 to 104.69 ms and CJK `東京` from 20.85 to
+  31.37 ms. Kept the single-copy mixed arena.
+
+## Interactive performance
+
+Run from the checkout root. Set `FZF` to the reference release executable,
+`SIF` to the release executable under test, and `TRACE_SIF` to a separate build
+with `--features profiling`. Use the same toolchain for compared Rust releases.
+
+| Question | Command |
+| --- | --- |
+| What scenarios exist? | `scripts/bench-interactive.py --list` |
+| When do the first items and the completed list appear? How much CPU and resident memory did the finder use? | `scripts/bench-interactive.py "$FZF" "$SIF" --scenario load --jsonl target/load.jsonl` |
+| How does ingestion scale beyond 1M records? | `scripts/bench-interactive.py "$FZF" "$SIF" --scenario load/plain --size 10000000` |
+| How does the real directory walker scale? | `scripts/bench-interactive.py "$FZF" "$SIF" --scenario load/walker --walker-size 1000000` |
+| When is each query result visible (loaded list, incremental/backtrack/paste/switch, different search modes, and while reading)? | `scripts/bench-interactive.py "$FZF" "$SIF" --scenario search` |
+| What do cursor motions, page motions, resize, multi-selection, preview, Unicode rewrap, reload, field changes, and accept cost? | `scripts/bench-interactive.py "$FZF" "$SIF" --scenario ui` |
+| When does `--filter --no-sort` emit its first record and finish draining? | `scripts/bench-interactive.py "$FZF" "$SIF" --scenario filter/stream` |
+| What is the empty-list startup cost? What does the driver itself cost? | `scripts/bench-interactive.py "$FZF" "$SIF" --scenario startup --calibrate` |
+| What does an idle finder cost? | `scripts/bench-pty.py "$FZF" "$SIF" --services` |
+| Where do finder threads spend time during an interactive scenario? | `SIF_TRACE=target/search.json scripts/bench-interactive.py "$TRACE_SIF" --scenario search/fuzzy --runs 1` |
+| Which phases dominate? Which key took longest? | `scripts/trace-summary.py target/search.json` (or open the JSON in Perfetto) |
+| Which instructions are on CPU? | `PROFILE_BIN="$SIF" scripts/profile.sh --interactive search/fuzzy --size 1000000` |
+| Can I use Instruments on macOS? | `PROFILE_SAMPLER=xctrace PROFILE_BIN="$SIF" scripts/profile.sh --interactive search/fuzzy --size 1000000` |
+| How fast is one kernel in isolation? | `cargo +ohm bench -j2 -p sif-core --features bench-internals --bench kernels -- matcher` (omit `matcher` for all kernels) |
+| Do all the kernel fixtures run once? | `cargo +ohm bench -j2 --profile dev -p sif-core --features bench-internals --bench kernels -- --test` |
+
+### Measurement details
+
+- No options means the entire scenario suite. Options can select concrete
+  names or groups, repeatedly. The table reports per-binary median, nearest-rank
+  p95, minimum and median ratio to the first executable. `--jsonl FILE` also
+  saves individual trials in run order; `--jsonl -` emits just JSON on stdout.
+  Latencies and cumulative CPU are milliseconds; resident memory is MiB.
+- Each trial starts a fresh process. Alternate order between repetitions and
+  keep corpora and walk trees in the same fixture directory for both binaries.
+  Walk loads default to 100k files; increase `--walker-size` explicitly when
+  disk/inode cost is acceptable. File/command loads and streaming default to
+  100k and 1M records; `--large` adds 10M. Search/UI default to 100k except
+  toggle-all and accept-many (1M). Use `--threads` for the same explicit worker
+  limit, or omit it to compare each finder's defaults. No corpus generation
+  time is included. The timings reflect warm filesystem caches, not a
+  controlled cold disk.
+- The PTY handles terminal queries, sends real key/resize events, and drains
+  the rendered bytes. It waits for the closing synchronized-update sequence
+  after the relevant marker. Final search markers require the expected count,
+  a stopped reader and no progress percentage. Each step has a distinct count
+  from the previous one, or a distinct render witness for interface actions.
+  For typing during ingestion a gated pipe holds back the remainder until the
+  first queried snapshot renders. Preview startup includes the child process
+  and checks a visible line; preview scroll checks a newly exposed line.
+- Finder resource measurements exclude feeder/command/preview children. For
+  childless cases, `wait4` gives the finder's CPU and RSS high-water mark through
+  teardown. In cases with finder-owned children it would aggregate their CPU
+  and RSS, so the driver samples the live finder: Linux `VmHWM` and self CPU;
+  macOS current RSS every 10 ms or so (a sampled lower bound on the peak) and
+  self CPU converted from Mach ticks. Profiler launch wrappers are excluded
+  from resource reporting. Compare measurements with the same configuration.
+- The trivial raw-mode calibrator measures both one-byte echo and detection of
+  a synchronized frame about 2.4 KiB in size. Very small UI results can be
+  comparable to this overhead; repeat before attributing a regression. The
+  p95 of five observations is the maximum, not a precise tail estimate.
+- Use Criterion for the kernel suite: batching excludes fixture resets and
+  setup for the consuming ordering kernels; it supplies warmup, distributions
+  and regression comparisons without a custom timer. The opt-in, doc-hidden
+  `bench-internals` adapters feed framed bytes to the real key parser and
+  render real list rows into `io::sink()` without starting a terminal loop.
+
+### Traces and sampling
+
+```sh
+CARGO_TARGET_DIR=target/profile-trace cargo +1.101.0 build --release -j2 --features profiling
+TRACE_SIF=target/profile-trace/release/sif
+SIF_TRACE=target/search.json scripts/bench-interactive.py "$TRACE_SIF" --scenario search/no-sort --runs 1
+scripts/trace-summary.py target/search.json
+```
+
+`SIF_TRACE` is read only by a `profiling` build. Use a different path for each
+trial: the file is replaced on each launch, finalized on graceful exit, and
+not guaranteed on a crash, `SIGKILL`, or replacement via `become`. Trace data
+contains phase names, counters, timestamps and synthetic thread IDs, not input
+text. Spans are wall times; `thread-ms` sums spans, `wall-ms` unions their
+intervals. Nested spans (including flush and tty write) overlap and must not be
+added. Per-key entries start at input decode, not at the external PTY write.
+For query keys the report looks for a final publish and following flush; a
+burst can coalesce or cancel work, so keys may have no completed frame. The
+outside-in harness remains the completion and latency oracle.
+
+Each producer builds local event batches; IPC and JSON serialization do not
+run per record. The scan counters use worker-local totals, emitted once per
+worker scan, not a timestamp per match attempt. `candidates_scored` counts
+records ranked, not DP cells or every term invocation. `prefilter_rejected`
+counts observed early fuzzy rejections (a record can be tried against more
+than one term); cache-empty chunk masks and whole-result cache hits are
+reported separately. Input that is split and built in the same loop has a
+combined span; the batch path additionally reports block-boundary splitting
+and item building. The walker span covers traversal and item construction.
+
+For sampling, build with `--profile bench` (line tables) or omit `PROFILE_BIN`
+to have the driver do so. Samply launches in the PTY and can record the whole
+scenario, including startup/ingestion. Instruments attaches by PID and the
+harness waits for its readiness notification before driving actions on the
+live finder. Use samply launch for spawn-to-load profiling. Set `PROFILE_DIR`
+to a fresh output directory for each capture. Sampling and trace runs are for
+attribution, not comparison with unprofiled wall-time runs.
+
+To check exclusion from normal builds (use the same profile and toolchain):
+
+```sh
+export CARGO_TARGET_DIR=target/performance/exclusion
+cargo +1.101.0 build --release -j2
+cp "$CARGO_TARGET_DIR/release/sif" "$CARGO_TARGET_DIR/sif-default"
+cargo +1.101.0 build --release -j2 --no-default-features
+cmp "$CARGO_TARGET_DIR/sif-default" "$CARGO_TARGET_DIR/release/sif"
+! nm "$CARGO_TARGET_DIR/sif-default" | grep -E 'sif_util.*trace|ScanCounters'
+! strings "$CARGO_TARGET_DIR/sif-default" | grep -F SIF_TRACE
+nm "$TRACE_SIF" | grep 'sif_util.*trace' | head
+```
+
+On the Apple Silicon run below, both release builds were byte-identical
+(3,397,344 bytes). Neither contained trace symbols or the `SIF_TRACE` string;
+setting the environment variable did not create a file. The feature build
+emitted trace symbols and produced JSON consumed by the summary script.
+
+### Outside-in baseline
+
+Apple Silicon, Rust 1.101.0, reference fzf from the revision in
+[the porting guide](porting.md). Five interleaved trials per scenario on the
+synthetic fixtures, with the toolchain/worker machine shared. Values are
+medians, `fzf / sif`; the script also prints the p95 and minimum. The initial
+calibration was 0.029 ms for an echo and 0.085 ms for a synthetic frame; the
+corresponding p95 values were 3.359 and 4.277 ms. A quieter repeat measured
+0.013 / 0.042 ms (median) and 0.060 / 0.379 ms (p95). Treat sub-millisecond
+samples and the busy-machine tails accordingly.
+
+| Workload | First list (ms) | Full count (ms) | Finder CPU (ms) | Peak RSS (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| Plain, 100k | 36.28 / 23.47 | 44.04 / 23.56 | 13.53 / 8.49 | 17.95 / 13.03 |
+| Plain, 1M | 37.81 / 46.46 | 87.67 / 46.51 | 81.02 / 40.35 | 103.25 / 98.20 |
+| ANSI, 1M | 43.38 / 56.19 | 407.59 / 286.57 | 501.91 / 231.89 | 210.11 / 172.75 |
+| `--with-nth`, 1M | 36.98 / 60.42 | 608.29 / 408.37 | 587.28 / 307.37 | 239.25 / 134.39 |
+| `--nth`, 1M | 36.89 / 45.93 | 95.32 / 52.06 | 72.16 / 39.75 | 103.11 / 98.17 |
+| `--read0`, 1M | 39.33 / 52.32 | 78.57 / 52.60 | 72.60 / 39.78 | 103.20 / 98.20 |
+| `--tail`, 1M | 40.05 / 39.14 | 93.20 / 47.14 | 74.43 / 34.41 | 98.66 / 51.41 |
+| `--header-lines`, 1M | 32.66 / 40.74 | 111.65 / 52.41 | 79.20 / 38.49 | 103.16 / 98.25 |
+| `--tac`, 1M | 94.19 / 48.26 | 94.34 / 48.83 | 78.68 / 38.83 | 103.16 / 98.22 |
+| Command, 1M (live sampling) | 48.19 / 44.58 | 250.68 / 110.70 | 90.03 / 40.74 | 103.36 / 98.19 |
+| Walker, 100k files | 57.42 / 59.03 | 87.49 / 91.85 | 170.73 / 154.45 | 25.47 / 16.86 |
+| Plain, 10M (one opt-in pair) | 35.48 / 57.33 | 688.33 / 493.99 | 565.47 / 340.66 | 953.06 / 949.33 |
+
+| Workload | Median ms, fzf / sif |
+| --- | ---: |
+| Empty startup | 22.28 / 17.07 |
+| Fuzzy, final character `q` | 2.27 / 4.75 |
+| Exact, final character `q` | 4.05 / 5.18 |
+| Multi-term, final term | 2.50 / 2.59 |
+| Path / history schemes, second character | 2.76 / 4.22; 2.14 / 3.29 |
+| No-sort, second character | 2.26 / 4.24 |
+| Backspace from `zxq` | 0.47 / 0.55 |
+| Paste `zxq` / switch to `vyk` | 4.85 / 4.88; 1.51 / 2.67 |
+| Type while loading, partial / final | 11.64 / 14.13; 238.73 / 197.12 |
+| Scroll / page down / page up | 0.13 / 0.09; 0.49 / 0.28; 0.33 / 0.22 |
+| Resize / Unicode rewrap | 1.48 / 0.48; 6.47 / 2.29 |
+| Preview start / page | 14.34 / 13.90; 0.35 / 0.29 |
+| Reload / change-with-nth | 49.60 / 31.15; 40.22 / 23.99 |
+| Toggle all / accept all, 1M | 188.74 / 183.29; 3026.92 / 3101.63 |
+| Streaming filter, 1M, first output / drain | 7.79 / 7.61; 334.16 / 256.49 |
+
+### Three slow spots on repeat
+
+The comparison above is intentionally unprofiled. The slowest search cases
+varied, so the search measurements were repeated with nine interleaved trials
+and `--with-nth` with five. These are the three worst distinct scenarios in
+that repeat. Trace measurements come from separate `SIF_TRACE` trials and
+locate work on the Rust side, not the reason for fzf's timing.
+
+| Scenario | Repeat median, fzf / sif | Trace evidence |
+| --- | ---: | --- |
+| Loaded fuzzy search, second character, 100k | 2.08 / 3.63 ms (1.75×) | The `x` result took 4.23 ms from decode to flush in the trace: 3.54 ms scanning, 0.21 ms sorting and 0.25 ms in the relevant render batches. |
+| Switch to unrelated `vyk`, 100k | 2.63 / 4.45 ms (1.69×) | From the paste commit to the result flush, 3.16 of 3.50 ms was worker scan. The switch back to `zx` hit the whole-result cache (98 chunks avoided). |
+| First list with `--with-nth`, 1M | 38.15 / 60.74 ms (1.59×) | One trace had 29.31 ms in terminal initialization, a 10.08 ms snapshot before the first list render, and 22.58 ms in that frame's flush. Block building totalled 292.71 ms over the load; the full count still completed sooner than fzf's. These spans overlap. |
+
+The initially slower `q` step in fuzzy search reversed in the repeat
+(3.00 / 2.63 ms). The no-sort `x` step narrowed to 3.41 / 4.38 ms. Neither
+initial ratio on its own is a stable regression estimate.

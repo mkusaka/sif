@@ -267,6 +267,83 @@ impl PatternCache {
     }
 }
 
+// Skip whole runs of records that cannot contain the query's first byte. Searching
+// the arena instead of a single slice at a time avoids restarting memchr for
+// every record. The rest of the query must fit before that record's delimiter.
+fn ascii_batch_candidates(chunk: &Chunk, term: &Term) -> Option<ChunkBitmap> {
+    let (&head, tail) = term.text.split_first()?;
+    if !term.text.iter().all(char::is_ascii) {
+        return None;
+    }
+    let runs = chunk.ascii_runs();
+    if runs.is_empty() {
+        return None;
+    }
+    let query = |c: char| {
+        let byte = c as u8;
+        let other = if term.case_sensitive {
+            byte
+        } else {
+            byte.to_ascii_uppercase()
+        };
+        (byte, other)
+    };
+    let (a, b) = query(head);
+    let repeated = tail.iter().all(|&c| c == head);
+    let mut candidates = [u64::MAX; crate::chunklist::CHUNK_SIZE.div_ceil(64)];
+    let mut filtered = false;
+    for run in runs {
+        let (arena, _) = chunk.items()[run.first_item].text.ascii_span().unwrap();
+        let base = run.bounds.start;
+        let bytes = &arena[run.bounds.clone()];
+        // Dense queries would redo most forward scans in the scorer. Check a
+        // small prefix only; a run that is skipped still goes through scoring.
+        if !repeated || tail.is_empty() {
+            let sample = &bytes[..bytes.len().min(256)];
+            if sample.len() < 128 || memchr::memchr2_iter(a, b, sample).nth(3).is_some() {
+                continue;
+            }
+        }
+        filtered = true;
+        let mut hits = memchr::memchr2_iter(a, b, bytes);
+        let mut hit = hits.next();
+        let mut start = 0;
+        for (index, &end) in (run.first_item..).zip(&run.ends) {
+            let end = end as usize - base;
+            while hit.is_some_and(|hit| hit < start) {
+                hit = hits.next();
+            }
+            let passes = if repeated {
+                hit.is_some_and(|hit| hit < end)
+                    && tail.iter().all(|_| {
+                        hit = hits.next();
+                        hit.is_some_and(|hit| hit < end)
+                    })
+            } else {
+                hit.is_some_and(|hit| {
+                    hit < end && {
+                        let mut rest = &bytes[hit + 1..end];
+                        tail.iter().all(|&c| {
+                            let (a, b) = query(c);
+                            if let Some(next) = memchr::memchr2(a, b, rest) {
+                                rest = &rest[next + 1..];
+                                true
+                            } else {
+                                false
+                            }
+                        })
+                    }
+                })
+            };
+            if !passes {
+                candidates[index / 64] &= !(1u64 << (index % 64));
+            }
+            start = end + 1;
+        }
+    }
+    filtered.then_some(candidates)
+}
+
 impl Pattern {
     pub fn new(query: &str, options: PatternOptions, cache: Arc<ChunkCache>) -> Self {
         let (text, basic, term_sets, sortable, cacheable, cache_key) = if options.extended {
@@ -498,6 +575,12 @@ impl Pattern {
             .then(|| self.cache.lookup(chunk, key))
             .flatten()
             .or_else(|| self.cache.search(chunk, key));
+        #[cfg(feature = "profiling")]
+        if cached.is_some_and(|bits| bits.iter().all(|&word| word == 0)) {
+            slab.scan_counters.chunks_skipped_by_cache += 1;
+        } else {
+            slab.scan_counters.chunks_scanned += 1;
+        }
         let mut bitmap = ChunkBitmap::default();
         let start = out.len();
         let tokens =
@@ -513,6 +596,19 @@ impl Pattern {
         } else {
             None
         };
+        let cached = cached.or_else(|| {
+            let term = direct?;
+            let candidates = ascii_batch_candidates(chunk, term);
+            #[cfg(feature = "profiling")]
+            if let Some(words) = candidates {
+                // The bitmap leaves unused and unfiltered bits set.
+                slab.scan_counters.prefilter_rejected += words
+                    .iter()
+                    .map(|bits| bits.count_zeros() as usize)
+                    .sum::<usize>();
+            }
+            candidates
+        });
         for (i, item) in chunk.items().iter().enumerate() {
             if i % 64 == 0 && cancelled() {
                 return;
@@ -563,6 +659,10 @@ impl Pattern {
                 item: i as u32,
                 points: bounds.points(item, score, &self.options.criteria),
             });
+        }
+        #[cfg(feature = "profiling")]
+        {
+            slab.scan_counters.candidates_scored += out.len() - start;
         }
         if self.cacheable && !cancelled() {
             self.cache.add(chunk, key, bitmap, out.len() - start);

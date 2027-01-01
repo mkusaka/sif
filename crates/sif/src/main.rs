@@ -39,6 +39,8 @@ fn print_man_page() {
 }
 
 fn run() -> Result<i32, String> {
+    #[cfg(feature = "profiling")]
+    let options_span = sif_util::trace::span("startup_parse_options");
     let args: Vec<_> = std::env::args_os()
         .map(|arg| {
             let mut text = String::new();
@@ -53,6 +55,8 @@ fn run() -> Result<i32, String> {
         })
         .collect();
     let mut opts = parse_options(true, args.get(1..).unwrap_or_default())?;
+    #[cfg(feature = "profiling")]
+    drop(options_span);
     macro_rules! print_shell {
         ($shell:literal) => {
             print_script(
@@ -99,7 +103,11 @@ fn run() -> Result<i32, String> {
             return run_zellij(&args, &mut opts).map_err(|err| err.to_string());
         }
     }
+    #[cfg(feature = "profiling")]
+    let options_span = sif_util::trace::span("startup_post_process_options");
     post_process_options(&mut opts);
+    #[cfg(feature = "profiling")]
+    drop(options_span);
     if opts.print_sep == "\0" {
         // Stdout's line writer doesn't flush for NUL-delimited records.
         opts.printer = Box::new(|line| {
@@ -121,6 +129,14 @@ fn run() -> Result<i32, String> {
 }
 
 fn main() -> ExitCode {
+    #[cfg(feature = "profiling")]
+    let trace = match sif_util::trace::Session::from_env() {
+        Ok(trace) => trace,
+        Err(err) => {
+            eprintln!("SIF_TRACE: {err}");
+            return ExitCode::from(EXIT_ERROR as u8);
+        }
+    };
     let code = match run() {
         Ok(code) => code,
         Err(err) => {
@@ -128,5 +144,12 @@ fn main() -> ExitCode {
             EXIT_ERROR
         }
     };
+    #[cfg(feature = "profiling")]
+    if let Some(trace) = trace
+        && let Err(err) = trace.finish()
+    {
+        eprintln!("SIF_TRACE: {err}");
+        return ExitCode::from(EXIT_ERROR as u8);
+    }
     ExitCode::from(code as u8)
 }

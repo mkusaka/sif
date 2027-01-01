@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     io::{self, Write},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -7,7 +8,7 @@ use std::{
 use sif_algo::Scheme;
 use sif_tui::{Attr, Color, EventType};
 use sif_util::{
-    chars::{Chars, TextArena, to_chars},
+    chars::{ByteSlice, Chars, TextArena, to_chars},
     eventbox::EventBox,
     slab::make_slab,
     util_unix::Executor,
@@ -52,9 +53,9 @@ impl ItemBuilder {
         }
     }
 
-    fn process(&mut self, bytes: &[u8]) -> (Chars, Vec<AnsiOffset>) {
+    fn process<'a>(&mut self, bytes: &'a [u8]) -> (Cow<'a, [u8]>, Vec<AnsiOffset>) {
         if !self.ansi {
-            return (to_chars(bytes), Vec::new());
+            return (Cow::Borrowed(bytes), Vec::new());
         }
         self.previous_state = self.state.take();
         let (text, mut offsets, mut state) =
@@ -71,7 +72,7 @@ impl ItemBuilder {
             state.lbg = Color::DEFAULT;
         }
         self.state = state;
-        (to_chars(text), offsets)
+        (text, offsets)
     }
 
     pub(crate) fn set_transform(&mut self, with_nth: Option<NthTransform>) {
@@ -82,18 +83,23 @@ impl ItemBuilder {
     pub(crate) fn rebuild(&mut self, item: &Item) -> Item {
         self.index = item.index();
         if let Some(raw) = &item.orig_text {
-            self.build_with_original(raw, Some(Arc::clone(raw)))
+            self.build_with_original(raw, Some(raw.clone()), None::<fn() -> Chars>)
         } else {
             self.build(&item.text.to_bytes())
         }
     }
 
     pub fn build(&mut self, bytes: &[u8]) -> Item {
-        let orig_text = self.keep_original.then(|| Arc::from(bytes));
-        self.build_with_original(bytes, orig_text)
+        let orig_text = self.keep_original.then(|| ByteSlice::from(bytes));
+        self.build_with_original(bytes, orig_text, None::<fn() -> Chars>)
     }
 
-    fn build_with_original(&mut self, bytes: &[u8], orig_text: Option<Arc<[u8]>>) -> Item {
+    fn build_with_original(
+        &mut self,
+        bytes: &[u8],
+        orig_text: Option<ByteSlice>,
+        arena_view: Option<impl FnOnce() -> Chars>,
+    ) -> Item {
         let (mut text, offsets) = if let Some(transform) = &self.with_nth {
             let mut tokens = tokenize_decoded_fields(bytes, &self.delimiter);
             if self.ansi && tokens.len() > 1 {
@@ -112,7 +118,8 @@ impl ItemBuilder {
                 }
             }
             let transformed = transform(&tokens, self.index);
-            let (mut text, offsets) = self.process(&transformed);
+            let (text, offsets) = self.process(&transformed);
+            let mut text = to_chars(text);
             let end = offsets
                 .iter()
                 .filter(|a| a.color.bg.0 >= 0)
@@ -122,7 +129,13 @@ impl ItemBuilder {
             text.trim_trailing_whitespaces(end);
             (text, offsets)
         } else {
-            self.process(bytes)
+            let (text, offsets) = self.process(bytes);
+            // When ANSI left the record unchanged, reuse the input block.
+            let text = match (text, arena_view) {
+                (Cow::Borrowed(_), Some(view)) => view(),
+                (text, _) => to_chars(text),
+            };
+            (text, offsets)
         };
         self.set_index(&mut text);
         Item {
@@ -137,26 +150,38 @@ impl ItemBuilder {
         self.index = self.index.wrapping_add(1);
     }
 
-    fn push_block(&mut self, list: &mut ChunkList<()>, bytes: &[u8], delim: u8) {
-        let arena = (!self.ansi && !self.keep_original).then(|| TextArena::new(bytes));
+    pub(crate) fn push_block(&mut self, list: &mut ChunkList<()>, bytes: &[u8], delim: u8) {
+        let arena = TextArena::new(bytes);
         let mut start = 0;
-        for end in memchr::memchr_iter(delim, bytes) {
-            let item = if let Some(arena) = &arena {
+        if !self.ansi && !self.keep_original {
+            for end in memchr::memchr_iter(delim, bytes) {
                 let mut text = arena.view(start..end);
                 self.set_index(&mut text);
-                Item {
+                list.push_built_item(Item {
                     text,
                     orig_text: None,
                     colors: None,
-                }
-            } else {
-                self.build(&bytes[start..end])
-            };
-            list.push_built_item(item);
-            start = end + 1;
+                });
+                start = end + 1;
+            }
+        } else {
+            for end in memchr::memchr_iter(delim, bytes) {
+                let original = self.keep_original.then(|| arena.raw(start..end));
+                let item = self.build_with_original(
+                    &bytes[start..end],
+                    original,
+                    Some(|| arena.view(start..end)),
+                );
+                list.push_built_item(item);
+                start = end + 1;
+            }
         }
     }
 }
+
+#[cfg(test)]
+#[path = "filter_tests.rs"]
+mod tests;
 
 fn output_item(item: &Item, opts: &OutputOptions, print: &mut dyn FnMut(&[u8])) {
     // Go keeps the raw input only for --with-nth; otherwise it encodes the

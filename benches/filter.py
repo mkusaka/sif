@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import random
 import re
-from statistics import mean
+from statistics import median
 import subprocess
 from tempfile import TemporaryDirectory
 
@@ -96,7 +96,7 @@ def main():
     if len(args.binaries) != 2:
         parser.error('expected two binaries (or --generate)')
     binaries = [str(Path(binary).resolve(strict=True)) for binary in args.binaries]
-    print('corpus / query / binary | scan avg / min (ms) | ingestion avg / min (ms) | matches',
+    print('corpus / query / binary | scan median / min (ms) | ingestion median / min (ms) | matches',
           flush=True)
     # Keep temporary benchmark data in the worktree, not in the system temp dir.
     with TemporaryDirectory(prefix='bench-', dir=Path(__file__).resolve().parent.parent / 'target') as tmp:
@@ -117,8 +117,8 @@ def main():
                         samples[b].append(metrics)
                 for label, series in zip(('first', 'second'), samples):
                     averages, minima, ingestion = zip(*series)
-                    print(f'{corpus} / {query!r} / {label} | {mean(averages):.2f} / {min(minima):.2f}'
-                          f' | {mean(ingestion):.2f} / {min(ingestion):.2f} '
+                    print(f'{corpus} / {query!r} / {label} | {median(averages):.2f} / {min(minima):.2f}'
+                          f' | {median(ingestion):.2f} / {min(ingestion):.2f} '
                           f'| {expected[1]}/{expected[0]}', flush=True)
             if not args.input:
                 source.unlink()

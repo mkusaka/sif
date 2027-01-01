@@ -111,6 +111,24 @@ Corpus and crashing inputs go to `fuzz/corpus/` and `fuzz/artifacts/`; replay a
 crash by passing its path after the target and keep minimized reproductions as
 Rust regression tests. Do not commit arbitrary generated corpora.
 
+## LLVM IR checks
+
+The `sif-algo` `kernel_ir` target uses the dev-only `ir-assert` dependency
+against the real kernel bodies. To run the ignored tests with the same compiler
+as the dedicated CI job:
+
+```sh
+# ir-assert's nested build must keep its build directory under its target directory.
+(
+    unset CARGO_BUILD_BUILD_DIR
+    CARGO_BUILD_JOBS=2 cargo +1.101.0 test -j2 -p sif-algo --locked --test kernel_ir -- --ignored
+)
+```
+
+Tests check absence of panic paths, calls and allocas. Both orientations of the
+index kernel and their hand-written equivalents must be branch-free. The
+assertions do not pin instruction counts or rely on unsafe in the library.
+
 ## Mutation testing
 
 Install `cargo-mutants` 27.1.0. Use two workers, limit the compiler build jobs,

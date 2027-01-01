@@ -8,12 +8,13 @@ import fcntl
 import os
 from pathlib import Path
 import pty
-import select
 import statistics
 import struct
 import sys
 import termios
 import time
+
+from bench_pty import Screen, mach_milliseconds_per_tick
 
 
 if sys.platform == 'darwin':
@@ -23,7 +24,9 @@ if sys.platform == 'darwin':
                 'user', 'system', 'idle', 'interrupt', 'pageins', 'wired',
                 'resident', 'footprint', 'start', 'exit')]
 
-    proc_rusage = ctypes.CDLL('/usr/lib/libSystem.B.dylib', use_errno=True).proc_pid_rusage
+    lib = ctypes.CDLL('/usr/lib/libSystem.B.dylib', use_errno=True)
+    cpu_ms_per_tick = mach_milliseconds_per_tick(lib)
+    proc_rusage = lib.proc_pid_rusage
     proc_rusage.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.POINTER(Rusage)]
     proc_rusage.restype = ctypes.c_int
 
@@ -32,7 +35,7 @@ if sys.platform == 'darwin':
         if proc_rusage(pid, 0, ctypes.byref(usage)) != 0:
             code = ctypes.get_errno()
             raise OSError(code, os.strerror(code))
-        return (usage.idle, usage.interrupt, (usage.user + usage.system) / 1e6)
+        return (usage.idle, usage.interrupt, (usage.user + usage.system) * cpu_ms_per_tick)
 
     activity_names = ('package-idle wakes/s', 'interrupt wakes/s', 'CPU ms/s')
 elif sys.platform.startswith('linux'):
@@ -53,42 +56,6 @@ elif sys.platform.startswith('linux'):
     activity_names = ('context switches/s (wake proxy)', 'CPU ms/s')
 else:
     sys.exit('Idle activity sampling is supported on Linux and macOS only.')
-
-
-class Screen:
-    reports = ((b'\x1b[6n', b'\x1b[1;1R'), (b'\x1b[?2004$p', b'\x1b[?2004;2$y'))
-
-    def __init__(self, fd):
-        self.fd = fd
-        self.tail = b''
-
-    def read(self, timeout):
-        if not select.select([self.fd], [], [], timeout)[0]:
-            return b''
-        data = os.read(self.fd, 65536)
-        if not data:
-            raise EOFError('finder exited before drawing the expected frame')
-        for request, reply in self.reports:
-            count = (self.tail + data).count(request) - self.tail.count(request)
-            for _ in range(count):
-                os.write(self.fd, reply)
-        self.tail = (self.tail + data)[-8:]
-        return data
-
-    def until(self, marker, timeout=5):
-        deadline = time.monotonic() + timeout
-        tail = b''
-        while (remaining := deadline - time.monotonic()) > 0:
-            data = self.read(remaining)
-            if marker in tail + data:
-                return time.perf_counter()
-            tail = (tail + data)[-(len(marker) - 1):]
-        raise TimeoutError(f'finder did not draw {marker!r}')
-
-    def drain_for(self, seconds):
-        deadline = time.monotonic() + seconds
-        while (remaining := deadline - time.monotonic()) > 0:
-            self.read(remaining)
 
 
 def sample(binary, idle_seconds, keys, services):

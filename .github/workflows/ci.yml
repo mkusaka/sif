@@ -46,6 +46,20 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --locked
 
+  kernel-ir:
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    env:
+      CARGO_BUILD_JOBS: 2
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.101.0 --profile minimal
+      - run: cargo +1.101.0 test -j2 -p sif-algo --locked --test kernel_ir -- --ignored
+
   msrv:
     runs-on: ubuntu-24.04
     steps:
@@ -55,6 +69,26 @@ jobs:
       - run: rustup toolchain install 1.96 --profile minimal && rustup default 1.96
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --workspace --locked
+
+  performance-smoke:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run one iteration of each kernel
+        run: cargo bench --locked --profile dev -p sif-core --features bench-internals --bench kernels -- --test
+      - name: Exercise the PTY, filter, and trace tools
+        run: |
+          cargo build --locked --features profiling
+          python3 scripts/bench-interactive.py target/debug/sif --runs 1 --size 128 --walker-size 128 --calibrate --jsonl target/performance-smoke.jsonl
+          SIF_TRACE=target/trace-smoke.json python3 scripts/bench-interactive.py target/debug/sif --scenario search/fuzzy --runs 1 --size 2048 --threads 2
+          scripts/trace-summary.py target/trace-smoke.json --require read --require scan_worker --require result_final --require bytes_written
+          bash -n scripts/profile.sh
+          bash -n scripts/profile-pty.sh
+          python3 scripts/profile-summary.py --help >/dev/null
 
   integration:
     runs-on: ubuntu-24.04

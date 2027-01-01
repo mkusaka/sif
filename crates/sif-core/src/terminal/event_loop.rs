@@ -325,10 +325,13 @@ impl Terminal {
             .unwrap()
             .take()
             .expect("terminal input not started");
-        let init = shared.start_signals().and_then(|signals| {
-            shared.init_terminal(items, &mut input)?;
-            Ok(signals)
-        });
+        let init = sif_util::trace_measure!(
+            "startup_initialize_terminal",
+            shared.start_signals().and_then(|signals| {
+                shared.init_terminal(items, &mut input)?;
+                Ok(signals)
+            })
+        );
         let _signals = match init {
             Ok(signals) => signals,
             Err(err) => {
@@ -443,6 +446,8 @@ impl Shared {
         while barrier.recv().is_ok() && self.running.load(Ordering::Acquire) {
             // Shutdown must be able to release this read even without a server.
             let event = input.get_char(true);
+            #[cfg(feature = "profiling")]
+            sif_util::trace::instant("key_decoded");
             if !self.running.load(Ordering::Acquire)
                 || self.channels.inbox.send(LoopEvent::Key(event)).is_err()
             {
@@ -485,6 +490,7 @@ impl Shared {
     }
 
     fn start_signals(self: &Arc<Self>) -> io::Result<SignalWorker> {
+        let interrupt = super::interrupt::InterruptLatch::register(Arc::clone(self))?;
         let mut signals = Signals::new([SIGINT, SIGTERM, SIGHUP])?;
         if !self
             .state
@@ -501,7 +507,9 @@ impl Shared {
         let worker = thread::spawn(move || {
             for signal in signals.forever() {
                 let req = match signal {
-                    SIGINT if shared.executing.load(Ordering::Acquire) => continue,
+                    // The child might already have exited by the time this
+                    // worker is scheduled. Use the state at signal delivery.
+                    SIGINT if !interrupt.take() => continue,
                     SIGWINCH => Req::Resize,
                     SIGCONT => Req::Reinit,
                     _ => Req::Quit,
@@ -515,6 +523,8 @@ impl Shared {
 
 impl LockedState<'_> {
     fn render_batch(&mut self, requests: Events<ReqEvent>) -> Option<i32> {
+        #[cfg(feature = "profiling")]
+        let _span = sif_util::trace::span("render_batch");
         let shared = self.shared;
         let config = &shared.config;
         let (mut info, mut header, mut footer) = (false, false, false);
@@ -706,12 +716,14 @@ impl LockedState<'_> {
     }
 
     fn render_exit(&mut self, request: Req) -> i32 {
+        #[cfg(feature = "profiling")]
+        let _span = sif_util::trace::span("terminal_exit");
         self.listener.take();
         self.close_tui();
         let config = &self.shared.config;
         let code = match request {
             Req::Close => {
-                if self.output(config) {
+                if sif_util::trace_measure!("accept_output", self.output(config)) {
                     EXIT_OK
                 } else {
                     EXIT_NO_MATCH
@@ -1480,6 +1492,8 @@ impl<'a> EventLoop<'a> {
             && !self.query_changed
             && self.previous_query.input != self.accepted_input
         {
+            #[cfg(feature = "profiling")]
+            sif_util::trace::instant("query_change");
             self.query_changed = true;
             self.changed = true;
             let actions = self.actions_for(EventType::Change.into());

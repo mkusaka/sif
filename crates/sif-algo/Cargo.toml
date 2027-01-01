@@ -10,9 +10,13 @@ repository.workspace = true
 [lints]
 workspace = true
 
+[features]
+profiling = ["sif-util/profiling"]
+
 [dependencies]
 sif-util.workspace = true
 memchr = "2"
 
 [dev-dependencies]
+ir-assert = "=0.1.2"
 proptest = { version = "1", default-features = false, features = ["std"] }

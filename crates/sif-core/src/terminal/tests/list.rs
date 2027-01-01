@@ -129,6 +129,25 @@ fn load_waits_for_the_complete_snapshot() {
 }
 
 #[test]
+fn completed_result_bindings_ignore_partial_snapshots_after_read_fin() {
+    for (binding, rows) in [("zero", &[][..]), ("one", &[b"one".as_slice()][..])] {
+        for binding in [binding, "result-final"] {
+            let opts = crate::options::parse_options(
+                false,
+                &[format!("--bind={binding}:preview(echo complete)")],
+            )
+            .unwrap();
+            let term = super::super::test_terminal(opts);
+            term.update_count(2, true, None);
+            publish(&term, Revision::default(), false, rows);
+            assert!(!term.0.state.lock().unwrap().search.pending_req_list);
+            publish(&term, Revision::default(), true, rows);
+            assert!(term.0.state.lock().unwrap().search.pending_req_list);
+        }
+    }
+}
+
+#[test]
 fn wait_keeps_pending_actions_until_the_final_result() {
     use crate::actions::{Action, ActionType};
 
