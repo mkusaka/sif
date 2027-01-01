@@ -66,11 +66,14 @@ def main():
         print(f"{100 * count / total:5.1f}%  {name}  [{lib}]")
 
     binary = args.binary.name
-    hot_pcs = [(pc, name, count) for (lib, pc, name), count in addresses.most_common() if lib == binary][:20]
+    hot_pcs = [(pc, name, count) for (lib, pc, name), count in addresses.most_common() if lib == binary][:200]
     locations = source_locations(args.binary, [pc for pc, _, _ in hot_pcs])
-    print(f"\nHottest PCs in {binary} (including inlined source locations where available)")
+    by_line = Counter()
     for pc, name, count in hot_pcs:
-        print(f"{100 * count / total:5.1f}%  {pc:#x}  {locations.get(pc, name)}")
+        by_line[locations.get(pc, f"{name} at {pc:#x}")] += count
+    print(f"\nHottest lines in {binary} (including inlined locations among its top 200 PCs)")
+    for line, count in by_line.most_common(20):
+        print(f"{100 * count / total:5.1f}%  {line}")
 
 
 if __name__ == "__main__":

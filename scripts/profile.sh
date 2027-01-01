@@ -11,9 +11,11 @@ query=${2-fzm}
 threads=${3-2}
 out=${PROFILE_DIR:-"$root/target/profile"}
 mkdir -p "$out"
+out=$(cd "$out" && pwd)
 binary=${PROFILE_BIN:-}
 if [[ -z "$binary" ]]; then
-  (cd "$root" && CARGO_TARGET_DIR="$out/build" cargo +"${PROFILE_TOOLCHAIN:-ohm}" build --profile bench -j2)
+  (cd "$root" && CARGO_TARGET_DIR="$out/build" CARGO_BUILD_BUILD_DIR="$out/build" \
+    cargo +"${PROFILE_TOOLCHAIN:-ohm}" build --profile bench --locked -j2)
   binary="$out/build/release/sif"
 fi
 "${SAMPLY:-samply}" record --save-only --unstable-presymbolicate -o "$out/profile.json" -- \

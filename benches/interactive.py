@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare first rendered input, fully loaded screen, and peak RSS in a PTY."""
+"""Compare first list, full list, optional incremental queries, and peak RSS in a PTY."""
 
 import argparse
 import errno
@@ -20,7 +20,7 @@ COUNT = re.compile(rb"(?<![\d/])([\d,]+)/([\d,]+)(?![\d/])")
 RUBOUT = b"\x03"
 
 
-def measure(command, corpus, expected, flags):
+def measure(command, corpus, expected, flags, steps=()):
     with open(corpus, "rb") as source:
         started = time.monotonic()
         pid, terminal = pty.fork()
@@ -37,6 +37,8 @@ def measure(command, corpus, expected, flags):
             finally:
                 os._exit(127)
     first = loaded = None
+    redraws = []
+    typed_at = None
     pending = b""
     diagnostic = b""
     sent = ended = False
@@ -66,13 +68,24 @@ def measure(command, corpus, expected, flags):
                 pending += data
                 for match in COUNT.finditer(pending):
                     found, total = (int(n.replace(b",", b"")) for n in match.groups())
-                    if found > 0 and total <= expected:
-                        first = first or now
-                    if total == expected and found > 0:
+                    if loaded is None:
+                        if found > 0 and total <= expected:
+                            first = first or now
+                        if found != expected or total != expected:
+                            continue
                         loaded = now
+                    elif total == expected and found == steps[len(redraws)][1]:
+                        redraws.append((time.monotonic() - typed_at) * 1000)
+                    else:
+                        continue
+                    if len(redraws) < len(steps):
+                        typed_at = time.monotonic()
+                        os.write(terminal, steps[len(redraws)][0])
+                    else:
                         os.write(terminal, RUBOUT)
                         sent = True
-                        break
+                    pending = b""
+                    break
                 pending = pending[-32:]
     finally:
         if not ended:
@@ -82,10 +95,10 @@ def measure(command, corpus, expected, flags):
                 pass
         os.close(terminal)
         _, status, usage = os.wait4(pid, 0)
-    if loaded is None or os.waitstatus_to_exitcode(status) not in (0, 130):
+    if loaded is None or not sent or os.waitstatus_to_exitcode(status) not in (0, 130):
         raise RuntimeError(f"{command}: no successful screen/exit ({status}): {diagnostic!r}")
     rss = usage.ru_maxrss / (1024**2 if sys.platform == "darwin" else 1024)
-    return first * 1000, loaded * 1000, rss
+    return first * 1000, loaded * 1000, rss, *redraws
 
 
 def main():
@@ -95,13 +108,25 @@ def main():
     parser.add_argument("binaries", nargs="+")
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--flag", action="append", default=[], help="option passed to both programs")
+    parser.add_argument("--step", action="append", default=[], metavar="KEY:COUNT",
+                        help="type KEY after the full list or previous step; wait for COUNT matches")
     args = parser.parse_args()
+    steps = []
+    previous = args.lines
+    for step in args.step:
+        key, separator, count = step.rpartition(":")
+        if not separator or len(key) != 1 or not count.isdecimal() or int(count) >= previous:
+            parser.error("each step must add one key and strictly reduce the expected match count")
+        previous = int(count)
+        steps.append((key.encode(), previous))
     results = {binary: [] for binary in args.binaries}
     for round_number in range(args.rounds):
         order = args.binaries if round_number % 2 == 0 else reversed(args.binaries)
         for binary in order:
-            results[binary].append(measure([binary], args.corpus, args.lines, args.flag))
-    print("Median / minimum: first list (ms), full list (ms), peak RSS (MiB)")
+            results[binary].append(measure([binary], args.corpus, args.lines, args.flag, steps))
+    labels = ["first list (ms)", "full list (ms)", "peak RSS (MiB)"]
+    labels.extend(f"step {key.decode()} (ms)" for key, _ in steps)
+    print(f"Median / minimum: {', '.join(labels)}")
     for binary, rows in results.items():
         summary = [f"{statistics.median(col):.1f} / {min(col):.1f}" for col in zip(*rows)]
         print(f"{binary}: {'; '.join(summary)}")
