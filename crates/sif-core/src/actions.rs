@@ -29,7 +29,6 @@ impl Action {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ActionType {
     Ignore,
-    ionType,
     Start,
     Click,
     Invalid,
@@ -218,7 +217,6 @@ impl ActionType {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Ignore => "ignore",
-            Self::ionType => "ion-type",
             Self::Start => "start",
             Self::Click => "click",
             Self::Invalid => "invalid",
@@ -408,7 +406,7 @@ impl ActionType {
 pub fn process_execution(action: ActionType) -> bool {
     use ActionType::*;
     matches!(action,
-ion | ionType | ion | Transform | TransformBorderLabel | TransformGhost | TransformHeader | TransformHeaderLines | TransformFooter | TransformHeaderLabel | TransformFooterLabel | TransformInfoCommand | TransformInputLabel | TransformListLabel | TransformNth | TransformWithNth | TransformPointer | TransformPreviewLabel | TransformPrompt | TransformQuery | TransformSearch | BgTransform | BgTransformBorderLabel | BgTransformGhost | BgTransformHeader | BgTransformHeaderLines | BgTransformFooter | BgTransformHeaderLabel | BgTransformFooterLabel | BgTransformInfoCommand | BgTransformInputLabel | BgTransformListLabel | BgTransformNth | BgTransformWithNth | BgTransformPointer | BgTransformPreviewLabel | BgTransformPrompt | BgTransformQuery | BgTransformSearch | Preview | ChangePreview | ChangeInfoCommand | RefreshPreview | Execute | ExecuteSilent | ExecuteMulti | Reload | ReloadSync | Become)
+Transform | TransformBorderLabel | TransformGhost | TransformHeader | TransformHeaderLines | TransformFooter | TransformHeaderLabel | TransformFooterLabel | TransformInfoCommand | TransformInputLabel | TransformListLabel | TransformNth | TransformWithNth | TransformPointer | TransformPreviewLabel | TransformPrompt | TransformQuery | TransformSearch | BgTransform | BgTransformBorderLabel | BgTransformGhost | BgTransformHeader | BgTransformHeaderLines | BgTransformFooter | BgTransformHeaderLabel | BgTransformFooterLabel | BgTransformInfoCommand | BgTransformInputLabel | BgTransformListLabel | BgTransformNth | BgTransformWithNth | BgTransformPointer | BgTransformPreviewLabel | BgTransformPrompt | BgTransformQuery | BgTransformSearch | Preview | ChangePreview | ChangeInfoCommand | RefreshPreview | Execute | ExecuteSilent | ExecuteMulti | Reload | ReloadSync | Become)
 }
 
 pub fn to_actions(types: &[ActionType]) -> Vec<Action> {
