@@ -40,12 +40,15 @@ pub fn run_interactive(mut opts: Options, native_pane: &NativePaneEnv) -> io::Re
     };
     let events = Arc::new(CoordinatorEvents::new());
     let initial = opts.extract_reload_on_start();
-    let terminal = Terminal::new(
-        &opts,
-        Arc::clone(&events),
-        Arc::new(Executor::new(&opts.with_shell)),
-        printer,
-        native_pane,
+    let terminal = sif_util::trace_measure!(
+        "startup_construct_terminal",
+        Terminal::new(
+            &opts,
+            Arc::clone(&events),
+            Arc::new(Executor::new(&opts.with_shell)),
+            printer,
+            native_pane,
+        )
     )?;
     let (command, env, current_files) = if initial.is_empty() {
         (std::ffi::OsString::new(), None, Vec::new())
@@ -375,6 +378,8 @@ impl Coordinator<'_> {
     }
 
     fn pattern_builder(&mut self, query: &[char]) -> Arc<Pattern> {
+        #[cfg(feature = "profiling")]
+        let _span = sif_util::trace::span("pattern_build");
         let query = query.iter().collect::<String>();
         self.pattern_cache
             .build(&query, &self.pattern_opts, &self.chunk_cache)
@@ -463,6 +468,8 @@ impl Coordinator<'_> {
     }
 
     fn take_snapshot(&mut self) -> ChunkSnapshot {
+        #[cfg(feature = "profiling")]
+        let _span = sif_util::trace::span("snapshot");
         let (snapshot, changed) = self
             .ingestion
             .lock()
@@ -627,6 +634,8 @@ impl Coordinator<'_> {
     }
 
     fn handle_result(&mut self, result: MatchResult) -> Option<i32> {
+        #[cfg(feature = "profiling")]
+        let _span = sif_util::trace::span("publish");
         let merger = result.merger.as_ref()?;
         if self.deferred {
             let count = merger.len();

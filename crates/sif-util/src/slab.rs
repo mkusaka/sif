@@ -2,6 +2,31 @@
 
 use crate::kernels::slab_lengths;
 
+#[cfg(feature = "profiling")]
+#[derive(Debug, Default)]
+pub struct ScanCounters {
+    pub chunks_scanned: usize,
+    pub chunks_skipped_by_cache: usize,
+    pub prefilter_rejected: usize,
+    pub candidates_scored: usize,
+}
+
+#[cfg(feature = "profiling")]
+impl ScanCounters {
+    pub fn emit(&mut self) {
+        let Self {
+            chunks_scanned,
+            chunks_skipped_by_cache,
+            prefilter_rejected,
+            candidates_scored,
+        } = std::mem::take(self);
+        crate::trace::count("chunks_scanned", chunks_scanned);
+        crate::trace::count("chunks_skipped_by_cache", chunks_skipped_by_cache);
+        crate::trace::count("prefilter_rejected", prefilter_rejected);
+        crate::trace::count("candidates_scored", candidates_scored);
+    }
+}
+
 #[derive(Debug)]
 pub struct Slab {
     i16: Box<[i16]>,
@@ -9,6 +34,8 @@ pub struct Slab {
     indices: Vec<usize>,
     runes: Vec<char>,
     score_limit: Option<usize>,
+    #[cfg(feature = "profiling")]
+    pub scan_counters: ScanCounters,
 }
 
 impl Slab {
@@ -19,6 +46,8 @@ impl Slab {
             indices: Vec::new(),
             runes: Vec::new(),
             score_limit: Some(size16),
+            #[cfg(feature = "profiling")]
+            scan_counters: ScanCounters::default(),
         }
     }
 

@@ -10,6 +10,9 @@ repository.workspace = true
 [lints]
 workspace = true
 
+[features]
+profiling = ["sif-util/profiling"]
+
 [dependencies]
 sif-util.workspace = true
 memchr = "2"

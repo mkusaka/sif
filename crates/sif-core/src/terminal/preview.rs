@@ -919,6 +919,8 @@ impl State {
     }
 
     pub fn print_previews(&mut self, context: PreviewContext) {
+        #[cfg(feature = "profiling")]
+        let _span = sif_util::trace::span("render_preview");
         for pane in self.previews.iter_mut() {
             pane.print_preview(&mut self.renderer, context);
         }

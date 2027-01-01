@@ -14,6 +14,9 @@ mod actions_input;
 mod actions_list;
 mod actions_misc;
 mod actions_preview;
+#[cfg(feature = "bench-internals")]
+#[doc(hidden)]
+pub mod bench_support;
 mod event_loop;
 mod exec;
 mod layout;
@@ -775,8 +778,11 @@ struct LockedState<'a> {
 
 impl<'a> LockedState<'a> {
     fn lock(shared: &'a Shared, with_ui: bool) -> Self {
-        let ui = with_ui.then(|| shared.ui.lock().unwrap());
-        let state = Some(shared.state.lock().unwrap());
+        let ui = with_ui.then(|| sif_util::trace_measure!("wait_ui", shared.ui.lock().unwrap()));
+        let state = Some(sif_util::trace_measure!(
+            "wait_state",
+            shared.state.lock().unwrap()
+        ));
         Self { shared, state, ui }
     }
 
@@ -786,7 +792,10 @@ impl<'a> LockedState<'a> {
 
     fn relock(&mut self) {
         assert!(self.state.is_none());
-        self.state = Some(self.shared.state.lock().unwrap());
+        self.state = Some(sif_util::trace_measure!(
+            "wait_state",
+            self.shared.state.lock().unwrap()
+        ));
     }
 }
 

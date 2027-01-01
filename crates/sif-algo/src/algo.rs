@@ -623,17 +623,26 @@ fn fuzzy_match_v2_inner(
         && query.pattern.iter().all(char::is_ascii)
     {
         if !folded_ascii_subsequence(input.runes().unwrap(), query) {
+            #[cfg(feature = "profiling")]
+            {
+                slab.scan_counters.prefilter_rejected += 1;
+            }
             return None;
         }
-        0..n
+        Some(0..n)
     } else {
         ascii_fuzzy_index(
             input,
             query.pattern,
             query.case_sensitive,
             disable.rune_prefilter,
-        )?
+        )
     };
+    #[cfg(feature = "profiling")]
+    if scope.is_none() {
+        slab.scan_counters.prefilter_rejected += 1;
+    }
+    let scope = scope?;
     if !disable.two
         && m == 2
         && let Some(bytes) = bytes

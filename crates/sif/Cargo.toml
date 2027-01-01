@@ -13,5 +13,9 @@ keywords = ["fuzzy", "finder", "fzf", "terminal"]
 [lints]
 workspace = true
 
+[features]
+profiling = ["sif-core/profiling", "dep:sif-util", "sif-util/profiling"]
+
 [dependencies]
 sif-core.workspace = true
+sif-util = { workspace = true, optional = true }

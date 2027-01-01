@@ -498,6 +498,12 @@ impl Pattern {
             .then(|| self.cache.lookup(chunk, key))
             .flatten()
             .or_else(|| self.cache.search(chunk, key));
+        #[cfg(feature = "profiling")]
+        if cached.is_some_and(|bits| bits.iter().all(|&word| word == 0)) {
+            slab.scan_counters.chunks_skipped_by_cache += 1;
+        } else {
+            slab.scan_counters.chunks_scanned += 1;
+        }
         let mut bitmap = ChunkBitmap::default();
         let start = out.len();
         let tokens =
@@ -563,6 +569,10 @@ impl Pattern {
                 item: i as u32,
                 points: bounds.points(item, score, &self.options.criteria),
             });
+        }
+        #[cfg(feature = "profiling")]
+        {
+            slab.scan_counters.candidates_scored += out.len() - start;
         }
         if self.cacheable && !cancelled() {
             self.cache.add(chunk, key, bitmap, out.len() - start);

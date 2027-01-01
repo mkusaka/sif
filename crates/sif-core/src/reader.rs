@@ -193,6 +193,8 @@ where
             command.environ.as_deref(),
             || signal_ready(ready),
         );
+        #[cfg(feature = "profiling")]
+        sif_util::trace::checkpoint();
         self.fin(poller, success);
     }
 
@@ -221,13 +223,18 @@ where
             let cmd = std::env::var_os("FZF_DEFAULT_COMMAND").unwrap_or_default();
             if cmd.is_empty() {
                 signal();
-                self.read_files(&poller.state, roots, opts, ignores)
+                sif_util::trace_measure!(
+                    "walk_and_build_items",
+                    self.read_files(&poller.state, roots, opts, ignores)
+                )
             } else {
                 self.read_from_command(&poller.state, &cmd, init_env, signal)
             }
         } else {
             self.read_from_stdin(&poller.state, signal)
         };
+        #[cfg(feature = "profiling")]
+        sif_util::trace::checkpoint();
         self.fin(poller, success);
     }
 
@@ -244,7 +251,7 @@ where
         let mut block = vec![0; READER_BUFFER_SIZE];
         let mut leftover = Vec::new();
         loop {
-            let n = match src.read(&mut block) {
+            let n = match sif_util::trace_measure!("read", src.read(&mut block)) {
                 Ok(0) => break,
                 Ok(n) => n,
                 Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
@@ -262,9 +269,9 @@ where
                     leftover.clear();
                     bytes = &bytes[end + 1..];
                 }
-                if let Some(last) = memrchr(delim, bytes) {
+                if let Some(last) = sif_util::trace_measure!("split", memrchr(delim, bytes)) {
                     let (complete, incomplete) = bytes.split_at(last + 1);
-                    if batch(complete, delim) {
+                    if sif_util::trace_measure!("build_items", batch(complete, delim)) {
                         state.store(NEW, Ordering::Release);
                     }
                     bytes = incomplete;
@@ -272,6 +279,8 @@ where
                 leftover.extend_from_slice(bytes);
                 continue;
             }
+            #[cfg(feature = "profiling")]
+            let _span = sif_util::trace::span("split_build_items");
             let mut start = 0;
             for end in memchr_iter(delim, bytes) {
                 let line = &bytes[start..end];

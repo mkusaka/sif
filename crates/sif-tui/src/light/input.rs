@@ -69,6 +69,16 @@ impl LightInput {
         }
     }
 
+    /// Decode an already framed input event without acquiring it from the tty.
+    #[cfg(feature = "bench-internals")]
+    #[doc(hidden)]
+    pub fn bench_parse(&mut self, frame: &[u8]) -> Event {
+        self.buffer.clear();
+        self.buffer.extend_from_slice(frame);
+        self.start = 0;
+        self.get_char(false)
+    }
+
     fn wait_readable(&self, timeout: Duration) -> bool {
         sif_util::wait_readable(Some(self.shared.tty.as_fd()), None, Some(timeout))
             .is_ok_and(|(ready, _)| ready)
@@ -379,7 +389,13 @@ impl LightInput {
             let out = output.as_mut()?;
             // Column 1 distinguishes the answer from modified F3.
             let query = format!("\x1b[G\x1b[6n\x1b[{}G", out.x + 1);
-            let _ = out.writer.write_all(query.as_bytes());
+            let result =
+                sif_util::trace_measure!("write_tty", out.writer.write_all(query.as_bytes()));
+            #[cfg(feature = "profiling")]
+            if result.is_ok() {
+                sif_util::trace::count("bytes_written", query.len());
+            }
+            let _ = result;
             out.y
         };
         let mut buffer = Vec::new();

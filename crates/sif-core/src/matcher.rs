@@ -147,6 +147,8 @@ impl Scanner {
         let started = Instant::now();
         let work = |worker: &mut Worker| {
             let mut results = Vec::new();
+            #[cfg(feature = "profiling")]
+            let span = sif_util::trace::span("scan_worker");
             while !cancelled() {
                 let i = next.fetch_add(1, Relaxed);
                 let Some(chunk) = chunks.get(i) else {
@@ -158,8 +160,16 @@ impl Scanner {
                     progress(started, done, total);
                 }
             }
+            #[cfg(feature = "profiling")]
+            {
+                drop(span);
+                worker.slab.scan_counters.emit();
+            }
             if sorted && !cancelled() {
-                radix_sort_results(&mut results, tac, &mut worker.scratch);
+                sif_util::trace_measure!(
+                    "sort",
+                    radix_sort_results(&mut results, tac, &mut worker.scratch)
+                );
             }
             results
         };
@@ -180,8 +190,10 @@ impl Scanner {
         if cancelled() {
             return cancelled_result();
         }
-        let mut merger =
-            Merger::from_lists(Arc::clone(chunks), lists, sorted, tac, request.revision);
+        let mut merger = sif_util::trace_measure!(
+            "merge",
+            Merger::from_lists(Arc::clone(chunks), lists, sorted, tac, request.revision)
+        );
         merger.final_ = request.final_;
         result(Arc::new(merger), pass)
     }
@@ -190,6 +202,8 @@ impl Scanner {
 #[derive(Default)]
 struct Queue {
     pending: Option<(u64, MatchRequest)>,
+    #[cfg(feature = "profiling")]
+    queued_at: Option<Instant>,
     running: bool,
     paused: bool,
     stopped: bool,
@@ -233,6 +247,10 @@ impl Matcher {
         } else {
             self.control.generation.load(Relaxed)
         };
+        #[cfg(feature = "profiling")]
+        {
+            queue.queued_at = sif_util::trace::now();
+        }
         queue.pending = Some((generation, request));
         self.control.change.notify_all();
     }
@@ -301,6 +319,8 @@ fn run<S: Send + 'static>(
                 break;
             }
             queue.running = true;
+            #[cfg(feature = "profiling")]
+            sif_util::trace::complete("queueing", queue.queued_at.take());
             queue.pending.take().unwrap()
         };
         let cancelled = || control.generation.load(Relaxed) != generation;
@@ -328,6 +348,8 @@ fn run<S: Send + 'static>(
         let key = request.pattern.as_str();
         let cached = cache.get(key).filter(|r| r.is_final() == request.final_);
         let mut result = if let Some(result) = cached {
+            #[cfg(feature = "profiling")]
+            sif_util::trace::count("chunks_skipped_by_result_cache", request.chunks.len());
             result.clone()
         } else {
             scanner.scan_inner(&request, cancelled, |started, count, total| {
