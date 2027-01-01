@@ -137,6 +137,7 @@ impl ListState {
 #[derive(Default)]
 pub(super) struct ListCache {
     pub prev_lines: Vec<ItemLine>,
+    pub snapshot_version: i64,
     pub num_lines: HashMap<i32, NumLinesCacheValue>,
 }
 
