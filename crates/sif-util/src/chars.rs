@@ -4,6 +4,8 @@ use std::borrow::Cow;
 use std::fmt;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
+use crate::kernels::{continuation_bits, trim_right_end, trimmed_len};
+
 #[derive(Clone, Debug)]
 enum Text {
     Bytes(Box<[u8]>),
@@ -94,7 +96,7 @@ fn count_runes(bytes: &[u8]) -> usize {
         .map(|&chunk| {
             let word = u64::from_ne_bytes(chunk);
             // Count the bytes that are not continuation bytes. Invalid UTF-8 can undercount.
-            8 - (word & !(word << 1) & 0x8080_8080_8080_8080).count_ones() as usize
+            8 - continuation_bits(word).count_ones() as usize
         })
         .sum();
     count + remainder.iter().filter(|&&b| b & 0xc0 != 0x80).count()
@@ -241,12 +243,15 @@ impl Chars {
         if cached & KNOWN != 0 {
             return cached as u16;
         }
-        let end = self.len() - self.trailing_whitespaces();
-        let trim = if end == 0 {
+        let len = self.len();
+        let trailing = self.trailing_whitespaces();
+        // If a non-space exists, the two whitespace runs cannot overlap.
+        let leading = if len == trailing {
             0
         } else {
-            (end - self.leading_whitespaces()).min(u16::MAX.into()) as u16
+            self.leading_whitespaces()
         };
+        let trim = trimmed_len(len, leading, trailing).min(u16::MAX.into()) as u16;
         // Readers can race to compute the same value from the immutable text.
         self.metadata
             .store(cached | KNOWN | u32::from(trim), Relaxed);
@@ -267,7 +272,11 @@ impl Chars {
     }
 
     pub fn trim_trailing_whitespaces(&mut self, max_index: usize) {
-        self.slice_right((self.len() - self.trailing_whitespaces()).max(max_index));
+        self.slice_right(trim_right_end(
+            self.len(),
+            self.trailing_whitespaces(),
+            max_index,
+        ));
     }
 
     pub fn trim_suffix(&mut self, suffix: &[char]) {
@@ -1446,6 +1455,20 @@ mod tests {
         assert_eq!(chars.to_str(), " café ");
         assert_eq!(chars.trim_length(), 4);
         assert!(chars.may_fold_to_ascii());
+    }
+
+    #[test]
+    fn uncached_copy_keeps_the_fold_hint_but_not_the_trim_cache() {
+        let mut text = to_chars(" é ");
+        text.index = 3;
+        assert_eq!(text.trim_length(), 1);
+        assert_ne!(text.metadata.load(Relaxed) & KNOWN, 0);
+        let copy = text.uncached_copy();
+        assert_eq!(copy.metadata.load(Relaxed), FOLD);
+        assert_eq!(copy.index, 3);
+        assert_eq!(copy.to_bytes(), text.to_bytes());
+        assert_eq!(copy.trim_length(), 1);
+        assert_eq!(copy.metadata.load(Relaxed), text.metadata.load(Relaxed));
     }
 
     #[test]

@@ -201,7 +201,7 @@ pub fn constrain<T: ConstrainValue>(val: T, minimum: T, maximum: T) -> T {
 }
 
 pub fn as_uint16(val: i32) -> u16 {
-    val.clamp(0, i32::from(u16::MAX)) as u16
+    crate::kernels::score_as_u16(val)
 }
 
 pub fn is_tty(file: &impl std::io::IsTerminal) -> bool {
@@ -267,6 +267,17 @@ fn simple_lowercase(ch: char) -> char {
         return char::from_u32((cp as i32 + delta) as u32).unwrap();
     }
     ch
+}
+
+#[cfg(test)]
+#[test]
+fn simple_lowercase_table_matches_go_15() {
+    // Regenerate with: go run verification/go-unicode/main.go
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for ch in (0..=0x10ffff).filter_map(char::from_u32) {
+        hash = (hash ^ u64::from(simple_lowercase(ch))).wrapping_mul(0x0100_0000_01b3);
+    }
+    assert_eq!(hash, 0x6cb4_860d_cb97_926d);
 }
 
 /// Compare dotted decimal fields as Go `int`s. Invalid/missing fields are zero.

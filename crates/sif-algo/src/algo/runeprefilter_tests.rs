@@ -8,6 +8,30 @@ fn scalars(start: u32) -> impl Iterator<Item = char> {
     (start..=0x10ffff).filter_map(char::from_u32)
 }
 
+#[test]
+fn unicode_tables_match_go_15() {
+    // Regenerate with: go run verification/go-unicode/main.go
+    const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    let update = |hash: u64, n: u32| (hash ^ u64::from(n)).wrapping_mul(0x0100_0000_01b3);
+    let (mut lower, mut upper, mut class) = (OFFSET, OFFSET, OFFSET);
+    for c in scalars(0) {
+        lower = update(lower, to_lower(c) as u32);
+        upper = update(upper, to_upper(c) as u32);
+        let id = match category(c) {
+            Some(Lower) => 1,
+            Some(Upper) => 2,
+            Some(Number) => 3,
+            Some(CharClass::Letter) => 4,
+            None => 0,
+            Some(other) => panic!("unexpected category {other:?} for {c:?}"),
+        };
+        class = update(class, id);
+    }
+    assert_eq!(lower, 0x6cb4_860d_cb97_926d);
+    assert_eq!(upper, 0x7369_3492_3ace_8e04);
+    assert_eq!(class, 0x50f5_dca2_2293_bf9b);
+}
+
 fn fold_for_test(scheme: &Scheme, r: char, normalize: bool) -> char {
     let r = if scheme.class(r) == Upper {
         to_lower(r)
@@ -87,6 +111,25 @@ fn test_index_ascii_rune_matches_reference() {
             "trial {trial}, {runes:?}, cs={cs}, {b}, {from}"
         );
     }
+}
+
+#[test]
+fn fuzzy_prefilter_keeps_one_predecessor_and_the_last_suffix_hit() {
+    for text in [
+        to_chars("--a-b--b-zzzz"),
+        runes_to_chars("界界a界b界界b界".chars().collect::<Vec<_>>()),
+    ] {
+        assert_eq!(
+            ascii_fuzzy_index(&text, &['a', 'b'], true, false),
+            Some(1..8)
+        );
+        assert_eq!(ascii_fuzzy_index(&text, &['a'], true, false), Some(1..3));
+    }
+    let repeated = to_chars("--a-a");
+    assert_eq!(
+        ascii_fuzzy_index(&repeated, &['a', 'a', 'a'], true, false),
+        None
+    );
 }
 
 fn compare_v2(scheme: &Scheme, query: Query<'_>, chars: &Chars, slab: &mut Slab) {

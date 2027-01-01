@@ -125,6 +125,23 @@ fn widths_with_controls_and_tabs() {
 }
 
 #[test]
+fn lone_cr_and_lf_count_in_middle_and_final_clusters() {
+    assert_eq!(
+        sif_util::runes_width(&['a', '\r', '\n'], 0, 8, 2),
+        (3, Some(1))
+    );
+    for newline in ['\r', '\n'] {
+        let interior = ['a', newline, 'z'];
+        let final_cluster = ['a', newline];
+        for runes in [&interior[..], &final_cluster[..]] {
+            let text: String = runes.iter().collect();
+            assert_eq!(sif_util::runes_width(runes, 0, 8, 1), (2, Some(1)));
+            assert_eq!(strings_width(text, 0, 8, 1), (2, Some(1)));
+        }
+    }
+}
+
+#[test]
 fn utility_edge_cases() {
     assert_eq!(sif_util::constrain(5, 4, 3), 4);
     assert!(sif_util::constrain(0.0, f64::NAN, 10.0).is_nan());
