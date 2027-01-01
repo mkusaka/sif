@@ -53,7 +53,7 @@ use crate::proxy::{
 };
 use crate::{Delimiter, Item, Merger, Range, Revision};
 
-use self::event_loop::{ActionSlot, LoopChannels, LoopEvent};
+use self::event_loop::{ActionSlot, LoopChannels, LoopEvent, Startup};
 use self::exec::{Background, Become, CommandWait};
 use self::layout::{Borders, Labels, LayoutState, Windows};
 use self::list::{FocusedItem, ListCache, ListState, SelectedItem, WaitState};
@@ -586,15 +586,17 @@ impl Terminal {
 
     /// Release startup, with an item count only for adaptive height.
     pub fn start(&self, items: Option<usize>) -> Result<(), mpsc::SendError<Option<usize>>> {
-        self.0.channels.start.send(items)
+        self.0
+            .channels
+            .start
+            .send(Startup::Render(items))
+            .map_err(|_| mpsc::SendError(items))
     }
 
     pub fn request_quit(&self) {
+        // A deferred session might quit before the render worker is started.
+        let _ = self.0.channels.start.try_send(Startup::Shutdown);
         self.0.request(Req::Quit);
-    }
-
-    pub fn set_before_with_nth(&self, previous: Revision) {
-        self.0.state.lock().unwrap().search.before_with_nth = Some(previous);
     }
 
     pub fn wait_for_commands(&self) {

@@ -38,7 +38,7 @@ fn extract_passthroughs() {
 
 #[test]
 #[ignore = "body pending"]
-fn image_columns_cases() {
+fn image_columns() {
     let mut size = TermSize {
         lines: 24,
         columns: 80,
@@ -68,15 +68,15 @@ fn image_columns_cases() {
             8,
         ),
     ] {
-        assert_eq!(image_columns(seq, size), want, "{seq:?}");
+        assert_eq!(super::image_columns(seq, size), want, "{seq:?}");
     }
     size.px_width = 0;
-    assert_eq!(image_columns(sixel, size), 1);
+    assert_eq!(super::image_columns(sixel, size), 1);
 }
 
 #[test]
 #[ignore = "body pending"]
-fn is_safe_pass_through_cases() {
+fn is_safe_pass_through() {
     for sequence in [
         b"\x1b_Ga=T,f=100,m=1;iVBORw0KGgo=\x1b\\".as_slice(),
         b"\x1b_Gm=0;AAAA\x1b\\\r".as_slice(),
@@ -87,7 +87,7 @@ fn is_safe_pass_through_cases() {
         b"\x1bPtmux;\x1b\x1bP0;1;0q#0~~\x1b\x1b\\\x1b\\".as_slice(),
         b"\x1bPtmux;\x1b\x1b]1337;File=inline=1:AAAA\x07\x1b\\".as_slice(),
     ] {
-        assert!(is_safe_pass_through(sequence), "{sequence:?}");
+        assert!(super::is_safe_pass_through(sequence), "{sequence:?}");
     }
     for sequence in [
         b"\x1b_G\x1b[1;1H\x1b[2KFAKE\x1b\\".as_slice(),
@@ -102,21 +102,21 @@ fn is_safe_pass_through_cases() {
         b"\x1bPtmux;\x1b\x1b]52;c;Zm9v\x07\x1b\\".as_slice(),
         b"\x1bPtmux;\x1b\x1bbar\x1b\\".as_slice(),
     ] {
-        assert!(!is_safe_pass_through(sequence), "{sequence:?}");
+        assert!(!super::is_safe_pass_through(sequence), "{sequence:?}");
     }
 }
 
 #[test]
-fn wrap_pass_through_cases() {
+fn wrap_pass_through() {
     for sequence in [
         b"\x1bPtmux;\x1b\x1b_Ga=d,d=A\x1b\x1b\\\x1b\\".as_slice(),
         b"\x1bP0;1;0q#0;2;0;0;0#0~~@@vv@@~~@\x1b\\",
         b"\x1b]1337;File=inline=1:AAAA\x07",
     ] {
-        assert_eq!(wrap_pass_through(sequence, true).as_ref(), sequence);
+        assert_eq!(super::wrap_pass_through(sequence, true).as_ref(), sequence);
     }
     let kitty = b"\x1b_Ga=d,d=A\x1b\\";
-    assert_eq!(wrap_pass_through(kitty, false).as_ref(), kitty);
+    assert_eq!(super::wrap_pass_through(kitty, false).as_ref(), kitty);
     for (sequence, want) in [
         (
             kitty.as_slice(),
@@ -131,13 +131,13 @@ fn wrap_pass_through_cases() {
             b"\x1bPtmux;\x1b\x1b_Gm=1;\x1b\x1bAAA=\x1b\x1b\\\x1b\\",
         ),
     ] {
-        assert_eq!(wrap_pass_through(sequence, true).as_ref(), want);
+        assert_eq!(super::wrap_pass_through(sequence, true).as_ref(), want);
     }
 }
 
 #[test]
 #[ignore = "body pending"]
-fn is_image_pass_through_cases() {
+fn is_image_pass_through() {
     for (seq, image) in [
         (
             b"\x1b_Ga=T,f=32,s=1258,v=1295,c=74,r=35,m=1\x1b\\".as_slice(),
@@ -178,7 +178,7 @@ fn is_image_pass_through_cases() {
         ),
         (b"".as_slice(), false),
     ] {
-        assert_eq!(is_image_pass_through(seq), image, "{seq:?}");
+        assert_eq!(super::is_image_pass_through(seq), image, "{seq:?}");
     }
     assert!(!contains_image(&lines(&[b"foo", b"bar"])));
     assert!(contains_image(&lines(&[
@@ -193,7 +193,7 @@ fn is_image_pass_through_cases() {
 
 #[test]
 #[ignore = "body pending"]
-fn split_on_ind_cases() {
+fn split_on_ind() {
     for (name, input, want) in [
         ("no IND", b"foo\n".as_slice(), None),
         (
@@ -256,7 +256,7 @@ fn split_on_ind_cases() {
         ),
     ] {
         assert_eq!(
-            split_on_ind(input, TextMetrics::new(8, false)),
+            super::split_on_ind(input, TextMetrics::new(8, false)),
             want,
             "{name}"
         );

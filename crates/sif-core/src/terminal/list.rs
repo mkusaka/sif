@@ -455,9 +455,17 @@ impl Terminal {
 
     // PauseRendering/ResumeRendering: scoped rather than a cross-call mutex
     // guard. Immutable snapshots need only publish the new revision atomically.
-    pub fn with_rendering_paused<T>(&self, work: impl FnOnce() -> T) -> T {
-        let _state = self.0.state.lock().unwrap();
-        work()
+    pub fn with_rendering_paused<T>(
+        &self,
+        before_with_nth: Option<crate::Revision>,
+        work: impl FnOnce() -> T,
+    ) -> T {
+        let mut state = self.0.state.lock().unwrap();
+        let result = work();
+        if let Some(previous) = before_with_nth {
+            state.search.before_with_nth = Some(previous);
+        }
+        result
     }
 
     pub fn update_count(&self, count: usize, final_: bool, failed_command: Option<String>) {

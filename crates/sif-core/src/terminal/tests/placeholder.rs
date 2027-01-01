@@ -5,7 +5,7 @@ use std::os::unix::ffi::OsStrExt;
 fn item(text: &str) -> PlaceholderItem {
     PlaceholderItem::Item(OwnedItemRef::single(Item {
         orig_text: Some(Arc::from(text.as_bytes())),
-        ..Item::new(text.as_bytes(), 0)
+        ..Item::new(&crate::ansi::strip_ansi(text.as_bytes()), 0)
     }))
 }
 fn items(current: Option<&str>, selected: &[&str]) -> PlusList {
@@ -23,7 +23,7 @@ fn expected(text: &str) -> String {
 
 #[test]
 #[ignore = "body pending"]
-fn replace_placeholder_cases() {
+fn replace_placeholder() {
     let one = items(
         Some("  foo'bar \x1b[31mbaz\x1b[m"),
         &["  foo'bar \x1b[31mbaz\x1b[m"],
@@ -37,7 +37,7 @@ fn replace_placeholder_cases() {
     let executor = Executor::new("sh -c");
     let last_action = Action::new(ActionType::BackwardDeleteCharEof);
     let check = |template, strip_ansi, delimiter, force_plus, query, all_items, want| {
-        let got = replace_placeholder(ReplacePlaceholderParams {
+        let got = super::replace_placeholder(ReplacePlaceholderParams {
             template,
             strip_ansi,
             delimiter: &delimiter,
@@ -394,7 +394,7 @@ fn replace_placeholder_cases() {
             "0{{.S}}0{{.S}}0{{.S}}0{{.S}}0{{.S}}0{{.S}}0{{.S}}",
         ),
     ] {
-        let got = replace_placeholder(ReplacePlaceholderParams {
+        let got = super::replace_placeholder(ReplacePlaceholderParams {
             template,
             strip_ansi: false,
             delimiter: &Delimiter::Awk,
@@ -422,7 +422,7 @@ fn replace_placeholder_cases() {
 }
 
 #[test]
-fn parse_placeholder_cases() {
+fn parse_placeholder() {
     for (template, want) in [
         ("{}", "{}"),
         ("{+}", "{+}"),
@@ -459,7 +459,7 @@ fn parse_placeholder_cases() {
         ("{++}", "{+}"),
     ] {
         assert!(PLACEHOLDER.is_match(template), "{template}");
-        let (_, without_flags, flags) = parse_placeholder(template);
+        let (_, without_flags, flags) = super::parse_placeholder(template);
         let mut encoded = String::from(&without_flags[..1]);
         for (on, flag) in [
             (flags.asterisk, '*'),
@@ -527,7 +527,7 @@ fn unix_commands() {
         ("cat {}", "$HOME/test", "cat '$HOME/test'"),
     ] {
         let all_items = items(Some(input), &[input]);
-        let got = replace_placeholder(ReplacePlaceholderParams {
+        let got = super::replace_placeholder(ReplacePlaceholderParams {
             template,
             strip_ansi: false,
             delimiter: &Delimiter::Awk,

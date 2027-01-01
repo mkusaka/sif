@@ -35,8 +35,10 @@ fn pending_reload() {
         ..request()
     }
     .submit(&box_);
+    let pending = next();
+    let allocation = pending.command.as_ptr();
     SearchRequest {
-        command: Some(next()),
+        command: Some(pending),
         ..request()
     }
     .submit(&box_);
@@ -50,7 +52,7 @@ fn pending_reload() {
         ..request()
     }
     .submit(&box_);
-    let check = |want: Option<ReloadCommand>| {
+    let check = |want: Option<ReloadCommand>, allocation| {
         box_.wait(|events| {
             let Some(CoreEvent::SearchNew(got)) = events.remove(&CoreEventType::SearchNew) else {
                 panic!("missing search request");
@@ -63,31 +65,37 @@ fn pending_reload() {
                     command.sync,
                 )
             };
+            assert_eq!(
+                got.command.as_ref().map(|cmd| cmd.command.as_ptr()),
+                allocation
+            );
             assert_eq!(got.command.map(fields), want.map(fields));
             assert!(got.changed);
             assert_eq!(got.header_lines, 2);
             events.clear();
         });
     };
-    check(Some(next()));
+    check(Some(next()), Some(allocation));
     SearchRequest {
         changed: true,
         header_lines: 1,
         ..request()
     }
     .submit(&box_);
+    let pending = next();
+    let allocation = pending.command.as_ptr();
     SearchRequest {
-        command: Some(next()),
+        command: Some(pending),
         header_lines: 2,
         ..request()
     }
     .submit(&box_);
-    check(Some(next()));
+    check(Some(next()), Some(allocation));
     SearchRequest {
         changed: true,
         header_lines: 2,
         ..request()
     }
     .submit(&box_);
-    check(None);
+    check(None, None);
 }

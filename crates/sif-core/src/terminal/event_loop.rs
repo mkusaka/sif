@@ -32,14 +32,19 @@ pub(super) enum LoopEvent {
     Shutdown,
 }
 
+pub(super) enum Startup {
+    Render(Option<usize>),
+    Shutdown,
+}
+
 pub(super) struct LoopChannels {
-    pub start: mpsc::SyncSender<Option<usize>>,
+    pub start: mpsc::SyncSender<Startup>,
     pub inbox: mpsc::Sender<LoopEvent>,
     receivers: Mutex<Option<LoopReceivers>>,
 }
 
 struct LoopReceivers {
-    start: mpsc::Receiver<Option<usize>>,
+    start: mpsc::Receiver<Startup>,
     inbox: mpsc::Receiver<LoopEvent>,
 }
 

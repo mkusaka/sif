@@ -22,9 +22,10 @@ fn next_value() {
         ("bad", "x", "bad", "bad"),
         ("b|a|c|a", "a", "b", "a|c|a|b"),
     ] {
+        let (got, rotation) = pick(expr, |v| v == current, Some(&|v| v != "bad"));
         assert_eq!(
-            pick(expr, |v| v == current, Some(&|v| v != "bad")),
-            (want, rotated.into()),
+            (got, rotation.as_ref()),
+            (want, rotated),
             "{expr}, {current}"
         );
     }
@@ -38,7 +39,7 @@ fn next_value_repeated() {
     for _ in 0..6 {
         let (value, rotated) = pick(&expr, |v| v == current, None);
         current = value.to_owned();
-        expr = rotated;
+        expr = rotated.into_owned();
         got.push(current.clone());
     }
     assert_eq!(got.join(" "), "2 1 3 1 2 1");
