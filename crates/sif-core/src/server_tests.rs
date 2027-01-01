@@ -50,7 +50,7 @@ fn tcp_request(port: u16, request: &[u8]) -> String {
 
 #[test]
 fn parse_addresses_and_queries() {
-    assert_eq!(parse_listen_address("0").unwrap(), default_listen_addr());
+    assert_eq!(parse_listen_address("0").unwrap(), ListenAddress::default());
     assert_eq!(parse_listen_address(":+8").unwrap().port, 8);
     assert_eq!(
         parse_listen_address("host:65536").unwrap_err(),
@@ -62,7 +62,7 @@ fn parse_addresses_and_queries() {
     );
     let socket = parse_listen_address("path.sock").unwrap();
     assert!(socket.is_local());
-    assert_eq!(socket.path, "path.sock");
+    assert_eq!(socket.sock, "path.sock");
     assert!(
         !parse_listen_address("example.invalid:8")
             .unwrap()
@@ -86,7 +86,7 @@ fn parse_addresses_and_queries() {
 
 #[test]
 fn serves_get_and_posts_bytes_over_tcp() {
-    let (listener, port, rx) = make_listener(default_listen_addr(), b"key");
+    let (listener, port, rx) = make_listener(ListenAddress::default(), b"key");
     assert_eq!(
         tcp_request(
             port,
@@ -117,7 +117,7 @@ fn serves_get_and_posts_bytes_over_tcp() {
 
 #[test]
 fn rejects_bad_requests_and_times_out_when_action_queue_is_full() {
-    let (_listener, port, _rx) = make_listener(default_listen_addr(), b"");
+    let (_listener, port, _rx) = make_listener(ListenAddress::default(), b"");
     for (request, message) in [
         (
             &b"POST / HTTP/1.1\r\n\r\n"[..],
@@ -148,6 +148,38 @@ fn rejects_bad_requests_and_times_out_when_action_queue_is_full() {
         tcp_request(port, request),
         HTTP_UNAVAILABLE.to_owned() + CRLF
     );
+}
+
+#[test]
+fn dispatches_cli_actions_and_disallows_put() {
+    use crate::actions::ActionType;
+
+    let (tx, rx) = mpsc::sync_channel(1);
+    let (_listener, port) = start_http_server_with_key(
+        ListenAddress::default(),
+        tx,
+        |_| String::new(),
+        parse_actions,
+        vec![],
+    )
+    .unwrap();
+    let request = |body: &str| {
+        tcp_request(
+            port,
+            format!(
+                "POST / HTTP/1.1\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .as_bytes(),
+        )
+    };
+    assert_eq!(request("down+change-query(a+b)"), HTTP_OK.to_owned() + CRLF);
+    let actions = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert_eq!(actions.len(), 2);
+    assert_eq!(actions[0].t, ActionType::Down);
+    assert_eq!(actions[1].t, ActionType::ChangeQuery);
+    assert_eq!(actions[1].a, "a+b");
+    assert!(request("put(x)").starts_with(HTTP_BAD_REQUEST));
 }
 
 #[test]

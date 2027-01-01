@@ -451,6 +451,34 @@ struct Job {
     visit: bool,
 }
 
+struct ActiveJob<'a> {
+    queue: &'a Mutex<(Vec<Job>, usize)>,
+    wake: &'a Condvar,
+}
+
+impl Drop for ActiveJob<'_> {
+    fn drop(&mut self) {
+        let mut pending = self.queue.lock().unwrap();
+        pending.1 -= 1;
+        if pending.1 == 0 {
+            self.wake.notify_all();
+        }
+    }
+}
+
+fn walker_workers() -> usize {
+    let cpus = thread::available_parallelism().map_or(4, usize::from);
+    if cfg!(target_os = "macos") {
+        match cpus {
+            ..=8 => 4,
+            9..=10 => 6,
+            _ => 10,
+        }
+    } else {
+        cpus.clamp(4, 32)
+    }
+}
+
 impl<P: Fn(&[u8]) + Sync> Walker<'_, P> {
     fn walk(&mut self, root: &Path) -> bool {
         let Ok(meta) = fs::metadata(root) else {
@@ -474,7 +502,7 @@ impl<P: Fn(&[u8]) + Sync> Walker<'_, P> {
         if !meta.is_dir() {
             return true;
         }
-        let workers = thread::available_parallelism().map_or(4, |n| n.get().clamp(4, 10));
+        let workers = walker_workers();
         let queue = Mutex::new((
             vec![Job {
                 path: root.into(),
@@ -506,6 +534,7 @@ impl<P: Fn(&[u8]) + Sync> Walker<'_, P> {
                         break;
                     };
                     drop(pending);
+                    let _job = ActiveJob { queue, wake };
                     if !self.killed.load(Ordering::Acquire) {
                         self.read_dir(job, |job| {
                             let mut pending = queue.lock().unwrap();
@@ -513,11 +542,6 @@ impl<P: Fn(&[u8]) + Sync> Walker<'_, P> {
                             pending.1 += 1;
                             wake.notify_one();
                         });
-                    }
-                    let mut pending = queue.lock().unwrap();
-                    pending.1 -= 1;
-                    if pending.1 == 0 {
-                        wake.notify_all();
                     }
                 }
             });
@@ -581,9 +605,11 @@ impl<P: Fn(&[u8]) + Sync> Walker<'_, P> {
             return false;
         }
         if is_dir {
-            let base = Path::new(OsStr::from_bytes(trimmed))
-                .file_name()
-                .map_or(trimmed, OsStrExt::as_bytes);
+            let base = if trimmed == b"/" {
+                trimmed
+            } else {
+                trimmed.rsplit(|&byte| byte == b'/').next().unwrap()
+            };
             if (!self.opts.hidden && base.starts_with(b".") && base != b"..")
                 || self.ignores.contains(trimmed, base)
             {

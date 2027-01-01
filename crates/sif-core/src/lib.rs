@@ -1,9 +1,6 @@
 //! Finder engine and interactive terminal.
 
 pub mod actions;
-pub mod constants;
-pub mod options;
-pub mod shellwords;
 pub mod ansi;
 pub mod cache;
 pub mod chunklist;
@@ -22,6 +19,7 @@ mod proxy_unix;
 pub mod reader;
 pub mod result;
 pub mod server;
+pub mod shellwords;
 pub mod tmux;
 pub mod tokenizer;
 pub mod zellij;

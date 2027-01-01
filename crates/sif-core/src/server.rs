@@ -10,8 +10,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::actions::Action;
-pub use crate::options::ListenAddress;
+use crate::actions::{Action, parse_single_action_list};
+pub use crate::options::{ListenAddress, parse_listen_address};
 
 #[cfg(test)]
 #[path = "server_tests.rs"]
@@ -34,45 +34,6 @@ pub struct GetParams {
     pub offset: i64,
 }
 
-pub fn default_listen_addr() -> ListenAddress {
-    ListenAddress {
-        host: "localhost".into(),
-        port: 0,
-        path: String::new(),
-    }
-}
-
-impl ListenAddress {
-    pub fn is_local(&self) -> bool {
-        matches!(self.host.as_str(), "localhost" | "127.0.0.1") || !self.path.is_empty()
-    }
-}
-
-pub fn parse_listen_address(address: &str) -> Result<ListenAddress, String> {
-    if address.ends_with(".sock") {
-        return Ok(ListenAddress {
-            host: String::new(),
-            port: 0,
-            path: address.into(),
-        });
-    }
-    let (host, port) = address.split_once(':').unwrap_or(("localhost", address));
-    if port.contains(':') {
-        return Err(format!("invalid listen address: {address}"));
-    }
-    let port = port
-        .parse::<i64>()
-        .ok()
-        .and_then(|num| u16::try_from(num).ok())
-        .ok_or_else(|| format!("invalid listen port: {port}"))?;
-    let host = if host.is_empty() { "localhost" } else { host };
-    Ok(ListenAddress {
-        host: host.into(),
-        port,
-        path: String::new(),
-    })
-}
-
 /// Owns the listening address. Dropping it stops accepting requests and unlinks its Unix socket.
 pub struct HttpListener {
     close: Option<Box<dyn FnOnce() + Send>>,
@@ -90,17 +51,20 @@ impl Drop for HttpListener {
     }
 }
 
-/// `parse_actions` is the CLI's single-action-list parser with `put` disabled.
+/// Bind a listener and return its lifetime handle and port (zero for Unix sockets).
 pub fn start_http_server(
     address: ListenAddress,
     action_channel: SyncSender<Vec<Action>>,
     get_handler: impl Fn(GetParams) -> String + Send + 'static,
-    parse_actions: impl Fn(&[u8]) -> Result<Vec<Action>, String> + Send + 'static,
 ) -> io::Result<(HttpListener, u16)> {
     let api_key = std::env::var_os("FZF_API_KEY")
         .unwrap_or_default()
         .into_encoded_bytes();
     start_http_server_with_key(address, action_channel, get_handler, parse_actions, api_key)
+}
+
+fn parse_actions(body: &[u8]) -> Result<Vec<Action>, String> {
+    parse_single_action_list(&String::from_utf8_lossy(body), false)
 }
 
 fn start_http_server_with_key<A: Send + 'static>(
@@ -116,7 +80,7 @@ fn start_http_server_with_key<A: Send + 'static>(
             "FZF_API_KEY is required to allow remote access",
         ));
     }
-    let sock = (!address.path.is_empty()).then(|| PathBuf::from(&address.path));
+    let sock = (!address.sock.is_empty()).then(|| PathBuf::from(&address.sock));
     let server = HttpServer {
         api_key,
         action_channel,
