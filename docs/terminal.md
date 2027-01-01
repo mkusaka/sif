@@ -48,6 +48,12 @@ half once, after terminal initialization. Other threads use its cancel handle.
   variable when ingestion is idle.
 - Each pane has a separate coalescing command inbox. Cancellation belongs to a
   specific request; quitting takes priority over a pending enqueue.
+- The reader still coalesces input notifications on a short interval; finishing
+  wakes the coalescer immediately. The HTTP accept loop blocks in a cancellable
+  readiness wait. HTTP backpressure and status-lock retries are bounded, and the
+  popup's input FIFO still retries opening for writing when the reader has not opened it yet.
+  A `load` binding waits for the final match result: reaching EOF does not make an
+  already queued partial result complete.
 
 ## Ownership and files
 

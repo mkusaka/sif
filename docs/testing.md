@@ -20,6 +20,17 @@ It samples process wakeups on macOS and uses context switches as a proxy on
 Linux. `--services` also starts an idle HTTP listener and a silent preview;
 run without concurrent test or build jobs for meaningful timings.
 
+Example on macOS (Apple M1 Max, interleaved release binaries, five starts and
+100 keys per binary per mode). These are single-run estimates on a shared host,
+not thresholds; tail latency is sensitive to scheduling.
+
+| Workload | Finder | Startup median (ms) | Key median / p95 (ms) | Idle interrupt wakes/s |
+| --- | --- | ---: | ---: | ---: |
+| List only | fzf | 19.65 | 0.53 / 2.03 | 32.93 |
+| List only | sif | 13.71 | 0.29 / 2.46 | 0.00 |
+| HTTP + silent preview | fzf | 31.45 | 0.31 / 2.24 | 133.15 |
+| HTTP + silent preview | sif | 17.60 | 0.28 / 3.08 | 0.00 |
+
 ## Tests and properties
 
 ```sh
