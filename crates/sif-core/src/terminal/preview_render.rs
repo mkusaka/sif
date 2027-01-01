@@ -12,10 +12,9 @@ use std::sync::{Arc, LazyLock};
 use regex::bytes::Regex;
 use sif_tui::{
     Attr, Color, ColorPair, FillReturn, LightRenderer, LightWindow, Renderer, TermSize, Window,
-    wrapped_line_count,
 };
 use sif_util::util::constrain;
-use sif_util::width::{AmbiguousWidth, graphemes};
+use sif_util::width::graphemes;
 
 use crate::ansi::{AnsiState, extract_color, next_ansi_escape_sequence, strip_ansi};
 use crate::options::PreviewOpts;
@@ -536,13 +535,20 @@ impl PreviewMeasure<'_> {
             } else {
                 text
             };
-            total += wrapped_line_count(
-                &text,
-                prefix_width,
-                max_width,
-                metrics.tabstop,
-                self.wrap_sign_width,
-            ) as i32;
+            // Count with the same ambiguous character width as word wrapping
+            // and tab expansion. A clipped wide glyph can leave a column unused.
+            let mut max = max_width;
+            let mut width = prefix_width;
+            total += 1;
+            for (cluster, w) in graphemes(&text, metrics.ambiguous) {
+                let w = if cluster == b"\r" { 1 } else { w };
+                if width + w > max {
+                    total += 1;
+                    width = 0;
+                    max = (max_width - self.wrap_sign_width).max(1);
+                }
+                width += w;
+            }
             prefix_width = self.wrap_sign_width;
         }
         (total, false)
@@ -575,7 +581,9 @@ impl PreviewMeasure<'_> {
             let escape = next_ansi_escape_sequence(&line[pos..]);
             let printable_end = escape.as_ref().map_or(line.len(), |seq| pos + seq.start);
             let mut offset = pos;
-            for (cluster, mut w) in graphemes(&line[pos..printable_end], AmbiguousWidth::Narrow) {
+            for (cluster, mut w) in
+                graphemes(&line[pos..printable_end], self.context.metrics.ambiguous)
+            {
                 let start = offset;
                 offset += cluster.len();
                 if cluster == b"\t" {

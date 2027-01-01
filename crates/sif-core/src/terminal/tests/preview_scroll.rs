@@ -1,4 +1,25 @@
 use super::*;
+
+#[test]
+fn preview_wrap_counts_ambiguous_width() {
+    let pane = new_preview_test_pane(PreviewOpts {
+        wrap: true,
+        wrap_word: true,
+        ..default_preview_opts()
+    });
+    let mut measure = pane.measure(context());
+    measure.geometry = Some((5, 3));
+    measure.wrap_sign_width = 0;
+    let words = "·· ··".as_bytes();
+    assert_eq!(measure.word_wrap_ansi_line(words, 5, 0), [words]);
+    assert_eq!(measure.preview_line_height("···".as_bytes()), (1, false));
+    measure.context.metrics = TextMetrics::new(8, true);
+    assert_eq!(
+        measure.word_wrap_ansi_line(words, 5, 0),
+        ["··".as_bytes(); 2]
+    );
+    assert_eq!(measure.preview_line_height("···".as_bytes()), (2, false));
+}
 use crate::options::{Options, default_preview_opts, post_process_options};
 use crate::terminal::preview::{PaneId, Previews};
 use crate::terminal::render::Decorations;
