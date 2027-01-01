@@ -482,3 +482,16 @@ fn links_and_line_clears_keep_the_previous_style() {
         assert_eq!(interpret_code(other, Some(&red_on_blue)), red_on_blue);
     }
 }
+
+#[test]
+fn rgb_components_outside_a_byte_spill_over() {
+    for (code, expected) in [
+        ("38;2;1;2;3", 0x1010203),
+        ("38;2;256;0;0", 1 << 24),
+        ("38;2;1;256;0", 0x1010000),
+        ("38;2;0;1;257", 0x1000101),
+    ] {
+        let state = interpret_code(format!("\x1b[{code}m").as_bytes(), None);
+        assert_eq!(state.fg, Color(expected), "{code}");
+    }
+}
