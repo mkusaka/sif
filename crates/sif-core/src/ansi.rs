@@ -240,12 +240,10 @@ pub fn interpret_code(mut code: &[u8], previous: Option<&AnsiState>) -> AnsiStat
                 state.url = None;
             } else if let Some(sep) = memchr::memchr(b';', link) {
                 let (params, uri) = (&link[..sep], &link[sep + 1..]);
-                // Go's rune iteration sees malformed bytes as replacement characters,
-                // not controls. Inspect only decoded scalars and retain the original bytes.
-                let safe = |bytes: &[u8]| {
-                    bytes
-                        .utf8_chunks()
-                        .all(|chunk| !chunk.valid().chars().any(char::is_control))
+                // Match Go's hasControlChar: invalid UTF-8 can be a raw C1
+                // sequence, so reject it as well as decoded control characters.
+                let safe = |bytes| {
+                    std::str::from_utf8(bytes).is_ok_and(|s| !s.chars().any(char::is_control))
                 };
                 if safe(params) && safe(uri) {
                     state.url = Some(Arc::new(Url {
