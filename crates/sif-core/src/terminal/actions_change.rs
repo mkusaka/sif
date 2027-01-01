@@ -9,11 +9,11 @@ use crate::actions::{Action, ActionType, parse_single_action_list};
 use crate::constants::MAX_MULTI;
 use crate::options::{nth_transformer, split_nth};
 
-use super::{Req, WithNthSpec};
 use super::event_loop::{EventLoop, Invocation};
 use super::layout::ansi_label_printer;
-use super::render::{decode_runes, parse_prompt};
 use super::preview::PaneId;
+use super::render::{decode_runes, parse_prompt};
+use super::{Req, WithNthSpec};
 
 /// Return the next valid non-current value and the expression rotated so the
 /// picked value ends the list. A value rejected by validation is never current.
@@ -32,8 +32,15 @@ impl EventLoop<'_> {
         let kind = action.t;
         if kind == ChangeMulti {
             let old = self.locked.selection.multi;
-            let multi = if action.a.is_empty() { MAX_MULTI as usize } else {
-                action.a.parse::<isize>().ok().and_then(|n| usize::try_from(n).ok()).unwrap_or(old)
+            let multi = if action.a.is_empty() {
+                MAX_MULTI as usize
+            } else {
+                action
+                    .a
+                    .parse::<isize>()
+                    .ok()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .unwrap_or(old)
             };
             if old > 0 && multi != old {
                 self.locked.list.selected.clear();
@@ -43,16 +50,31 @@ impl EventLoop<'_> {
             self.req(&[Req::List, Req::Info]);
             return true;
         }
-        if matches!(kind, ChangeWithNth | TransformWithNth | BgTransformWithNth) && !self.locked.search.with_nth_enabled {
+        if matches!(kind, ChangeWithNth | TransformWithNth | BgTransformWithNth)
+            && !self.locked.search.with_nth_enabled
+        {
             return true;
         }
-        let first_line = !matches!(kind, ChangeHeader | TransformHeader | BgTransformHeader |
-            ChangeFooter | TransformFooter | BgTransformFooter | Transform | BgTransform);
+        let first_line = !matches!(
+            kind,
+            ChangeHeader
+                | TransformHeader
+                | BgTransformHeader
+                | ChangeFooter
+                | TransformFooter
+                | BgTransformFooter
+                | Transform
+                | BgTransform
+        );
         let printable = self.event.printable();
-        self.capture(action, first_line, Box::new(move |loop_, bytes| {
-            let value = decode_runes(&bytes).into_iter().collect::<String>();
-            loop_.apply_change(kind, pane, value, printable);
-        }));
+        self.capture(
+            action,
+            first_line,
+            Box::new(move |loop_, bytes| {
+                let value = decode_runes(&bytes).into_iter().collect::<String>();
+                loop_.apply_change(kind, pane, value, printable);
+            }),
+        );
         true
     }
 
@@ -60,7 +82,8 @@ impl EventLoop<'_> {
         use ActionType::*;
         match kind {
             ChangePrompt | TransformPrompt | BgTransformPrompt => {
-                let prompt = parse_prompt(&value, self.locked.palette.col_prompt, self.locked.metrics);
+                let prompt =
+                    parse_prompt(&value, self.locked.palette.col_prompt, self.locked.metrics);
                 self.locked.input.prompt_string = value;
                 self.locked.input.prompt = prompt;
                 self.req(&[Req::Prompt]);
@@ -75,23 +98,35 @@ impl EventLoop<'_> {
             }
             ChangeGhost | TransformGhost | BgTransformGhost => {
                 self.locked.input.ghost = value;
-                if self.locked.input.text.is_empty() { self.req(&[Req::Prompt]); }
+                if self.locked.input.text.is_empty() {
+                    self.req(&[Req::Prompt]);
+                }
             }
             ChangeHeader | TransformHeader | BgTransformHeader => {
-                if self.locked.change_header(&value) { self.update_layout(); }
-                else { self.req(&[Req::Header]); }
+                if self.locked.change_header(&value) {
+                    self.update_layout();
+                } else {
+                    self.req(&[Req::Header]);
+                }
             }
             ChangeFooter | TransformFooter | BgTransformFooter => {
-                if self.locked.change_footer(&value) { self.update_layout(); }
-                else { self.req(&[Req::Footer]); }
+                if self.locked.change_footer(&value) {
+                    self.update_layout();
+                } else {
+                    self.req(&[Req::Footer]);
+                }
             }
             ChangeHeaderLines | TransformHeaderLines | BgTransformHeaderLines => {
-                if let Ok(n) = value.parse::<usize>()
-                    && n <= isize::MAX as usize && n != self.locked.sections.header_lines
+                if let Ok(n) = value.parse::<isize>()
+                    && let Ok(n) = usize::try_from(n)
+                    && n != self.locked.sections.header_lines
                 {
                     self.locked.sections.header_lines = n;
                     self.changed = true;
-                    self.locked.list.selected.retain(|&index, _| (index as i64) >= n as i64);
+                    self.locked
+                        .list
+                        .selected
+                        .retain(|&index, _| (index as i64) >= n as i64);
                     self.locked.selection.target_index = self.locked.list.current_index();
                     self.update_layout();
                 }
@@ -103,9 +138,12 @@ impl EventLoop<'_> {
                 }
             }
             ChangePointer | TransformPointer | BgTransformPointer => {
-                let width = sif_util::width::string_width(&value, sif_util::width::AmbiguousWidth::Narrow);
+                let width =
+                    sif_util::width::string_width(&value, sif_util::width::AmbiguousWidth::Narrow);
                 if width <= 2 {
-                    if width != self.locked.decorations.pointer_len { self.locked.force_rerender_list(); }
+                    if width != self.locked.decorations.pointer_len {
+                        self.locked.force_rerender_list();
+                    }
                     self.locked.decorations.pointer = value;
                     self.locked.decorations.pointer_len = width;
                     self.locked.decorations.pointer_empty = " ".repeat(width as usize);
@@ -113,9 +151,13 @@ impl EventLoop<'_> {
                 }
             }
             ChangeNth | TransformNth | BgTransformNth => self.change_nth(kind, &value),
-            ChangeWithNth | TransformWithNth | BgTransformWithNth => self.change_with_nth(kind, &value),
+            ChangeWithNth | TransformWithNth | BgTransformWithNth => {
+                self.change_with_nth(kind, &value)
+            }
             Transform | BgTransform => {
-                if let Ok(actions) = parse_single_action_list(value.trim_matches(['\r', '\n']), printable) {
+                if let Ok(actions) =
+                    parse_single_action_list(value.trim_matches(['\r', '\n']), printable)
+                {
                     let actions: Vec<_> = actions.into_iter().map(Invocation::from).collect();
                     self.do_actions(&actions);
                 }
@@ -128,11 +170,36 @@ impl EventLoop<'_> {
         use ActionType::*;
         let state = &mut *self.locked;
         let (label, color, req, visible) = match kind {
-            ChangeHeaderLabel | TransformHeaderLabel | BgTransformHeaderLabel => (&mut state.labels.header, state.palette.col_header_label, Req::RedrawHeaderLabel, true),
-            ChangeFooterLabel | TransformFooterLabel | BgTransformFooterLabel => (&mut state.labels.footer, state.palette.col_footer_label, Req::RedrawFooterLabel, true),
-            ChangeInputLabel | TransformInputLabel | BgTransformInputLabel => (&mut state.labels.input, state.palette.col_input_label, Req::RedrawInputLabel, state.windows.input_border.is_some()),
-            ChangeListLabel | TransformListLabel | BgTransformListLabel => (&mut state.labels.list, state.palette.col_list_label, Req::RedrawListLabel, state.windows.list_border.is_some()),
-            ChangeBorderLabel | TransformBorderLabel | BgTransformBorderLabel => (&mut state.labels.outer, state.palette.col_border_label, Req::RedrawBorderLabel, state.windows.outer_border.is_some()),
+            ChangeHeaderLabel | TransformHeaderLabel | BgTransformHeaderLabel => (
+                &mut state.labels.header,
+                state.palette.col_header_label,
+                Req::RedrawHeaderLabel,
+                true,
+            ),
+            ChangeFooterLabel | TransformFooterLabel | BgTransformFooterLabel => (
+                &mut state.labels.footer,
+                state.palette.col_footer_label,
+                Req::RedrawFooterLabel,
+                true,
+            ),
+            ChangeInputLabel | TransformInputLabel | BgTransformInputLabel => (
+                &mut state.labels.input,
+                state.palette.col_input_label,
+                Req::RedrawInputLabel,
+                state.windows.input_border.is_some(),
+            ),
+            ChangeListLabel | TransformListLabel | BgTransformListLabel => (
+                &mut state.labels.list,
+                state.palette.col_list_label,
+                Req::RedrawListLabel,
+                state.windows.list_border.is_some(),
+            ),
+            ChangeBorderLabel | TransformBorderLabel | BgTransformBorderLabel => (
+                &mut state.labels.outer,
+                state.palette.col_border_label,
+                Req::RedrawBorderLabel,
+                state.windows.outer_border.is_some(),
+            ),
             ChangePreviewLabel | TransformPreviewLabel | BgTransformPreviewLabel => {
                 let p = &mut state.previews[pane];
                 (&mut p.label, p.label_color, Req::RedrawPreviewLabel, true)
@@ -141,7 +208,8 @@ impl EventLoop<'_> {
         };
         label.opts.label = value;
         if visible {
-            label.printer = ansi_label_printer(label.opts.label.as_bytes(), color, false, state.metrics);
+            label.printer =
+                ansi_label_printer(label.opts.label.as_bytes(), color, false, state.metrics);
             self.req(&[req]);
         } else if req == Req::RedrawBorderLabel
             && let Some(set_label) = &self.locked.shared.config.set_native_label
@@ -152,14 +220,31 @@ impl EventLoop<'_> {
 
     fn change_nth(&mut self, kind: ActionType, value: &str) {
         let search = &self.locked.search;
-        let resolve = |value: &str| if value.is_empty() { Ok(search.nth.clone()) } else { split_nth(value) };
-        let all_fields = |ranges: &[Range]| ranges.is_empty() || ranges.len() == 1 && ranges[0].is_full();
-        let is_current = |ranges: &[Range]| search.nth_current == ranges || all_fields(&search.nth_current) && all_fields(ranges);
+        let resolve = |value: &str| {
+            if value.is_empty() {
+                Ok(search.nth.clone())
+            } else {
+                split_nth(value)
+            }
+        };
+        let all_fields =
+            |ranges: &[Range]| ranges.is_empty() || ranges.len() == 1 && ranges[0].is_full();
+        let is_current = |ranges: &[Range]| {
+            search.nth_current == ranges || all_fields(&search.nth_current) && all_fields(ranges)
+        };
         let (value, rotated) = if kind == ActionType::ChangeNth {
-            next_value(value, |s| resolve(s).is_ok_and(|nth| is_current(&nth)), Some(&|s| resolve(s).is_ok()))
-        } else { (value, value.into()) };
+            next_value(
+                value,
+                |s| resolve(s).is_ok_and(|nth| is_current(&nth)),
+                Some(&|s| resolve(s).is_ok()),
+            )
+        } else {
+            (value, value.into())
+        };
         let nth = resolve(value).ok().filter(|nth| !is_current(nth));
-        if kind == ActionType::ChangeNth { self.rotate_action_argument(rotated.into_owned()); }
+        if kind == ActionType::ChangeNth {
+            self.rotate_action_argument(rotated.into_owned());
+        }
         if let Some(nth) = nth {
             self.changed = true;
             self.locked.search.nth_current = nth;
@@ -171,17 +256,27 @@ impl EventLoop<'_> {
         let search = &self.locked.search;
         let default = &search.with_nth_default;
         let (value, rotated) = if kind == ActionType::ChangeWithNth {
-            next_value(value, |s| (if s.is_empty() { default } else { s }) == search.with_nth_expr,
-                Some(&|s| nth_transformer(if s.is_empty() { default } else { s }).is_ok()))
-        } else { (value, value.into()) };
+            next_value(
+                value,
+                |s| (if s.is_empty() { default } else { s }) == search.with_nth_expr,
+                Some(&|s| nth_transformer(if s.is_empty() { default } else { s }).is_ok()),
+            )
+        } else {
+            (value, value.into())
+        };
         let value = if value.is_empty() { default } else { value };
         let next = if value != search.with_nth_expr {
             nth_transformer(value).ok().map(|make| {
-                let transform = (!value.is_empty()).then(|| make(&self.locked.shared.config.delimiter));
+                let transform =
+                    (!value.is_empty()).then(|| make(&self.locked.shared.config.delimiter));
                 (value.to_owned(), WithNthSpec { transform })
             })
-        } else { None };
-        if kind == ActionType::ChangeWithNth { self.rotate_action_argument(rotated.into_owned()); }
+        } else {
+            None
+        };
+        if kind == ActionType::ChangeWithNth {
+            self.rotate_action_argument(rotated.into_owned());
+        }
         if let Some((value, spec)) = next {
             self.locked.search.with_nth_expr = value;
             self.with_nth = Some(Arc::new(spec));

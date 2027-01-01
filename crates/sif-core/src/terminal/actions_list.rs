@@ -19,13 +19,16 @@ impl EventLoop<'_> {
         match action.t {
             Exclude | ExcludeMulti => {
                 if action.t == ExcludeMulti && !self.locked.list.selected.is_empty() {
-                    self.denylist.extend(self.locked.list.selected.keys().copied());
+                    self.denylist
+                        .extend(self.locked.list.selected.keys().copied());
                     self.locked.list.selected.clear();
                     self.locked.selection.version += 1;
                     self.changed = true;
                 } else if let Some(index) = self.locked.list.current_index() {
                     self.denylist.push(index);
-                    if action.t == Exclude { self.locked.deselect_item(index); }
+                    if action.t == Exclude {
+                        self.locked.deselect_item(index);
+                    }
                     self.changed = true;
                 }
                 self.changed |= action.t == ExcludeMulti;
@@ -49,10 +52,15 @@ impl EventLoop<'_> {
                 let mut previous = HashSet::new();
                 if action.t != SelectAll {
                     for i in 0..merger.len() {
-                        if self.locked.list.selected.is_empty() { break; }
+                        if self.locked.list.selected.is_empty() {
+                            break;
+                        }
                         let index = merger.get(i).expect("valid result index").index();
-                        if action.t == DeselectAll || self.locked.list.selected.contains_key(&index) {
-                            if action.t == ToggleAll { previous.insert(i); }
+                        if action.t == DeselectAll || self.locked.list.selected.contains_key(&index)
+                        {
+                            if action.t == ToggleAll {
+                                previous.insert(i);
+                            }
                             self.locked.deselect_item(index);
                         }
                     }
@@ -60,8 +68,13 @@ impl EventLoop<'_> {
                 if action.t != DeselectAll {
                     for i in 0..merger.len() {
                         if !previous.contains(&i) {
-                            let item = OwnedItemRef::new(&merger, merger.get(i).expect("valid result index"));
-                            if !self.locked.select_item(item) { break; }
+                            let item = OwnedItemRef::new(
+                                &merger,
+                                merger.get(i).expect("valid result index"),
+                            );
+                            if !self.locked.select_item(item) {
+                                break;
+                            }
                         }
                     }
                 }
@@ -70,12 +83,16 @@ impl EventLoop<'_> {
             Select if multi => {
                 if let Some(item) = self.locked.list.current_owned_item()
                     && self.locked.select_item_changed(item)
-                { self.req(&[Req::List, Req::Info]); }
+                {
+                    self.req(&[Req::List, Req::Info]);
+                }
             }
             Deselect if multi => {
                 if let Some(index) = self.locked.list.current_index()
                     && self.locked.deselect_item_changed(index)
-                { self.req(&[Req::List, Req::Info]); }
+                {
+                    self.req(&[Req::List, Req::Info]);
+                }
             }
             ToggleIn | ToggleOut => {
                 let up = (action.t == ToggleIn) == reversed;
@@ -86,20 +103,31 @@ impl EventLoop<'_> {
                     && self.locked.toggle_item(item)
                 {
                     if action.t != Toggle {
-                        self.locked.vmove(if action.t == ToggleUp { 1 } else { -1 }, true);
+                        self.locked
+                            .vmove(if action.t == ToggleUp { 1 } else { -1 }, true);
                     }
                     self.req(&[Req::Info, Req::List]);
                 }
             }
             Down | DownMatch | Up | UpMatch => {
-                let dir = if matches!(action.t, Up | UpMatch) { 1 } else { -1 };
+                let dir = if matches!(action.t, Up | UpMatch) {
+                    1
+                } else {
+                    -1
+                };
                 if self.locked.list.raw && matches!(action.t, DownMatch | UpMatch) {
                     if !self.locked.list.result_merger.is_empty() {
                         let cy = self.locked.list.cy;
-                        while self.locked.vmove(dir, true) && !self.locked.list.is_current_item_match() {}
-                        if !self.locked.list.is_current_item_match() { self.locked.vset(cy); }
+                        while self.locked.vmove(dir, true)
+                            && !self.locked.list.is_current_item_match()
+                        {}
+                        if !self.locked.list.is_current_item_match() {
+                            self.locked.vset(cy);
+                        }
                     }
-                } else { self.locked.vmove(dir, true); }
+                } else {
+                    self.locked.vmove(dir, true);
+                }
                 self.req(&[Req::List]);
             }
             ToggleRaw | EnableRaw | DisableRaw => self.set_raw(match action.t {
@@ -110,18 +138,30 @@ impl EventLoop<'_> {
             First | Best | Last | Position => {
                 let total = self.locked.list.merger.len() as i32;
                 let target = match action.t {
-                    Best if self.locked.list.raw => self.locked.list.result_merger.get(0)
+                    Best if self.locked.list.raw => self
+                        .locked
+                        .list
+                        .result_merger
+                        .get(0)
                         .and_then(|item| self.locked.list.merger.find_index(item.index()))
                         .map(|index| index as i32),
                     Last => Some(total - 1),
                     Position => {
-                        let Ok(mut n) = action.a.parse::<i64>() else { return true; };
-                        if n > 0 { n -= 1; } else if n < 0 { n += i64::from(total); }
+                        let Ok(mut n) = action.a.parse::<i64>() else {
+                            return true;
+                        };
+                        if n > 0 {
+                            n -= 1;
+                        } else if n < 0 {
+                            n += i64::from(total);
+                        }
                         Some(n.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32)
                     }
                     _ => Some(0),
                 };
-                if let Some(target) = target { self.locked.vset(target); }
+                if let Some(target) = target {
+                    self.locked.vset(target);
+                }
                 self.locked.constrain();
                 self.req(&[Req::List]);
             }
@@ -151,12 +191,16 @@ impl EventLoop<'_> {
             PrevSelected | NextSelected => {
                 if !self.locked.list.selected.is_empty() {
                     let total = self.locked.list.merger.len() as i32;
-                    let direction = if reversed == (action.t == NextSelected) { 1 } else { -1 };
+                    let direction = if reversed == (action.t == NextSelected) {
+                        1
+                    } else {
+                        -1
+                    };
                     for i in 1..total {
                         let y = (self.locked.list.cy + direction * i).rem_euclid(total);
-                        if self.locked.list.merger.get(y as usize)
-                            .is_some_and(|item| self.locked.list.selected.contains_key(&item.index()))
-                        {
+                        if self.locked.list.merger.get(y as usize).is_some_and(|item| {
+                            self.locked.list.selected.contains_key(&item.index())
+                        }) {
                             self.locked.vset(y);
                             self.req(&[Req::List]);
                             break;
@@ -170,7 +214,12 @@ impl EventLoop<'_> {
             }
             ToggleTrack | ToggleTrackCurrent | TrackCurrent | UntrackCurrent => {
                 let track = self.locked.tracking.track;
-                let current = || self.locked.list.current_index().map_or(TRACK_ENABLED, track_current);
+                let current = || {
+                    self.locked
+                        .list
+                        .current_index()
+                        .map_or(TRACK_ENABLED, track_current)
+                };
                 self.locked.tracking.track = match action.t {
                     ToggleTrack if track.disabled() => TRACK_ENABLED,
                     ToggleTrack if track.global() => TRACK_DISABLED,
@@ -179,8 +228,11 @@ impl EventLoop<'_> {
                     TrackCurrent if !track.global() => current(),
                     _ => track,
                 };
-                if action.t == TrackCurrent { self.req(&[Req::Info]); }
-                else { self.req(&[Req::Prompt, Req::Info]); }
+                if action.t == TrackCurrent {
+                    self.req(&[Req::Info]);
+                } else {
+                    self.req(&[Req::Prompt, Req::Info]);
+                }
             }
             _ => {}
         }
@@ -188,17 +240,26 @@ impl EventLoop<'_> {
     }
 
     fn set_raw(&mut self, raw: bool) {
-        if raw == self.locked.list.raw { return; }
+        if raw == self.locked.list.raw {
+            return;
+        }
         let pos = self.locked.list.cy - self.locked.list.offset;
         let mut index = self.locked.list.current_index();
         if raw {
             if self.locked.list.match_map.is_empty() {
-                self.locked.list.match_map = self.locked.list.result_merger.to_map()
-                    .into_iter().map(|(index, item)| (index, item.rank)).collect();
+                self.locked.list.match_map = self
+                    .locked
+                    .list
+                    .result_merger
+                    .to_map()
+                    .into_iter()
+                    .map(|(index, item)| (index, item.rank))
+                    .collect();
             }
             self.locked.list.merger = Arc::clone(&self.locked.search.pass_merger);
         } else {
-            if !self.locked.list.is_current_item_match() && self.locked.list.result_merger.len() > 1 {
+            if !self.locked.list.is_current_item_match() && self.locked.list.result_merger.len() > 1
+            {
                 let cy = self.locked.list.cy;
                 let total = self.locked.list.merger.len() as i32;
                 'nearest: for distance in 1..total {
@@ -242,7 +303,9 @@ impl EventLoop<'_> {
             while let Some(item) = state.list.merger.get(edge as usize) {
                 sum += state.list_cache.num_item_lines(item, max, measure).0;
                 if sum >= max {
-                    if direction < 0 && sum > max { edge += 1; }
+                    if direction < 0 && sum > max {
+                        edge += 1;
+                    }
                     break;
                 }
                 edge += direction;
@@ -251,7 +314,9 @@ impl EventLoop<'_> {
                 let (cy, offset) = (self.locked.list.cy, self.locked.list.offset);
                 self.locked.vset(cy + direction);
                 self.locked.constrain();
-                if cy == self.locked.list.cy { break; }
+                if cy == self.locked.list.cy {
+                    break;
+                }
                 if i > 0 && (self.locked.list.offset - edge) * direction > 0 {
                     self.locked.list.cy = cy;
                     self.locked.list.offset = offset;

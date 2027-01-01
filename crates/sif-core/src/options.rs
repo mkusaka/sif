@@ -23,7 +23,7 @@ pub use parsers::{
     parse_preview_window, parse_scheme, parse_size, parse_theme, parse_tiebreak,
     parse_tmux_options, parse_walker_opts, split_nth, str_lines,
 };
-pub(crate) use parsers::{go_lower, parse_float};
+pub(crate) use parsers::{go_lower, parse_float, parse_preview_window_tracking_alternative};
 pub use validation::{
     border_columns, border_lines, input_border_faces_list, no_separator_line, post_process_options,
     resolve_input_border_shape, validate_options, validate_sign, validate_spinner,

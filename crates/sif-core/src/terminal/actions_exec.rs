@@ -21,7 +21,9 @@ impl EventLoop<'_> {
             Async => {
                 self.in_bg_callback = true;
                 for callback in std::mem::take(&mut self.callbacks) {
-                    if self.becoming { break; }
+                    if self.becoming {
+                        break;
+                    }
                     let version = shared.background.state.lock().unwrap().version;
                     if version == callback.version {
                         (callback.callback)(self);
@@ -33,19 +35,32 @@ impl EventLoop<'_> {
             BgCancel => shared.cancel_background(false),
             Execute | ExecuteSilent | ExecuteMulti => {
                 self.flush_preview();
-                self.locked.execute_command(&action.a, action.t == ExecuteMulti,
-                    action.t == ExecuteSilent, false, false, None);
+                self.locked.execute_command(
+                    &action.a,
+                    action.t == ExecuteMulti,
+                    action.t == ExecuteSilent,
+                    false,
+                    false,
+                    None,
+                );
             }
             Become | Reload | ReloadSync => {
                 let is_become = action.t == Become;
-                if !is_become { self.locked.info.failed = None; }
+                if !is_become {
+                    self.locked.info.failed = None;
+                }
                 let (valid, list) = self.locked.build_plus_list(&action.a, false);
                 if !valid {
                     let flags = has_preview_flags(&action.a);
-                    if is_become || flags.slot && !flags.force_update { return true; }
+                    if is_become || flags.slot && !flags.force_update {
+                        return true;
+                    }
                 }
                 let query = self.locked.input.text.iter().collect::<String>();
-                let Ok(expanded) = self.locked.replace_placeholder(config, &action.a, false, &query, &list) else {
+                let Ok(expanded) = self
+                    .locked
+                    .replace_placeholder(config, &action.a, false, &query, &list)
+                else {
                     self.req(&[Req::Fatal]);
                     return true;
                 };
@@ -57,16 +72,26 @@ impl EventLoop<'_> {
                     };
                     let env = self.locked.environ_impl(config, None);
                     *shared.become_slot.lock().unwrap() = Some(PendingBecome {
-                        executor: Arc::clone(&config.executor), tty_in, command: expanded, env,
+                        executor: Arc::clone(&config.executor),
+                        tty_in,
+                        command: expanded,
+                        env,
                         proxy_script: config.proxy_script.clone(),
                     });
                     self.becoming = true;
                 } else {
                     let sync = action.t == ReloadSync;
-                    let command = decode_runes(expanded.command.as_encoded_bytes()).into_iter().collect();
+                    let command = decode_runes(expanded.command.as_encoded_bytes())
+                        .into_iter()
+                        .collect();
                     if let Some(mut previous) = self.new_command.replace(ReloadCommand {
-                        command, temp_files: expanded.temp_files, environ: None, sync,
-                    }) { previous.cleanup(); }
+                        command,
+                        temp_files: expanded.temp_files,
+                        environ: None,
+                        sync,
+                    }) {
+                        previous.cleanup();
+                    }
                     self.locked.info.reading = true;
                     self.locked.info.reading_sync = sync;
                     if !self.locked.tracking.id_nth.is_empty() {
@@ -74,10 +99,13 @@ impl EventLoop<'_> {
                         if !self.locked.tracking.track.disabled()
                             && let Some(item) = self.locked.list.current_item()
                         {
-                            self.locked.tracking.key = track_key_for(item, &self.locked.tracking.id_nth, config);
+                            self.locked.tracking.key =
+                                track_key_for(item, &self.locked.tracking.id_nth, config);
                             self.locked.tracking.key_cache.clear();
                             self.locked.tracking.blocked = true;
-                            if !self.locked.input.inputless { self.locked.renderer.hide_cursor(); }
+                            if !self.locked.input.inputless {
+                                self.locked.renderer.hide_cursor();
+                            }
                             self.req(&[Req::Prompt, Req::Info]);
                         }
                     }

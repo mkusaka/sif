@@ -1,7 +1,7 @@
 use sif_tui::Renderer;
 
 use crate::actions::{Action, ActionType};
-use crate::options::{WindowPosition, parse_preview_window};
+use crate::options::{WindowPosition, parse_preview_window_tracking_alternative};
 
 use super::Req;
 use super::event_loop::EventLoop;
@@ -18,7 +18,11 @@ impl EventLoop<'_> {
         match action.t {
             TogglePreview | ShowPreview | HidePreview => {
                 let has_default = !target.opts.command.is_empty();
-                let active = if action.preview2 && has_default { !target.active_opts().hidden } else { target.active };
+                let active = if action.preview2 && has_default {
+                    !target.active_opts().hidden
+                } else {
+                    target.active
+                };
                 if match action.t {
                     ShowPreview => has_default && !active,
                     HidePreview => active,
@@ -37,14 +41,23 @@ impl EventLoop<'_> {
                     opts.wrap = opts.wrap_word;
                 } else {
                     opts.wrap = !opts.wrap;
-                    if !opts.wrap { opts.wrap_word = false; }
+                    if !opts.wrap {
+                        opts.wrap_word = false;
+                    }
                 }
                 let previous = opts.clone();
                 let config = &self.locked.shared.config;
                 let state = &mut *self.locked;
-                state.previews[pane].update_preview_scroll(context, ScrollPlaceholders {
-                    config, last_action: &state.binding.last_action, prompt: &state.input.prompt_string,
-                }, &previous, false);
+                state.previews[pane].update_preview_scroll(
+                    context,
+                    ScrollPlaceholders {
+                        config,
+                        last_action: &state.binding.last_action,
+                        prompt: &state.input.prompt_string,
+                    },
+                    &previous,
+                    false,
+                );
                 state.previews[pane].rendered.version = 0;
                 self.req(&[Req::PreviewRefresh]);
             }
@@ -52,7 +65,9 @@ impl EventLoop<'_> {
                 let target = &mut self.locked.previews[pane];
                 if !target.active {
                     target.forced = true;
-                    if action.preview2 { target.active_opts_mut().hidden = false; }
+                    if action.preview2 {
+                        target.active_opts_mut().hidden = false;
+                    }
                     self.update_preview_window(None);
                 }
                 let target = &mut self.locked.previews[pane];
@@ -70,7 +85,9 @@ impl EventLoop<'_> {
             PreviewTop | PreviewBottom if target.has_preview_window() => {
                 let scroll = target.preview_scroll(context);
                 let bottom = action.t == PreviewBottom;
-                if bottom || scroll.bottom > scroll.header_lines { target.output.following.set(bottom); }
+                if bottom || scroll.bottom > scroll.header_lines {
+                    target.output.following.set(bottom);
+                }
                 self.set_preview_offset(pane, scroll, if bottom { scroll.bottom } else { 0 });
             }
             PreviewUp | PreviewDown if target.has_preview_window() => {
@@ -89,17 +106,20 @@ impl EventLoop<'_> {
         let previous = self.locked.previews[id].active_opts().clone();
         let primary = id == PaneId::Primary;
         let (old_height, old_separator) = if primary {
-            (self.locked.measure_layout().input_height(Some(&previous)), self.locked.separator_length(Some(&previous)))
-        } else { (0, 0) };
+            (
+                self.locked.measure_layout().input_height(Some(&previous)),
+                self.locked.separator_length(Some(&previous)),
+            )
+        } else {
+            (0, 0)
+        };
         let pane = &mut self.locked.previews[id];
         // Go's initial alternative is shared by shallow copies. Preserve its
         // toggle-driven state, but clear overrides caused by fitting or dragging.
-        if let (Some(initial), Some(current)) = (&mut pane.initial_opts.alternative, &pane.opts.alternative)
-            && initial.position == current.position
-            && initial.size == current.size
-            && initial.scroll == current.scroll
-            && initial.header_lines == current.header_lines
-            && initial.border == current.border
+        if primary
+            && self.primary_inherits_alternative
+            && let (Some(initial), Some(current)) =
+                (&mut pane.initial_opts.alternative, &pane.opts.alternative)
         {
             initial.hidden = current.hidden || current.restore_hidden;
             initial.wrap = current.wrap;
@@ -111,42 +131,84 @@ impl EventLoop<'_> {
         pane.opts.command = current.command;
         pane.opts.wrap = current.wrap;
         pane.opts.wrap_word = current.wrap_word;
-        let (token, rest) = action.a.split_once('|').map_or((action.a.as_str(), None), |(token, rest)| (token, Some(rest)));
-        if !token.is_empty() && pane.initial_opts.hidden { pane.opts.hidden = false; }
+        let (token, rest) = action
+            .a
+            .split_once('|')
+            .map_or((action.a.as_str(), None), |(token, rest)| {
+                (token, Some(rest))
+            });
+        if !token.is_empty() && pane.initial_opts.hidden {
+            pane.opts.hidden = false;
+        }
         // Like Go, keep the options parsed before an invalid token.
-        let _ = parse_preview_window(&mut pane.opts, token, action.preview2);
-        if !primary { pane.opts.position = previous.position; }
-        if let Some(rest) = rest { self.rotate_action_argument(format!("{rest}|{token}")); }
+        let mut inherits_alternative = true;
+        let _ = parse_preview_window_tracking_alternative(
+            &mut pane.opts,
+            token,
+            action.preview2,
+            &mut inherits_alternative,
+        );
+        if primary {
+            self.primary_inherits_alternative = inherits_alternative;
+        } else {
+            pane.opts.position = previous.position;
+        }
+        if let Some(rest) = rest {
+            self.rotate_action_argument(format!("{rest}|{token}"));
+        }
         let variant = if self.locked.previews[id].opts.alternative.is_some() {
-            self.locked.measure_layout().window_layout(
-                self.locked.renderer.max_x(), self.locked.renderer.max_y(),
-                self.locked.need_preview_window() || self.locked.previews[id].forced,
-            ).0
-        } else { PreviewVariant::Main };
+            self.locked
+                .measure_layout()
+                .window_layout(
+                    self.locked.renderer.max_x(),
+                    self.locked.renderer.max_y(),
+                    self.locked.need_preview_window() || self.locked.previews[id].forced,
+                )
+                .0
+        } else {
+            PreviewVariant::Main
+        };
         let next = self.locked.previews[id].opts_for(variant);
-        if !previous.same_geometry(next) || primary && self.locked.measure_layout().input_height(Some(next)) != old_height {
+        if !previous.same_geometry(next)
+            || primary && self.locked.measure_layout().input_height(Some(next)) != old_height
+        {
+            // The old active variant can refer to an alternative that was
+            // removed by the new options. Keep the pane valid during layout.
+            self.locked.previews[id].active_variant = variant;
             self.update_preview_window(Some(id));
             if self.locked.previews[id].active && previous.hidden {
                 self.locked.previews[id].refresh = PreviewRefresh::Pending;
             }
         } else {
             let content_changed = !previous.same_content_layout(next);
-            let separator_changed = primary && self.locked.separator_length(Some(next)) != old_separator;
+            let separator_changed =
+                primary && self.locked.separator_length(Some(next)) != old_separator;
             self.locked.previews[id].active_variant = variant;
             if content_changed {
                 self.locked.previews[id].rendered.version = 0;
                 self.req(&[Req::PreviewRefresh]);
             }
-            if separator_changed { self.req(&[Req::Info]); }
+            if separator_changed {
+                self.req(&[Req::Info]);
+            }
         }
         let config = &self.locked.shared.config;
         let context = self.locked.preview_context(config.tmux);
         let state = &mut *self.locked;
         let before = state.previews[id].output.offset;
-        state.previews[id].update_preview_scroll(context, ScrollPlaceholders {
-            config, last_action: &state.binding.last_action, prompt: &state.input.prompt_string,
-        }, &previous, true);
-        if before != state.previews[id].output.offset { self.req(&[Req::PreviewRefresh]); }
+        state.previews[id].update_preview_scroll(
+            context,
+            ScrollPlaceholders {
+                config,
+                last_action: &state.binding.last_action,
+                prompt: &state.input.prompt_string,
+            },
+            &previous,
+            true,
+        );
+        if before != state.previews[id].output.offset {
+            self.req(&[Req::PreviewRefresh]);
+        }
     }
 
     pub fn flush_preview(&mut self) {
@@ -241,7 +303,9 @@ impl EventLoop<'_> {
             scroll.constrain(offset)
         };
         if offset != previous {
-            pane.output.following.set(offset > previous && offset >= scroll.bottom);
+            pane.output
+                .following
+                .set(offset > previous && offset >= scroll.bottom);
         }
         self.set_preview_offset(id, scroll, offset);
     }
