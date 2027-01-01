@@ -27,12 +27,12 @@ fn mkfifo(path: &Path, mode: libc::mode_t) -> io::Result<()> {
 pub(crate) struct Fifo(pub PathBuf);
 
 impl Fifo {
-    pub(crate) fn new(name: &str) -> io::Result<Self> {
+    pub(crate) fn new(dir: &Path, name: &str) -> io::Result<Self> {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
-        let path = std::env::temp_dir().join(format!("fzf-{name}-{}-{now}", std::process::id()));
+        let path = dir.join(format!("fzf-{name}-{}-{now}", std::process::id()));
         mkfifo(&path, 0o600)?;
         Ok(Self(path))
     }

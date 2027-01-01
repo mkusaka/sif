@@ -2,10 +2,10 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufRead, BufReader, IsTerminal, Read, Write};
+use std::io::{self, BufRead, BufReader, IsTerminal, Write};
 use std::os::fd::AsFd;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -18,7 +18,7 @@ use std::time::Duration;
 use sif_util::Executor;
 
 use crate::constants::{EXIT_BECOME, EXIT_OK};
-use crate::functions::write_temporary_file;
+use crate::functions::write_temporary_file_in;
 use crate::options::{DEFAULT_BORDER_SHAPE, Options, SizeSpec};
 use crate::proxy_unix::{Fifo, ForwardInterrupt, open_input_pipe, open_output_pipe};
 use crate::reader::read_cancellable;
@@ -205,10 +205,20 @@ pub fn popup_arg_str(args: &[String], opts: &Options) -> (String, PathBuf) {
         });
     }
     command.push_str(" --no-popup --no-height");
-    (
-        command,
-        std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
-    )
+    (command, working_dir())
+}
+
+fn working_dir() -> PathBuf {
+    // Preserve a valid logical $PWD, as Go's os.Getwd does on Unix.
+    if let Some(pwd) = std::env::var_os("PWD")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        && let (Ok(pwd_meta), Ok(cur_meta)) = (fs::metadata(&pwd), fs::metadata("."))
+        && (pwd_meta.dev(), pwd_meta.ino()) == (cur_meta.dev(), cur_meta.ino())
+    {
+        return pwd;
+    }
+    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
 
 pub(crate) struct TempPath(pub PathBuf);
@@ -243,7 +253,7 @@ fn copy_proxy_output(
 ) -> io::Result<()> {
     let mut pipe = BufReader::new(pipe);
     let mut record = Vec::new();
-    let mut stdout = io::stdout().lock();
+    let mut stdout = output.is_none().then(|| io::stdout().lock());
     loop {
         let result = if let Some(out) = &output {
             match pipe.read_until(sep, &mut record) {
@@ -262,7 +272,7 @@ fn copy_proxy_output(
                 Ok([]) => break,
                 Ok(chunk) => {
                     let count = chunk.len();
-                    stdout.write_all(chunk)?;
+                    stdout.as_mut().unwrap().write_all(chunk)?;
                     pipe.consume(count);
                     Ok(())
                 }
@@ -289,7 +299,7 @@ fn copy_proxy_output(
             Err(err) => return Err(err),
         }
     }
-    if output.is_none() {
+    if let Some(mut stdout) = stdout {
         stdout.flush()?;
     }
     Ok(())
@@ -389,11 +399,27 @@ pub fn run_proxy(
     opts: &mut Options,
     with_exports: bool,
 ) -> io::Result<i32> {
-    let output = Fifo::new("proxy-output")?;
+    run_proxy_in(
+        &std::env::temp_dir(),
+        command_prefix,
+        cmd_builder,
+        opts,
+        with_exports,
+    )
+}
+
+fn run_proxy_in(
+    dir: &Path,
+    command_prefix: &str,
+    cmd_builder: impl FnOnce(&Path, bool) -> io::Result<Command>,
+    opts: &mut Options,
+    with_exports: bool,
+) -> io::Result<i32> {
+    let output = Fifo::new(dir, "proxy-output")?;
     let input = if opts.input.is_none() && (opts.force_tty_in || io::stdin().is_terminal()) {
         None
     } else {
-        Some(Fifo::new("proxy-input")?)
+        Some(Fifo::new(dir, "proxy-input")?)
     };
     let mut command = command_prefix.as_bytes().to_vec();
     command.extend_from_slice(br#" --no-force-tty-in --proxy-script "$0""#);
@@ -414,7 +440,7 @@ pub fn run_proxy(
         (Vec::new(), false)
     };
     exports.push(command);
-    let temp = TempPath(write_temporary_file(&exports, "\n")?);
+    let temp = TempPath(write_temporary_file_in(dir, &exports, b"\n")?);
     // Pre-create the become file, so it cannot be planted on a shared TMPDIR.
     let become_file = TempPath::with_suffix(&temp.0, BECOME_SUFFIX)?;
     let mut cmd = cmd_builder(&temp.0, need_bash)?;
@@ -481,6 +507,8 @@ pub fn run_proxy(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{functions::TestDir, options::default_options};
+    use std::sync::mpsc;
     use std::time::Instant;
 
     #[test]
@@ -521,6 +549,68 @@ mod tests {
             "expected updates to be coalesced, applied all {}",
             applied.len()
         );
+    }
+
+    #[test]
+    fn transports_binary_records_and_reaps_proxy() {
+        let dir = TestDir::new();
+        let folder = dir.0.join("path with 'quotes' and $symbols");
+        fs::create_dir(&folder).unwrap();
+        let (input, source) = mpsc::channel();
+        let (output, sink) = mpsc::channel();
+        let mut opts = default_options(&|_| None);
+        opts.input = Some(source);
+        opts.output = Some(output);
+        opts.print_sep = "\0".into();
+        let records = [b"first\nline".to_vec(), vec![0xff; 128 * 1024], vec![]];
+        for record in &records {
+            input.send(record.clone()).unwrap();
+        }
+        drop(input);
+        let code = run_proxy_in(
+            &folder,
+            "sh -c 'cat; printf partial; exit 1' fzf",
+            |path, bash| {
+                let mut wrapper = Command::new(crate::proxy_unix::sh(bash));
+                wrapper.arg(path);
+                Ok(wrapper)
+            },
+            &mut opts,
+            true,
+        )
+        .unwrap();
+        assert_eq!(code, 1);
+        opts.output.take();
+        assert_eq!(
+            sink.into_iter().collect::<Vec<_>>(),
+            records.map(|mut record| {
+                record.push(0);
+                record
+            })
+        );
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn proxy_exit_without_opening_fifos_does_not_block() {
+        let dir = TestDir::new();
+        let (_input, source) = mpsc::channel();
+        let mut opts = default_options(&|_| None);
+        opts.input = Some(source);
+        let code = run_proxy_in(
+            &dir.0,
+            "unused",
+            |_, _| {
+                let mut shell = Command::new("sh");
+                shell.args(["-c", "exit 130"]);
+                Ok(shell)
+            },
+            &mut opts,
+            false,
+        )
+        .unwrap();
+        assert_eq!(code, 130);
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
     }
 
     #[test]

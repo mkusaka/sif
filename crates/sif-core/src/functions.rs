@@ -1,6 +1,6 @@
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, BufWriter, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -34,9 +34,17 @@ pub fn write_temporary_file(
     data: &[impl AsRef<[u8]>],
     print_sep: impl AsRef<[u8]>,
 ) -> io::Result<PathBuf> {
-    let (path, mut file) = create_temp(&std::env::temp_dir(), "fzf-temp-")?;
+    write_temporary_file_in(&std::env::temp_dir(), data, print_sep.as_ref())
+}
+
+pub(crate) fn write_temporary_file_in(
+    dir: &Path,
+    data: &[impl AsRef<[u8]>],
+    sep: &[u8],
+) -> io::Result<PathBuf> {
+    let (path, file) = create_temp(dir, "fzf-temp-")?;
     let result = (|| {
-        let sep = print_sep.as_ref();
+        let mut file = BufWriter::new(file);
         if data.is_empty() {
             file.write_all(sep)?;
         }
@@ -44,7 +52,7 @@ pub fn write_temporary_file(
             file.write_all(record.as_ref())?;
             file.write_all(sep)?;
         }
-        Ok(())
+        file.flush()
     })();
     if result.is_err() {
         let _ = fs::remove_file(&path);
