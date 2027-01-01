@@ -25,6 +25,7 @@ import time
 from bench_pty import Screen
 
 CSI = re.compile(rb'\x1b\[[0-?]*[ -/]*[@-~]')
+FRAME_END = b'\x1b[?2026l'
 ROW = re.compile(rb'r[0-9]{8}')
 PTY_OPTS = ['--no-color', '--no-mouse', '--no-unicode', '--layout=reverse']
 LOAD = {
@@ -51,14 +52,18 @@ if sys.platform == 'darwin':
     LIB = ctypes.CDLL('/usr/lib/libSystem.B.dylib', use_errno=True)
     LIB.proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64,
                                 ctypes.c_void_p, ctypes.c_int]
+    LIB.proc_pid_rusage.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
 
     def usage(pid):
-        # PROC_PIDTASKINFO: virtual size, resident size, user/system ns, ...
-        buf = ctypes.create_string_buffer(96)
-        size = LIB.proc_pidinfo(pid, 4, 0, buf, len(buf))
-        if size < 32:
+        # PROC_PIDTASKINFO gives current resident bytes; RUSAGE_INFO_V0 includes
+        # self CPU time for both live and exited threads, in nanoseconds.
+        task = ctypes.create_string_buffer(96)
+        times = ctypes.create_string_buffer(96)
+        if (LIB.proc_pidinfo(pid, 4, 0, task, len(task)) < 16
+                or LIB.proc_pid_rusage(pid, 0, times) != 0):
             return None
-        _, rss, user, system = struct.unpack_from('=QQQQ', buf)
+        rss = struct.unpack_from('=Q', task, 8)[0]
+        user, system = struct.unpack_from('=QQ', times, 16)
         return rss, (user + system) / 1e6
 else:
     def usage(pid):
@@ -140,21 +145,23 @@ class Finder:
         fcntl.ioctl(self.fd if fd is None else fd, termios.TIOCSWINSZ,
                     struct.pack('HHHH', rows, cols, 0, 0))
 
-    def sample(self):
+    def sample(self, force=False):
         now = CLOCK()
-        if now >= self.next_sample:
+        if force or now >= self.next_sample:
             if (sample := usage(self.pid)) is not None:
                 previous = self.usage or sample
                 self.usage = tuple(max(a, b) for a, b in zip(previous, sample))
             self.next_sample = now + .01
 
-    def until(self, marker):
+    def until(self, marker, frame=True):
         deadline = CLOCK() + self.timeout
         marker = re.compile(re.escape(marker)) if isinstance(marker, bytes) else marker
         while True:
-            clean = CSI.sub(b'', self.pending)
-            if marker.search(clean):
+            end = self.pending.rfind(FRAME_END) if frame else len(self.pending)
+            if end >= 0 and marker.search(CSI.sub(b'', self.pending[:end])):
                 return CLOCK()
+            if end >= 0 and frame:
+                self.pending = self.pending[end + len(FRAME_END):]
             remaining = deadline - CLOCK()
             if remaining <= 0:
                 raise TimeoutError(f'missing {marker.pattern!r}; tty tail: {self.log[-500:]!r}')
@@ -163,15 +170,14 @@ class Finder:
             except (OSError, EOFError) as error:
                 raise EOFError(f'finder exited; tty tail: {self.log[-500:]!r}') from error
             self.log = (self.log + data)[-4096:]
-            self.pending = (self.pending[-256:] + data)
-            if not data:
-                self.sample()
+            self.pending = self.pending + data
+            self.sample()
 
-    def key(self, keys, marker):
+    def key(self, keys, marker, frame=True):
         self.pending = b''
         start = CLOCK()
         os.write(self.fd, keys)
-        return elapsed(start, self.until(marker))
+        return elapsed(start, self.until(marker, frame))
 
     def profile_ready(self):
         if self.attach:
@@ -263,7 +269,7 @@ def interactive(command, scenario, n, path, directory, args):
     elif group == 'ui':
         options += {
             'toggle-all': ['--multi', '--bind=ctrl-t:toggle-all'],
-            'accept-many': ['--multi', '--bind=load:select-all'],
+            'accept-many': ['--multi', '--bind=ctrl-t:select-all'],
             'preview': ['--bind=ctrl-p:toggle-preview,alt-down:preview-page-down',
                         '--preview-window=right:50%:hidden', '--preview=seq -f pv%03g 100'],
             'wrap': ['--wrap'],
@@ -346,14 +352,14 @@ def interactive(command, scenario, n, path, directory, args):
                     elif name == 'change-with-nth':
                         metrics['change_ms'] = f.key(b'\x14', b'root/dir000/zxq/vyk/main.rs')
                     elif name == 'accept-many':
-                        f.until(re.compile(rb'\(' + str(n).encode() + rb'\)'))
+                        f.key(b'\x14', re.compile(rb'\(' + str(n).encode() + rb'\)'))
                         start = CLOCK()
                         os.write(f.fd, b'\r')
                         metrics['accept_ms'] = elapsed(start, f.wait())
                         out.seek(0)
                         if sum(1 for _ in out) != n:
                             raise ValueError('accept did not output every selected record')
-                f.sample()
+                f.sample(force=True)
                 if f.usage:
                     metrics['rss_mib'] = f.usage[0] / (1024 * 1024)
                     metrics['cpu_ms'] = f.usage[1]
@@ -406,8 +412,8 @@ def calibrate(directory, args):
             " if data == bytes([3]): break\\n os.write(fd,data)')")
     with tempfile.TemporaryFile(dir=directory) as out:
         with Finder([sys.executable, '-c', code], None, out, environment(), args.timeout, None) as f:
-            f.until(b'READY')
-            return [f.key(b'X', b'X') for _ in range(100)]
+            f.until(b'READY', frame=False)
+            return [f.key(b'X', b'X', frame=False) for _ in range(100)]
 
 
 def cases(args):
