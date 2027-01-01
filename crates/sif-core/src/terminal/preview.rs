@@ -1,5 +1,16 @@
+#[cfg(test)]
+#[path = "tests/preview_worker.rs"]
+mod tests;
+
+use std::ffi::OsStr;
+use std::io::{self, BufRead, BufReader};
+use std::os::fd::OwnedFd;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use sif_tui::{
     BorderShape, ColorPair, LightRenderer, LightWindow, Palette, Renderer, Window, WindowType,
@@ -8,17 +19,27 @@ use sif_tui::{
 use sif_util::eventbox::{Event as KeyedEvent, EventBox};
 
 use crate::Merger;
-use crate::options::{LabelOpts, LayoutType, Options, PreviewOpts, WindowPosition};
+use crate::options::{LabelOpts, LayoutType, Options, PreviewOpts, SizeSpec, WindowPosition};
 
 use super::exec::{CommandWait, Environment, RunningCmd};
-use super::layout::{BorderLabel, Borders, LayoutState, border_columns, border_lines, print_label};
+use super::layout::{
+    BorderLabel, Borders, LayoutState, border_columns, border_lines, calculate_size, print_label,
+};
 use super::list::OwnedItemRef;
-use super::placeholder::PlaceholderJob;
-use super::preview_render::{PreviewContext, PreviewScroll, PreviewScrollKey, ScrollPlaceholders};
+use super::placeholder::{ExpandedCommand, PlaceholderItem, PlaceholderJob, replace_placeholder};
+use super::preview_render::{
+    PreviewContext, PreviewScroll, PreviewScrollKey, ScrollPlaceholders, split_on_ind,
+};
 use super::render::{Decorations, TextMetrics};
 use super::{ReqEvent, ResumableState, Shared, State};
 
 pub(super) const CLEAR_CODE: &[u8] = b"\x1b[2J";
+const CHUNK_DELAY: Duration = Duration::from_millis(100);
+const LOADING_DELAY: Duration = Duration::from_millis(500);
+const CANCEL_WAIT: Duration = Duration::from_millis(500);
+// Cancellation is a request-scoped atomic, not a channel. Check it even while
+// a command is silent, including when its stdout closed before it exits.
+const CANCEL_POLL: Duration = Duration::from_millis(10);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub(super) enum PaneId {
@@ -286,6 +307,8 @@ pub(super) struct PreviewResult {
     pub version: i64,
     pub lines: Arc<[Arc<[u8]>]>,
     pub item: Option<OwnedItemRef>,
+    // A query-only command can run without a focused item (Go's minItem).
+    pub empty_item: bool,
     pub cleared: bool,
     pub spinner: String,
 }
@@ -424,7 +447,48 @@ impl PreviewPane {
         placeholders: ScrollPlaceholders<'_>,
         result: PreviewResult,
     ) {
-        todo!("display")
+        if self.output.result.version != result.version {
+            let follow = self.active_opts().follow;
+            let (offset, pending) =
+                if (result.item.is_some() || result.empty_item) && !result.cleared && !follow {
+                    let (offset, pending) = self
+                        .measure(context)
+                        .evaluate_scroll_offset(placeholders, &result);
+                    if pending && self.has_preview_window() && result.lines.len() <= offset as usize
+                    {
+                        return;
+                    }
+                    (offset, pending)
+                } else {
+                    (0, false)
+                };
+            self.output.offset_pending = pending;
+            self.output.following.force(follow);
+            self.output.offset = offset;
+        } else if self.output.offset_pending && self.has_preview_window() {
+            let (offset, pending) = self
+                .measure(context)
+                .evaluate_scroll_offset(placeholders, &result);
+            if !pending {
+                self.output.offset = offset;
+                self.output.offset_pending = false;
+            }
+        }
+        self.output.result = result;
+        if self.has_preview_window() && self.output.following.enabled() {
+            let mut offset = self.preview_scroll(context).bottom;
+            if !self.active_opts().wrap {
+                offset = offset.max(self.output.offset);
+            }
+            self.output.offset = offset;
+        } else {
+            self.output.offset = sif_util::util::constrain(
+                self.output.offset,
+                0,
+                self.output.result.lines.len() as i32 - 1,
+            );
+        }
+        self.print_preview(renderer, context);
     }
 
     pub fn border_shape(&self, layout: LayoutType, primary: &PreviewOpts) -> BorderShape {
@@ -511,7 +575,254 @@ impl PreviewPane {
 
 impl PaneShared {
     pub fn run(self: Arc<Self>, config: PreviewWorkerConfig) {
-        todo!("run")
+        self.run_with(config, |job| replace_placeholder(job.params()));
+    }
+
+    fn run_with(
+        &self,
+        config: PreviewWorkerConfig,
+        expand: impl Fn(&PlaceholderJob) -> io::Result<ExpandedCommand>,
+    ) {
+        let mut version = 0;
+        loop {
+            let request = self.requests.wait(|events| {
+                if events.remove(&PaneKey::Quit).is_some() {
+                    events.clear();
+                    return None;
+                }
+                match events.remove(&PaneKey::Enqueue) {
+                    Some(PaneEvent::Enqueue(request)) => Some(request),
+                    _ => unreachable!("sole preview inbox consumer"),
+                }
+            });
+            let Some(request) = request else { return };
+            if request.canceled.load(Ordering::Acquire) {
+                continue;
+            }
+            let send = |delayed, result| {
+                let event = PreviewEvent {
+                    pane: self.id,
+                    generation: request.generation,
+                    result,
+                };
+                config.req_box.set(if delayed {
+                    ReqEvent::PreviewDelayed(event)
+                } else {
+                    ReqEvent::PreviewDisplay(event)
+                });
+            };
+            version += 1;
+            let command_version = version;
+            let Some(item) = &request.command.all_items.current else {
+                send(
+                    false,
+                    PreviewResult {
+                        version,
+                        ..PreviewResult::default()
+                    },
+                );
+                continue;
+            };
+
+            // Serialize startup and temp-file ownership with terminal shutdown.
+            let mut running = self.command.lock().unwrap();
+            if self.stopping.load(Ordering::Acquire) {
+                return;
+            }
+            let started = expand(&request.command).and_then(|expanded| {
+                let start = (|| {
+                    let mut cmd = request
+                        .command
+                        .executor
+                        .exec_command(&expanded.command, true)?;
+                    cmd.env_clear().envs(request.env.iter().filter_map(|entry| {
+                        let bytes = entry.as_bytes();
+                        let equal = bytes.iter().position(|&b| b == b'=')?;
+                        Some((
+                            OsStr::from_bytes(&bytes[..equal]),
+                            OsStr::from_bytes(&bytes[equal + 1..]),
+                        ))
+                    }));
+                    let (reader, writer) = UnixStream::pair()?;
+                    let interrupt = reader.try_clone()?;
+                    cmd.stdout(OwnedFd::from(writer.try_clone()?))
+                        .stderr(OwnedFd::from(writer));
+                    let child = cmd.spawn()?;
+                    Ok((child, reader, interrupt))
+                })();
+                match start {
+                    Ok((child, reader, interrupt)) => {
+                        *running = Some(RunningCmd {
+                            process_group: Some(child.id()),
+                            out: Some(interrupt),
+                            temp_files: expanded.temp_files,
+                        });
+                        Ok((child, reader, config.cmd_wait.register()))
+                    }
+                    Err(err) => {
+                        crate::functions::remove_files(&expanded.temp_files);
+                        Err(err)
+                    }
+                }
+            });
+            drop(running);
+            let (mut child, reader, _ticket) = match started {
+                Ok(started) => started,
+                Err(err) => {
+                    send(
+                        false,
+                        PreviewResult {
+                            version,
+                            lines: Arc::from([Arc::from(err.to_string().into_bytes())]),
+                            ..PreviewResult::default()
+                        },
+                    );
+                    continue;
+                }
+            };
+
+            let started = Instant::now();
+            let mut delayed_at = Some(started + LOADING_DELAY);
+            let mut tick_at = started + CHUNK_DELAY;
+            let mut canceled = false;
+            let mut kill_at = None;
+            let mut rendered = false;
+            let mut spinner_index = None;
+            let spinner: &[&str] = if config.unicode {
+                &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+            } else {
+                &["-", "\\", "|", "/", "-", "\\", "|", "/"]
+            };
+            let display = |version, lines, spin: &str| {
+                send(
+                    false,
+                    PreviewResult {
+                        version,
+                        lines,
+                        spinner: spin.to_owned(),
+                        cleared: version != command_version,
+                        item: match item {
+                            PlaceholderItem::Item(item) => Some(item.clone()),
+                            PlaceholderItem::Empty => None,
+                        },
+                        empty_item: matches!(item, PlaceholderItem::Empty),
+                    },
+                );
+            };
+            thread::scope(|scope| {
+                // Keep draining stdout and stderr together while the worker
+                // handles deadlines and publishes snapshots. Do not reap before EOF.
+                let (tx, rx) = mpsc::sync_channel(0);
+                scope.spawn(move || {
+                    let mut reader = BufReader::new(reader);
+                    loop {
+                        let mut line = Vec::new();
+                        let outcome = reader
+                            .read_until(b'\n', &mut line)
+                            .map(|n| n == 0 || line.last() != Some(&b'\n'));
+                        let done = !matches!(outcome, Ok(false));
+                        if tx.send(EachLine { line, outcome }).is_err() || done {
+                            break;
+                        }
+                    }
+                });
+                let mut lines = Vec::<Arc<[u8]>>::new();
+                let mut eof = false;
+                loop {
+                    let now = Instant::now();
+                    if !canceled && request.canceled.load(Ordering::Acquire) {
+                        canceled = true;
+                        delayed_at = None;
+                        kill_at = Some(if rendered { now } else { now + CANCEL_WAIT });
+                    }
+                    if kill_at.is_some_and(|at| at <= now) {
+                        self.kill_command(false);
+                        kill_at = None;
+                    }
+                    if delayed_at.is_some_and(|at| at <= now) {
+                        send(
+                            true,
+                            PreviewResult {
+                                version: command_version,
+                                ..PreviewResult::default()
+                            },
+                        );
+                        delayed_at = None;
+                    }
+                    if tick_at <= now {
+                        tick_at += CHUNK_DELAY;
+                        if tick_at <= now {
+                            tick_at = now + CHUNK_DELAY;
+                        }
+                        if !lines.is_empty() {
+                            if let Some(i) = spinner_index {
+                                display(version, Arc::from(lines.as_slice()), spinner[i]);
+                                rendered = true;
+                                spinner_index = Some((i + 1) % spinner.len());
+                            } else {
+                                spinner_index = Some(0);
+                            }
+                        }
+                    }
+                    let mut wake_at = now + CANCEL_POLL;
+                    for at in [delayed_at, kill_at, (!eof).then_some(tick_at)]
+                        .into_iter()
+                        .flatten()
+                    {
+                        wake_at = wake_at.min(at);
+                    }
+                    if eof {
+                        // Reaping releases the PID. Retire the kill handle under
+                        // the same lock so shutdown cannot signal a reused PID.
+                        let status = {
+                            let mut running = self.command.lock().unwrap();
+                            let status = child.try_wait();
+                            if matches!(status, Ok(Some(_)))
+                                && let Some(cmd) = running.as_mut()
+                            {
+                                cmd.process_group = None;
+                            }
+                            status
+                        };
+                        match status {
+                            Ok(Some(_)) => break,
+                            Ok(None) => (),
+                            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                            Err(_) => break,
+                        }
+                        thread::sleep(wake_at.saturating_duration_since(Instant::now()));
+                        continue;
+                    }
+                    match rx.recv_timeout(wake_at.saturating_duration_since(Instant::now())) {
+                        Ok(EachLine { mut line, outcome }) => {
+                            if !line.is_empty() {
+                                if let Some(index) = line
+                                    .windows(CLEAR_CODE.len())
+                                    .position(|bytes| bytes == CLEAR_CODE)
+                                {
+                                    lines.clear();
+                                    line.drain(..index + CLEAR_CODE.len());
+                                    version += 1;
+                                }
+                                if let Some(rows) = split_on_ind(&line, config.metrics) {
+                                    lines.extend(rows.into_iter().map(Arc::from));
+                                } else {
+                                    lines.push(Arc::from(line));
+                                }
+                            }
+                            eof = !matches!(outcome, Ok(false));
+                        }
+                        Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => eof = true,
+                    }
+                    if eof {
+                        display(version, Arc::from(std::mem::take(&mut lines)), "");
+                        rendered = true;
+                    }
+                }
+            });
+            self.finish_command();
+        }
     }
 
     pub fn kill_command(&self, exiting: bool) {
@@ -556,6 +867,7 @@ impl State {
             metrics: self.metrics,
             term_size: self.term_size,
             unicode: self.layout.unicode,
+            colored: self.theme.colored,
             tmux,
             scrollbar: !self.decorations.scrollbar.is_empty(),
             info_color: self.palette.col_info,
@@ -609,7 +921,40 @@ impl State {
     }
 
     pub fn enqueue(&mut self, shared: &Shared, id: PaneId, command: &str, one_off: bool) {
-        todo!("enqueue")
+        let pane = &mut self.previews[id];
+        pane.refresh_on_wait = false;
+        pane.merger = None;
+        if command.is_empty() || !pane.active {
+            return;
+        }
+        pane.index = self.list.current_index();
+        pane.list_version = self.selection.version;
+        pane.query = self.input.text.iter().collect();
+        pane.result_query.clone_from(&self.search.result_query);
+        let (_, list) = self.build_plus_list(command, false);
+        let pane = &mut self.previews[id];
+        if !one_off {
+            pane.forced = false;
+            if list.matched.is_some() {
+                pane.merger = Some(Arc::clone(&self.list.merger));
+            }
+        }
+        pane.cancel_preview();
+        let canceled = Arc::new(AtomicBool::new(false));
+        pane.cancel = Some(Arc::clone(&canceled));
+        let generation = pane.generation;
+        let request = PreviewRequest {
+            canceled,
+            generation,
+            command: self.placeholder_job(&shared.config, command.to_owned(), false, list),
+            env: self.environ_impl(&shared.config, Some(id)),
+        };
+        self.previews[id]
+            .worker
+            .as_ref()
+            .expect("active preview worker")
+            .requests
+            .set(PaneEvent::Enqueue(Box::new(request)));
     }
 
     pub fn refresh_preview(&mut self, shared: &Shared, id: PaneId) -> bool {
@@ -622,8 +967,82 @@ impl State {
         true
     }
 
-    pub fn create_preview_windows(&mut self, y: i32, x: i32, width: i32, height: i32) {
-        todo!("createPreviewWindows")
+    pub fn create_preview_windows(&mut self, y: i32, x: i32, mut width: i32, mut height: i32) {
+        let (first, second) = self.previews.split_mut();
+        let layout = self.layout;
+        let borders = self.borders;
+        let scrollbar = !self.decorations.scrollbar.is_empty();
+        let first_opts = first.active_opts();
+        let first_shape = first.border_shape(layout.kind, first_opts);
+        if let Some(second) = second {
+            let position = if first_opts.above_or_below() {
+                WindowPosition::Right
+            } else {
+                WindowPosition::Down
+            };
+            let forced = second.forced;
+            let opts = second.active_opts_mut();
+            if opts.position != position {
+                opts.position = position;
+                opts.drag_size = 0;
+            }
+            if !opts.hidden && opts.size.size > 0.0 && (!opts.command.is_empty() || forced) {
+                let size = if opts.drag_size > 0 {
+                    SizeSpec {
+                        size: f64::from(opts.drag_size),
+                        percent: false,
+                    }
+                } else {
+                    opts.size
+                };
+                let second_shape = second.border_shape(layout.kind, first_opts);
+                let (w1, h1) = PreviewPane::minimum_size(first_shape, borders.width, scrollbar);
+                let (w2, h2) = PreviewPane::minimum_size(second_shape, borders.width, scrollbar);
+                if position == WindowPosition::Right && width >= w1 + w2 && height >= h1.max(h2) {
+                    let n = calculate_size(width, size, w1, w2);
+                    width -= n;
+                    second.create_window(
+                        &mut self.renderer,
+                        layout,
+                        borders,
+                        second_shape,
+                        scrollbar,
+                        y,
+                        x + width,
+                        n,
+                        height,
+                    );
+                } else if position == WindowPosition::Down
+                    && height >= h1 + h2
+                    && width >= w1.max(w2)
+                {
+                    let n = calculate_size(height, size, h1, h2);
+                    height -= n;
+                    second.create_window(
+                        &mut self.renderer,
+                        layout,
+                        borders,
+                        second_shape,
+                        scrollbar,
+                        y + height,
+                        x,
+                        width,
+                        n,
+                    );
+                }
+            }
+        }
+        first.create_window(
+            &mut self.renderer,
+            layout,
+            borders,
+            first_shape,
+            scrollbar,
+            y,
+            x,
+            width,
+            height,
+        );
     }
 
     pub fn begin_preview_drag(
@@ -632,6 +1051,81 @@ impl State {
         y: i32,
         x: i32,
     ) -> Option<PreviewDrag> {
-        todo!("beginPreviewDrag")
+        if !self.previews.primary().has_preview_window() {
+            return None;
+        }
+        for pane in self.previews.iter_mut() {
+            let Some(w) = &pane.window else { continue };
+            let kind = if w.enclose(y, x) {
+                PreviewDragKind::Text
+            } else if context.scrollbar
+                && x == w.left() + w.width()
+                && w.enclose_y(y)
+                && y - w.top() >= pane.preview_scroll(context).header_rows
+            {
+                PreviewDragKind::Scrollbar
+            } else {
+                continue;
+            };
+            return Some(PreviewDrag {
+                pane: pane.id,
+                kind,
+                y: if kind == PreviewDragKind::Text { y } else { 0 },
+                size: 0,
+                position: WindowPosition::Up,
+                area: [0; 2],
+            });
+        }
+        let first = self.previews.primary();
+        let position = first.drag_position(self.layout.kind);
+        let border = |pane: &PreviewPane| PreviewDrag {
+            pane: pane.id,
+            kind: PreviewDragKind::Border,
+            position,
+            area: [self.layout.area_columns, self.layout.area_lines],
+            size: pane.drag_size(),
+            y: 0,
+        };
+        let b = first.border.as_ref().expect("primary preview border");
+        let (mut in_x, mut in_y) = (b.enclose_x(x), b.enclose_y(y));
+        if let Some(second) = self
+            .previews
+            .secondary_preview()
+            .filter(|p| p.has_preview_window())
+        {
+            let divider = second.border.as_ref().expect("secondary preview border");
+            if if second.drag_position(self.layout.kind) == WindowPosition::Down {
+                in_x && (y == divider.top() || y == divider.top() - 1)
+            } else {
+                in_y && (x == divider.left() || x == divider.left() - 1)
+            } {
+                return Some(border(second));
+            }
+            in_x |= divider.enclose_x(x);
+            in_y |= divider.enclose_y(y);
+        }
+        // The facing list border can be separated by the input, header or footer.
+        let list = self.windows.list_border.as_ref();
+        let shape = self.borders.list;
+        let hit = match position {
+            WindowPosition::Up => {
+                in_x && (y == b.top() + b.height() - 1
+                    || shape.has_top() && list.is_some_and(|w| y == w.top()))
+            }
+            WindowPosition::Down => {
+                in_x && (y == b.top()
+                    || shape.has_bottom() && list.is_some_and(|w| y == w.top() + w.height() - 1))
+            }
+            WindowPosition::Left => {
+                in_y && (x == b.left() + b.width() - 1
+                    || shape.has_left() && list.is_some_and(|w| x == w.left()))
+            }
+            WindowPosition::Right => {
+                in_y && (x == b.left()
+                    || shape.has_right() && list.is_some_and(|w| x == w.left() + w.width() - 1))
+            }
+            WindowPosition::Next | WindowPosition::Center => false,
+        };
+        hit.then(|| border(first))
     }
 }
