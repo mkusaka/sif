@@ -270,16 +270,21 @@ def count(n, divisor):
     return (n + divisor - 1) // divisor
 
 
-def fixture(directory, variant, n):
-    path = directory / f'{variant}-{n}'
+def fixture(directory, variant, n, walker_shape='sharded'):
     if variant == 'walker':
-        path.mkdir(exist_ok=True)
-        for start in range(0, n, 1000):
-            sub = path / str(start // 1000)
-            sub.mkdir(exist_ok=True)
-            for i in range(start, min(start + 1000, n)):
+        label = variant if walker_shape == 'sharded' else f'{variant}-{walker_shape}'
+        path = directory / f'{label}-{n}'
+        files_per_dir = {'sharded': 1000, 'wide': 10, 'deep': 1000, 'flat': n}[walker_shape]
+        for start in range(0, n, files_per_dir):
+            sub = path if walker_shape == 'flat' else path / str(start // files_per_dir)
+            if walker_shape == 'deep':
+                sub = sub.joinpath(*(f'd{level:02d}' for level in range(32)))
+            sub.mkdir(parents=True, exist_ok=True)
+            for i in range(start, min(start + files_per_dir, n)):
                 (sub / f'r{i:08d}').touch(exist_ok=True)
-    elif not path.exists():
+        return path
+    path = directory / f'{variant}-{n}'
+    if not path.exists():
         with path.open('wb', buffering=1024 * 1024) as out:
             out.writelines(records(n, variant))
     return path
@@ -305,6 +310,9 @@ def interactive(command, scenario, n, path, directory, args):
             env['FZF_DEFAULT_COMMAND'] = f'cat {shlex.quote(str(path))}'
         elif name == 'walker':
             options += [f'--walker-root={os.path.relpath(path)}', '--walker=file']
+            if args.walker_shape == 'deep':
+                # The list witness is the filename, not its (clipped) ancestors.
+                options.append('--keep-right')
     elif group == 'search':
         options += SEARCH[name]
         if name == 'loading':
@@ -522,6 +530,8 @@ def main():
     parser.add_argument('--threads', type=int, help='set the same matcher worker limit in both binaries')
     parser.add_argument('--size', type=int, action='append', help='override corpus sizes; >=128')
     parser.add_argument('--walker-size', type=int, default=100_000)
+    parser.add_argument('--walker-shape', choices=['sharded', 'wide', 'deep', 'flat'],
+                        default='sharded', help='walker tree layout (default: 1000 files per shard)')
     parser.add_argument('--large', action='store_true', help='also load/stream 10M records')
     parser.add_argument('--timeout', type=float, default=30)
     parser.add_argument('--jsonl', type=Path, help='one JSON object per trial; use - for stdout')
@@ -563,7 +573,7 @@ def main():
             for scenario, n in plan if binaries else []:
                 name = scenario.split('/')[-1]
                 variant = name if name in ('ansi', 'read0', 'wrap', 'walker') else 'plain'
-                path = fixture(directory, variant, n)
+                path = fixture(directory, variant, n, args.walker_shape)
                 for run in range(args.runs):
                     for binary in binaries[::1 if run % 2 == 0 else -1]:
                         command = [*shlex.split(args.launcher or ''), binary]
@@ -577,8 +587,10 @@ def main():
                         except (TimeoutError, EOFError, ValueError) as error:
                             raise SystemExit(f'{binary} {scenario}, n={n}, trial={run}: {error}') from error
                         if json_out:
-                            print(json.dumps(dict(binary=binary, scenario=scenario, size=n, trial=run,
-                                                  metrics=metrics)), file=json_out, flush=True)
+                            trial = dict(binary=binary, scenario=scenario, size=n, trial=run, metrics=metrics)
+                            if name == 'walker':
+                                trial['walker_shape'] = args.walker_shape
+                            print(json.dumps(trial), file=json_out, flush=True)
                         for metric, value in metrics.items():
                             results.setdefault((scenario, n, metric), {}).setdefault(binary, []).append(value)
         if json_out is not sys.stdout:

@@ -207,6 +207,147 @@ fn walker_modes_keep_hidden_files_and_unfollowed_file_symlinks() {
 }
 
 #[test]
+fn walker_deep_wide_and_flat_directories() {
+    let root = TestDir::new();
+    let mut expected = Vec::new();
+    let mut make_file = |path: PathBuf| {
+        fs::write(&path, []).unwrap();
+        expected.push(path);
+    };
+    let mut deep = root.0.join("deep");
+    for level in 0..48 {
+        deep.push(format!("level-{level:02}"));
+        fs::create_dir_all(&deep).unwrap();
+        make_file(deep.join("file"));
+    }
+    for dir in 0..64 {
+        let leaf = root.0.join(format!("wide/dir-{dir:02}"));
+        fs::create_dir_all(&leaf).unwrap();
+        make_file(leaf.join("file"));
+    }
+    let flat = root.0.join("flat");
+    fs::create_dir(&flat).unwrap();
+    for i in 0..2300 {
+        make_file(flat.join(format!("file-{i:04}")));
+    }
+    expected.sort();
+    let root_with_slashes = PathBuf::from(format!("{}///", root.0.display()));
+    let got = walk_files(&[], &[&root_with_slashes]);
+    assert!(
+        got.iter()
+            .all(|path| !path.as_os_str().as_bytes().windows(2).any(|w| w == b"//"))
+    );
+    assert_eq!(got, expected);
+}
+
+#[test]
+fn walker_emits_internal_loop_link_but_does_not_descend() {
+    let root = TestDir::new();
+    let parent = root.0.join("parent");
+    let child = parent.join("child");
+    fs::create_dir_all(&child).unwrap();
+    symlink("..", child.join("loop")).unwrap();
+    fs::write(child.join("file"), []).unwrap();
+    let opts = WalkerOpts {
+        dir: true,
+        file: true,
+        follow: true,
+        ..WalkerOpts::default()
+    };
+    assert_eq!(
+        walk_files_with(opts, &[], &[&root.0]),
+        [
+            root.0.join(""),
+            root.0.join("parent/"),
+            root.0.join("parent/child/"),
+            child.join("file"),
+            child.join("loop/")
+        ]
+    );
+}
+
+#[test]
+fn walker_reports_directory_even_if_it_cannot_be_opened() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = TestDir::new();
+    let locked = root.0.join("locked");
+    fs::create_dir(&locked).unwrap();
+    let file = locked.join("file");
+    fs::write(&file, []).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    let readable = fs::read_dir(&locked).is_ok(); // e.g. when run as root
+    let got = walk_files_with(
+        WalkerOpts {
+            dir: true,
+            file: true,
+            ..WalkerOpts::default()
+        },
+        &[],
+        &[&root.0],
+    );
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut expected = vec![root.0.join(""), root.0.join("locked/")];
+    if readable {
+        expected.push(file);
+    }
+    assert_eq!(got, expected);
+}
+
+#[test]
+fn trim_path_strips_only_leading_dot_separators() {
+    assert_eq!(trim_path(b"./.\\./dir/./file"), b"dir/./file");
+    assert_eq!(trim_path(b"./.\\"), b".");
+    assert_eq!(trim_path(b"../file"), b"../file");
+    assert_eq!(trim_path(b"/"), b"/");
+}
+
+#[test]
+fn batched_walker_preserves_newlines_and_non_utf8() {
+    let root = TestDir::new();
+    let names = if cfg!(target_os = "linux") {
+        [b"one\nname".as_slice(), b"two-\xff"]
+    } else {
+        [b"one\nname".as_slice(), b"two-name"]
+    };
+    let paths = names.map(|name| root.0.join(OsStr::from_bytes(name)));
+    for path in &paths {
+        fs::write(path, []).unwrap();
+    }
+    for read_zero in [false, true] {
+        let records = Mutex::new(Vec::new());
+        let reader = Reader::with_batch(
+            |_: &[u8]| panic!("walk should use the batch pusher"),
+            Arc::new(EventBox::<Event>::new()),
+            Executor::new(""),
+            read_zero,
+            false,
+            Some(|bytes: &[u8], delim| {
+                assert_eq!(delim, 0);
+                assert_eq!(bytes.last(), Some(&0));
+                records.lock().unwrap().extend(
+                    bytes[..bytes.len() - 1]
+                        .split(|&b| b == 0)
+                        .map(<[u8]>::to_vec),
+                );
+                true
+            }),
+        );
+        let state = AtomicU8::new(READY);
+        let opts = WalkerOpts {
+            file: true,
+            ..WalkerOpts::default()
+        };
+        assert!(reader.read_files(&state, &[root.0.to_str().unwrap().into()], opts, &[]));
+        assert_eq!(state.load(Ordering::Acquire), NEW);
+        assert_eq!(
+            records.into_inner().unwrap(),
+            paths.each_ref().map(|path| path.as_os_str().as_bytes())
+        );
+    }
+}
+
+#[test]
 fn feed_preserves_bytes_and_block_boundaries() {
     for (delimiter, nul) in [(b'\n', false), (0, true)] {
         let results = Mutex::new(Vec::new());
