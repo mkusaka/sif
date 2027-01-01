@@ -32,3 +32,8 @@ criterion = { version = "0.8", default-features = false }
 name = "kernels"
 harness = false
 required-features = ["bench-internals"]
+
+[[bench]]
+name = "walker"
+harness = false
+required-features = ["bench-internals"]

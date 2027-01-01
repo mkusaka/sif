@@ -418,6 +418,37 @@ where
     }
 }
 
+/// Count paths through the real walker without starting the terminal or building items.
+#[cfg(feature = "bench-internals")]
+#[doc(hidden)]
+pub fn bench_walk_files(roots: &[String]) -> usize {
+    use std::sync::atomic::AtomicUsize;
+
+    let count = AtomicUsize::new(0);
+    let reader = Reader::with_batch(
+        |_: &[u8]| unreachable!("walker publishes batches"),
+        Arc::new(EventBox::<Event>::new()),
+        Executor::new(""),
+        false,
+        false,
+        Some(|bytes: &[u8], delim| {
+            count.fetch_add(memchr_iter(delim, bytes).count(), Ordering::Relaxed);
+            true
+        }),
+    );
+    assert!(reader.read_files(
+        &AtomicU8::new(READY),
+        roots,
+        WalkerOpts {
+            file: true,
+            follow: true,
+            ..WalkerOpts::default()
+        },
+        &[],
+    ));
+    count.into_inner()
+}
+
 fn signal_ready(sender: Option<SyncSender<()>>) {
     if let Some(sender) = sender {
         let _ = sender.send(());
