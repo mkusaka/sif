@@ -196,6 +196,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "memchr",
+ "proptest",
  "regex",
  "sif-algo",
  "sif-tui",
@@ -210,6 +211,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "memchr",
+ "proptest",
  "sif-util",
 ]
 

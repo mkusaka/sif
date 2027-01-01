@@ -1,6 +1,64 @@
 use super::*;
 use crate::{Item, actions::ActionType, functions::remove_files};
+use proptest::prelude::*;
 use std::os::unix::ffi::OsStrExt;
+
+proptest! {
+    #[test]
+    fn placeholder_flags_are_order_independent(
+        plus in any::<bool>(), star in any::<bool>(), space in any::<bool>(),
+        raw in any::<bool>(), file in any::<bool>(), escaped in any::<bool>(),
+        reverse in any::<bool>(), field in 1..100u8,
+    ) {
+        let mut flags: Vec<_> = [(plus, '+'), (star, '*'), (space, 's'), (raw, 'r'), (file, 'f')]
+            .into_iter().filter_map(|(on, ch)| on.then_some(ch)).collect();
+        if reverse { flags.reverse(); }
+        let flags: String = flags.into_iter().collect();
+        let matched = format!("{{{flags}{field}}}");
+        let template = format!("prefix {}{matched} suffix", if escaped { "\\" } else { "" });
+        let found = PLACEHOLDER.find(&template).unwrap().as_str();
+        let (literal, trimmed, parsed) = super::parse_placeholder(found);
+        prop_assert_eq!(literal, escaped);
+        if escaped {
+            prop_assert_eq!(trimmed, matched);
+            prop_assert_eq!(parsed, PlaceholderFlags::default());
+            prop_assert_eq!(has_preview_flags(&template), PreviewFlags::default());
+        } else {
+            prop_assert_eq!(trimmed, format!("{{{field}}}"));
+            prop_assert_eq!(parsed, PlaceholderFlags {plus, asterisk: star, preserve_space: space, raw, file, ..PlaceholderFlags::default()});
+            prop_assert_eq!(has_preview_flags(&template), PreviewFlags {slot: true, plus, asterisk: star, force_update: false});
+        }
+    }
+
+    #[test]
+    fn shell_recovers_item_bytes_from_placeholder(
+        bytes in prop::collection::vec(1..=255u8, 0..128),
+    ) {
+        // The command is composed only by the production placeholder quoting path.
+        // execve cannot transport NUL in a command argument.
+        let list = PlusList {
+            current: Some(PlaceholderItem::Item(OwnedItemRef::single(Item::new(&bytes, 0)))),
+            ..PlusList::default()
+        };
+        let executor = Executor::new("/bin/sh -c");
+        let got = super::replace_placeholder(ReplacePlaceholderParams {
+            template: "printf '%s' {}",
+            strip_ansi: false,
+            delimiter: &Delimiter::Awk,
+            print_sep: "\n",
+            force_plus: false,
+            query: "",
+            all_items: &list,
+            last_action: &Action::new(ActionType::Ignore),
+            prompt: "",
+            executor: &executor,
+        }).unwrap();
+        prop_assert!(got.temp_files.is_empty());
+        let output = executor.exec_command(got.command, false).unwrap().output().unwrap();
+        prop_assert!(output.status.success(), "{:?}", output.stderr);
+        prop_assert_eq!(output.stdout, bytes);
+    }
+}
 
 fn item(text: &str) -> PlaceholderItem {
     PlaceholderItem::Item(OwnedItemRef::single(Item {
