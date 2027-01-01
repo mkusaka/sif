@@ -393,3 +393,19 @@ fn inline_footer_starved_by_non_inline_header_keeps_a_zero_height_window() {
     assert_eq!(state.windows.get(WindowId::Footer).height(), 0);
     assert!(state.windows.footer_border.is_none());
 }
+
+#[test]
+fn adaptive_height_follows_a_changed_header() {
+    let term = crate::terminal::test_terminal(Options::default());
+    let mut state = term.0.state.lock().unwrap();
+    let height = state
+        .adaptive_height_fn(&File::open("/dev/null").unwrap(), 3)
+        .unwrap();
+    let before = height(24);
+    state.change_header("one\ntwo");
+    state.update_adaptive_layout();
+    assert_eq!(height(24), before + 2);
+    state.change_header("");
+    state.update_adaptive_layout();
+    assert_eq!(height(24), before);
+}

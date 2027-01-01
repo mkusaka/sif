@@ -6,7 +6,7 @@ use std::borrow::Borrow;
 use std::fs::File;
 use std::io;
 use std::os::fd::AsRawFd;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use sif_tui::{
     Attr, BorderShape, ColorPair, HeightFn, LightRenderer, LightWindow, Palette, Renderer,
@@ -185,8 +185,8 @@ impl LayoutState {
     }
 }
 
-/// Stable inputs used by layout calculations, also snapshotted once for the
-/// adaptive-height callback (which cannot borrow the renderer or the state).
+/// Inputs of the layout calculations, also copied for the adaptive-height
+/// callback (which cannot borrow the renderer or the state).
 pub(super) struct LayoutMeasure<P> {
     pub layout: LayoutState,
     pub borders: Borders,
@@ -866,7 +866,7 @@ impl State {
         }
     }
 
-    pub fn adaptive_height_fn(&self, tty: &File, items: i32) -> io::Result<HeightFn> {
+    fn copy_layout(&self) -> LayoutMeasure<PreviewOpts> {
         let LayoutMeasure {
             layout,
             borders,
@@ -884,7 +884,7 @@ impl State {
             footer_lines,
             needs_list_row,
         } = self.measure_layout();
-        let measure = LayoutMeasure {
+        LayoutMeasure {
             layout,
             borders,
             primary: primary.clone(),
@@ -900,14 +900,27 @@ impl State {
             header0_lines,
             footer_lines,
             needs_list_row,
-        };
+        }
+    }
+
+    pub fn adaptive_height_fn(&mut self, tty: &File, items: i32) -> io::Result<HeightFn> {
         let tty = tty.try_clone()?;
         let width = self.renderer.max_x();
+        let measure = Arc::new(Mutex::new(self.copy_layout()));
+        self.adaptive_layout = Some(Arc::clone(&measure));
         Ok(Box::new(move |limit| {
             let width =
                 sif_tui::light_unix::size(tty.as_raw_fd()).map_or(width, |size| size.columns);
-            measure.adaptive_height(width, items, limit)
+            measure.lock().unwrap().adaptive_height(width, items, limit)
         }))
+    }
+
+    /// Let the adaptive height follow changes of the header, the footer and the other sections
+    /// since the last time the renderer measured the terminal.
+    pub fn update_adaptive_layout(&self) {
+        if let Some(measure) = &self.adaptive_layout {
+            *measure.lock().unwrap() = self.copy_layout();
+        }
     }
 
     pub fn visible_header_lines(&self) -> i32 {
