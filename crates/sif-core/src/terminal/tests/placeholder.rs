@@ -22,6 +22,45 @@ fn expected(text: &str) -> String {
 }
 
 #[test]
+fn all_matches_take_precedence_and_files_keep_the_output_separator() {
+    let all_items = PlusList {
+        current: Some(PlaceholderItem::Empty),
+        selected: vec![item("picked")],
+        matched: Some(Arc::new(Merger::pass(
+            vec![Arc::new(crate::Chunk::new(vec![
+                Item::new(b"first", 3),
+                Item::new(b"last", 4),
+            ]))]
+            .into(),
+            true,
+            crate::Revision::default(),
+            0,
+        ))),
+    };
+    let executor = Executor::new("sh -c");
+    let got = super::replace_placeholder(ReplacePlaceholderParams {
+        template: "{*+} {} {*fn}",
+        strip_ansi: false,
+        delimiter: &Delimiter::Awk,
+        print_sep: "\0",
+        force_plus: true,
+        query: "",
+        all_items: &all_items,
+        last_action: &Action::new(ActionType::Start),
+        prompt: "",
+        executor: &executor,
+    })
+    .unwrap();
+    assert_eq!(got.temp_files.len(), 1);
+    let output = std::fs::read(&got.temp_files[0]);
+    let mut expected = OsString::from("'last' 'first' 'picked' ");
+    expected.push(executor.quote_entry_bytes(got.temp_files[0].as_os_str().as_bytes()));
+    remove_files(&got.temp_files);
+    assert_eq!(got.command, expected);
+    assert_eq!(output.unwrap(), b"4\x003\x00");
+}
+
+#[test]
 fn replace_placeholder() {
     let one = items(
         Some("  foo'bar \x1b[31mbaz\x1b[m"),
