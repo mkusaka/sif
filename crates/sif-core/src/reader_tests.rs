@@ -2,7 +2,7 @@ use super::*;
 use crate::{events::EventType, functions::TestDir};
 use std::os::unix::fs::symlink;
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[test]
 fn read_from_command() {
@@ -228,6 +228,49 @@ fn feed_preserves_bytes_and_block_boundaries() {
             [vec![], long, vec![], b"last\r".to_vec()]
         );
     }
+}
+
+#[test]
+fn read_channel_polls_for_updates_before_finish() {
+    let events = Arc::new(EventBox::<Event>::new());
+    let (input, source) = mpsc::channel();
+    let (ready, started) = mpsc::sync_channel(0);
+    let reader = Reader::new(
+        |line: &[u8]| line == b"keep",
+        events.clone(),
+        Executor::new("sh -c"),
+        false,
+        true,
+    );
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            reader.read_source(
+                Some(source),
+                &[],
+                WalkerOpts::default(),
+                &[],
+                "",
+                None,
+                Some(ready),
+            )
+        });
+        started.recv_timeout(Duration::from_secs(2)).unwrap();
+        input.send(b"ignore".to_vec()).unwrap();
+        input.send(b"keep".to_vec()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !events.peek(EventType::ReadNew) {
+            assert!(Instant::now() < deadline, "reader did not signal new input");
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!events.peek(EventType::ReadFin));
+        drop(input);
+    });
+    events.wait(|events| {
+        assert!(matches!(
+            events.get(&EventType::ReadFin),
+            Some(Event::ReadFin(None))
+        ))
+    });
 }
 
 #[test]
