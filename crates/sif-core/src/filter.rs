@@ -92,7 +92,12 @@ fn output_item(item: &Item, opts: &OutputOptions, print: &mut dyn FnMut(&[u8])) 
     if let Some(transform) = &opts.accept {
         let tokens = tokenize(&original,&opts.delimiter);
         let transformed = transform(&tokens,item.index());
-        print(crate::tokenizer::strip_last_delimiter(&transformed,&opts.delimiter));
+        let decoded;
+        let text = if std::str::from_utf8(&transformed).is_ok() { &transformed } else {
+            decoded = to_chars(&transformed).to_str().into_owned().into_bytes();
+            &decoded
+        };
+        print(crate::tokenizer::strip_last_delimiter(text,&opts.delimiter));
     } else { print(&original); }
 }
 
@@ -117,7 +122,7 @@ pub fn run_filter(mut opts: Options) -> io::Result<i32> {
     let sort = opts.sort > 0;
     let tail = opts.tail.max(0) as usize;
     let header = opts.header_lines.max(0) as usize;
-    let streaming = !sort && !opts.tac && !opts.sync && tail == 0 && opts.bench.is_zero();
+    let streaming = !sort && !opts.tac && !opts.sync && tail == 0 && opts.bench == 0;
     let mut po = PatternOptions {
         fuzzy: opts.fuzzy, fuzzy_algo: opts.fuzzy_algo, extended: opts.extended, case: opts.case, normalize: opts.normalize,
         cacheable: false, nth: opts.nth, delimiter: opts.delimiter.clone(), scheme,
@@ -131,7 +136,7 @@ pub fn run_filter(mut opts: Options) -> io::Result<i32> {
     let mut builder = ItemBuilder::new(opts.ansi,opts.delimiter,transform);
     let executor = Executor::new(&opts.with_shell);
     let events = Arc::new(EventBox::<Event>::new());
-    let start_cmd = opts.keymap.get(&EventType::Start.as_event()).and_then(|actions| {
+    let start_cmd = opts.keymap.get(&EventType::Start.into()).and_then(|actions| {
         actions.iter().rev().find(|action| matches!(action.t,ActionType::Reload | ActionType::ReloadSync))
     }).map_or("", |action| action.a.as_str());
     let found = if streaming {
@@ -163,8 +168,8 @@ pub fn run_filter(mut opts: Options) -> io::Result<i32> {
         let mut request = MatchRequest::new(chunks,pattern,sort);
         request.query = query;
         let mut scanner = Scanner::new(opts.tac,opts.threads.max(0) as usize);
-        if !opts.bench.is_zero() {
-            benchmark(&mut io::stdout().lock(), &mut scanner,&request,&cache,opts.bench,ingestion)?;
+        if opts.bench > 0 {
+            benchmark(&mut io::stdout().lock(), &mut scanner,&request,&cache,Duration::from_nanos(opts.bench as u64),ingestion)?;
             return Ok(EXIT_OK);
         }
         let matched = scanner.scan(&request);
