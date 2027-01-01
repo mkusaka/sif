@@ -123,6 +123,11 @@ pub fn new_light_renderer(
 }
 
 impl LightRenderer {
+    /// The resolved theme, including whether embedded ANSI colors are enabled.
+    pub fn theme(&self) -> &ColorTheme {
+        &self.theme
+    }
+
     /// As `new_light_renderer`, with a caller-supplied output stream.
     pub fn with_output(
         tty_in: File,
