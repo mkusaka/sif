@@ -154,6 +154,112 @@ fn next_preview_threshold_ignores_dragging_and_a_hidden_separator() {
 }
 
 #[test]
+fn next_without_a_previewer_gets_an_input_window_in_each_layout() {
+    for kind in [
+        LayoutType::Default,
+        LayoutType::Reverse,
+        LayoutType::ReverseList,
+    ] {
+        let mut opts = Options {
+            layout: kind,
+            list_border_shape: BorderShape::Rounded,
+            info_style: InfoStyle::Hidden,
+            ..default_options(&|_| None)
+        };
+        opts.preview.position = WindowPosition::Next;
+        let terminal = terminal(&mut opts, io::sink());
+        let mut state = terminal.0.state.lock().unwrap();
+        state.resize_windows(&terminal.0.config, None, false);
+        let height = state.renderer.max_y();
+        let frame = state.windows.list_border.as_ref().unwrap();
+        let input = state.windows.get(WindowId::Input);
+        assert!(!state.previews.primary().has_preview_window());
+        assert_eq!(state.separator_length(None), 0);
+        assert_eq!(input.height(), 1);
+        if kind == LayoutType::Reverse {
+            assert_eq!(input.top(), 0);
+            assert_eq!(frame.top(), input.height());
+        } else {
+            assert_eq!(frame.top(), 0);
+            assert_eq!(input.top(), height - 1);
+        }
+        assert_eq!(frame.height(), height - 1);
+    }
+}
+
+#[test]
+fn preview_placement_preserves_the_outer_right_edge_and_left_gap() {
+    use WindowPosition::{Down, Left, Next, Right, Up};
+    for (position, kind) in [
+        (Left, LayoutType::Default),
+        (Right, LayoutType::Default),
+        (Up, LayoutType::Default),
+        (Down, LayoutType::Default),
+        (Next, LayoutType::Default),
+        (Next, LayoutType::Reverse),
+        (Next, LayoutType::ReverseList),
+    ] {
+        let mut opts = Options {
+            border_shape: BorderShape::Rounded,
+            layout: kind,
+            ..default_options(&|_| None)
+        };
+        opts.preview.command = "echo preview".into();
+        opts.preview.position = position;
+        opts.preview.border = BorderShape::None;
+        opts.preview.size = SizeSpec {
+            size: 4.0,
+            percent: false,
+        };
+        let terminal = terminal(&mut opts, io::sink());
+        let mut state = terminal.0.state.lock().unwrap();
+        state.resize_windows(&terminal.0.config, None, false);
+        let (w, h) = (state.renderer.max_x(), state.renderer.max_y());
+        let (preview, list, input_top) = match position {
+            Left => ((1, 2, 5, h - 2), (1, 8, w - 9, h - 2), None),
+            Right => ((1, w - 6, 5, h - 2), (1, 2, w - 8, h - 2), None),
+            Up => ((1, 2, w - 3, 4), (5, 2, w - 3, h - 6), None),
+            Down => ((h - 5, 2, w - 3, 4), (1, 2, w - 3, h - 6), None),
+            Next if kind == LayoutType::Reverse => {
+                ((3, 2, w - 3, 4), (7, 2, w - 3, h - 8), Some(1))
+            }
+            Next => ((h - 7, 2, w - 3, 4), (1, 2, w - 3, h - 8), Some(h - 3)),
+            WindowPosition::Center => unreachable!(),
+        };
+        assert_eq!(
+            geometry(state.previews.primary().border.as_ref().unwrap()),
+            preview,
+            "{position:?}, {kind:?}"
+        );
+        assert_eq!(
+            geometry(state.windows.get(WindowId::List)),
+            list,
+            "{position:?}, {kind:?}"
+        );
+        assert_eq!(
+            state.windows.input.as_ref().map(LightWindow::top),
+            input_top
+        );
+        assert!(state.previews.primary().active);
+    }
+}
+
+#[test]
+fn resize_targeting_primary_does_not_reveal_a_hidden_preview() {
+    let mut opts = Options::default();
+    opts.preview.hidden = true;
+    let terminal = terminal(&mut opts, io::sink());
+    let mut state = terminal.0.state.lock().unwrap();
+    state.previews[PaneId::Primary].forced = true;
+    state.resize_windows(&terminal.0.config, Some(PaneId::Primary), false);
+    let primary = state.previews.primary();
+    assert!(!primary.forced);
+    assert!(primary.active_opts().hidden);
+    assert!(!primary.active);
+    assert!(!primary.has_preview_window());
+}
+
+#[test]
 fn reverse_list_has_a_separate_header_lines_window() {
     let opts = Options {
         layout: LayoutType::ReverseList,
