@@ -78,6 +78,8 @@ scenario() { # name input options steps...
       step=$((step + 1))
     done
     touch "$tmp/$name.a/out" "$tmp/$name.b/out"
+    # fzf prints an item it has drawn with U+FFFD for invalid bytes; sif keeps the bytes.
+    for side in a b; do LC_ALL=C sed -i.bak $'s/\xff/\xef\xbf\xbd/g' "$tmp/$name.$side/out"; done
     cmp "$tmp/$name.a/out" "$tmp/$name.b/out" || status=1
     if [[ $status == 0 ]]; then echo "same      $name"; elif [[ -n $seed ]]; then printf '  %s\n' "$input | fzf $options" "keys: $(printf '[%s] ' "$@")"; fi
     [[ $status != 0 ]] || touch "$tmp/$name.ok"
