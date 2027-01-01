@@ -11,7 +11,6 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::actions::{Action, parse_single_action_list};
-pub use crate::options::{ListenAddress, parse_listen_address};
 
 #[cfg(test)]
 #[path = "server_tests.rs"]
@@ -32,6 +31,54 @@ const MAX_TOKEN_SIZE: usize = 64 * 1024;
 pub struct GetParams {
     pub limit: i64,
     pub offset: i64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ListenAddress {
+    pub host: String,
+    pub port: u16,
+    pub sock: String,
+}
+
+impl Default for ListenAddress {
+    fn default() -> Self {
+        Self {
+            host: "localhost".into(),
+            port: 0,
+            sock: String::new(),
+        }
+    }
+}
+
+impl ListenAddress {
+    pub fn is_local(&self) -> bool {
+        matches!(self.host.as_str(), "localhost" | "127.0.0.1") || !self.sock.is_empty()
+    }
+}
+
+pub fn parse_listen_address(address: &str) -> Result<ListenAddress, String> {
+    if address.ends_with(".sock") {
+        return Ok(ListenAddress {
+            host: String::new(),
+            port: 0,
+            sock: address.into(),
+        });
+    }
+    let (host, port) = address.split_once(':').unwrap_or(("localhost", address));
+    if port.contains(':') {
+        return Err(format!("invalid listen address: {address}"));
+    }
+    let port = port
+        .parse::<i64>()
+        .ok()
+        .and_then(|num| u16::try_from(num).ok())
+        .ok_or_else(|| format!("invalid listen port: {port}"))?;
+    let host = if host.is_empty() { "localhost" } else { host };
+    Ok(ListenAddress {
+        host: host.into(),
+        port,
+        sock: String::new(),
+    })
 }
 
 /// Owns the listening address. Dropping it stops accepting requests and unlinks its Unix socket.
