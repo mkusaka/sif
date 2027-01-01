@@ -443,7 +443,48 @@ impl PreviewPane {
         placeholders: ScrollPlaceholders<'_>,
         result: PreviewResult,
     ) {
-        todo!("display")
+        if self.output.result.version != result.version {
+            let follow = self.active_opts().follow;
+            let (offset, pending) =
+                if (result.item.is_some() || result.empty_item) && !result.cleared && !follow {
+                    let (offset, pending) = self
+                        .measure(context)
+                        .evaluate_scroll_offset(placeholders, &result);
+                    if pending && self.has_preview_window() && result.lines.len() <= offset as usize
+                    {
+                        return;
+                    }
+                    (offset, pending)
+                } else {
+                    (0, false)
+                };
+            self.output.offset_pending = pending;
+            self.output.following.force(follow);
+            self.output.offset = offset;
+        } else if self.output.offset_pending && self.has_preview_window() {
+            let (offset, pending) = self
+                .measure(context)
+                .evaluate_scroll_offset(placeholders, &result);
+            if !pending {
+                self.output.offset = offset;
+                self.output.offset_pending = false;
+            }
+        }
+        self.output.result = result;
+        if self.has_preview_window() && self.output.following.enabled() {
+            let mut offset = self.preview_scroll(context).bottom;
+            if !self.active_opts().wrap {
+                offset = offset.max(self.output.offset);
+            }
+            self.output.offset = offset;
+        } else {
+            self.output.offset = sif_util::util::constrain(
+                self.output.offset,
+                0,
+                self.output.result.lines.len() as i32 - 1,
+            );
+        }
+        self.print_preview(renderer, context);
     }
 
     pub fn border_shape(&self, layout: LayoutType, primary: &PreviewOpts) -> BorderShape {
@@ -853,7 +894,40 @@ impl State {
     }
 
     pub fn enqueue(&mut self, shared: &Shared, id: PaneId, command: &str, one_off: bool) {
-        todo!("enqueue")
+        let pane = &mut self.previews[id];
+        pane.refresh_on_wait = false;
+        pane.merger = None;
+        if command.is_empty() || !pane.active {
+            return;
+        }
+        pane.index = self.list.current_index();
+        pane.list_version = self.selection.version;
+        pane.query = self.input.text.iter().collect();
+        pane.result_query.clone_from(&self.search.result_query);
+        let (_, list) = self.build_plus_list(command, false);
+        let pane = &mut self.previews[id];
+        if !one_off {
+            pane.forced = false;
+            if list.matched.is_some() {
+                pane.merger = Some(Arc::clone(&self.list.merger));
+            }
+        }
+        pane.cancel_preview();
+        let canceled = Arc::new(AtomicBool::new(false));
+        pane.cancel = Some(Arc::clone(&canceled));
+        let generation = pane.generation;
+        let request = PreviewRequest {
+            canceled,
+            generation,
+            command: self.placeholder_job(&shared.config, command.to_owned(), false, list),
+            env: self.environ_impl(&shared.config, Some(id)),
+        };
+        self.previews[id]
+            .worker
+            .as_ref()
+            .expect("active preview worker")
+            .requests
+            .set(PaneEvent::Enqueue(Box::new(request)));
     }
 
     pub fn refresh_preview(&mut self, shared: &Shared, id: PaneId) -> bool {
@@ -866,8 +940,82 @@ impl State {
         true
     }
 
-    pub fn create_preview_windows(&mut self, y: i32, x: i32, width: i32, height: i32) {
-        todo!("createPreviewWindows")
+    pub fn create_preview_windows(&mut self, y: i32, x: i32, mut width: i32, mut height: i32) {
+        let (first, second) = self.previews.split_mut();
+        let layout = self.layout;
+        let borders = self.borders;
+        let scrollbar = !self.decorations.scrollbar.is_empty();
+        let first_opts = first.active_opts();
+        let first_shape = first.border_shape(layout.kind, first_opts);
+        if let Some(second) = second {
+            let position = if first_opts.above_or_below() {
+                WindowPosition::Right
+            } else {
+                WindowPosition::Down
+            };
+            let forced = second.forced;
+            let opts = second.active_opts_mut();
+            if opts.position != position {
+                opts.position = position;
+                opts.drag_size = 0;
+            }
+            if !opts.hidden && opts.size.size > 0.0 && (!opts.command.is_empty() || forced) {
+                let size = if opts.drag_size > 0 {
+                    SizeSpec {
+                        size: f64::from(opts.drag_size),
+                        percent: false,
+                    }
+                } else {
+                    opts.size
+                };
+                let second_shape = second.border_shape(layout.kind, first_opts);
+                let (w1, h1) = PreviewPane::minimum_size(first_shape, borders.width, scrollbar);
+                let (w2, h2) = PreviewPane::minimum_size(second_shape, borders.width, scrollbar);
+                if position == WindowPosition::Right && width >= w1 + w2 && height >= h1.max(h2) {
+                    let n = calculate_size(width, size, w1, w2);
+                    width -= n;
+                    second.create_window(
+                        &mut self.renderer,
+                        layout,
+                        borders,
+                        second_shape,
+                        scrollbar,
+                        y,
+                        x + width,
+                        n,
+                        height,
+                    );
+                } else if position == WindowPosition::Down
+                    && height >= h1 + h2
+                    && width >= w1.max(w2)
+                {
+                    let n = calculate_size(height, size, h1, h2);
+                    height -= n;
+                    second.create_window(
+                        &mut self.renderer,
+                        layout,
+                        borders,
+                        second_shape,
+                        scrollbar,
+                        y + height,
+                        x,
+                        width,
+                        n,
+                    );
+                }
+            }
+        }
+        first.create_window(
+            &mut self.renderer,
+            layout,
+            borders,
+            first_shape,
+            scrollbar,
+            y,
+            x,
+            width,
+            height,
+        );
     }
 
     pub fn begin_preview_drag(
@@ -876,6 +1024,81 @@ impl State {
         y: i32,
         x: i32,
     ) -> Option<PreviewDrag> {
-        todo!("beginPreviewDrag")
+        if !self.previews.primary().has_preview_window() {
+            return None;
+        }
+        for pane in self.previews.iter_mut() {
+            let Some(w) = &pane.window else { continue };
+            let kind = if w.enclose(y, x) {
+                PreviewDragKind::Text
+            } else if context.scrollbar
+                && x == w.left() + w.width()
+                && w.enclose_y(y)
+                && y - w.top() >= pane.preview_scroll(context).header_rows
+            {
+                PreviewDragKind::Scrollbar
+            } else {
+                continue;
+            };
+            return Some(PreviewDrag {
+                pane: pane.id,
+                kind,
+                y: if kind == PreviewDragKind::Text { y } else { 0 },
+                size: 0,
+                position: WindowPosition::Up,
+                area: [0; 2],
+            });
+        }
+        let first = self.previews.primary();
+        let position = first.drag_position(self.layout.kind);
+        let border = |pane: &PreviewPane| PreviewDrag {
+            pane: pane.id,
+            kind: PreviewDragKind::Border,
+            position,
+            area: [self.layout.area_columns, self.layout.area_lines],
+            size: pane.drag_size(),
+            y: 0,
+        };
+        let b = first.border.as_ref().expect("primary preview border");
+        let (mut in_x, mut in_y) = (b.enclose_x(x), b.enclose_y(y));
+        if let Some(second) = self
+            .previews
+            .secondary_preview()
+            .filter(|p| p.has_preview_window())
+        {
+            let divider = second.border.as_ref().expect("secondary preview border");
+            if if second.drag_position(self.layout.kind) == WindowPosition::Down {
+                in_x && (y == divider.top() || y == divider.top() - 1)
+            } else {
+                in_y && (x == divider.left() || x == divider.left() - 1)
+            } {
+                return Some(border(second));
+            }
+            in_x |= divider.enclose_x(x);
+            in_y |= divider.enclose_y(y);
+        }
+        // The facing list border can be separated by the input, header or footer.
+        let list = self.windows.list_border.as_ref();
+        let shape = self.borders.list;
+        let hit = match position {
+            WindowPosition::Up => {
+                in_x && (y == b.top() + b.height() - 1
+                    || shape.has_top() && list.is_some_and(|w| y == w.top()))
+            }
+            WindowPosition::Down => {
+                in_x && (y == b.top()
+                    || shape.has_bottom() && list.is_some_and(|w| y == w.top() + w.height() - 1))
+            }
+            WindowPosition::Left => {
+                in_y && (x == b.left() + b.width() - 1
+                    || shape.has_left() && list.is_some_and(|w| x == w.left()))
+            }
+            WindowPosition::Right => {
+                in_y && (x == b.left()
+                    || shape.has_right() && list.is_some_and(|w| x == w.left() + w.width() - 1))
+            }
+            WindowPosition::Next | WindowPosition::Center => false,
+        };
+        hit.then(|| border(first))
     }
 }
