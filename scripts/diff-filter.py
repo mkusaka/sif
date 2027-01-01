@@ -24,6 +24,10 @@ def main():
             b = b'\033[31;44m' + b + b'\033[m'
         if i % 41 == 0:
             c += b'\b!'
+        if i % 67 == 0:
+            c += b'\nmultiline'
+        if i % 73 == 0:
+            b += b'\r'
         rows.append(b'%d:%s/%s:%s  ' % (i, a, b, c))
     datasets = {sep: sep.join(rows) + sep for sep in (b'\0', b'\n')}
     env = {k: v for k, v in os.environ.items() if not k.startswith('FZF_')}
@@ -33,6 +37,8 @@ def main():
             ['--tail=22000', '--header-lines=9000'],
             ['--ansi', '-d:', '--nth=2', '--tiebreak=begin,length'],
             ['--ansi', '-d[:/]+', '--nth=2..3', '--tiebreak=end,length'],
+            ['--ansi', '-d[\ufffd:]+', '--nth=2..3'],
+            ['--no-sort', '-d(?:)', '--nth=2..'],
             ['--ansi', '-d:', '--tiebreak=pathname,length'],
             ['--tiebreak=chunk,begin,end'], ['--scheme=path'], ['--scheme=history'],
             ['--ansi', '-d:', '--with-nth=2,3', '--nth=1', '--tac'],
