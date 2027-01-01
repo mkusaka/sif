@@ -152,6 +152,81 @@ fn case_sensitivity() {
     }
 }
 
+#[test]
+fn ascii_batch_prefilter_keeps_scores_and_record_boundaries() {
+    use sif_util::chars::TextArena;
+
+    let records: Vec<&[u8]> = (0..CHUNK_SIZE)
+        .map(|i| -> &[u8] {
+            match i {
+                2 => b"p...FZM",
+                15 | 16 => b"z",
+                17 => b"Zz",
+                18 => b"zzzZ",
+                19 => b"",
+                123 => "żŻż".as_bytes(),
+                127 => b"fz",
+                128 => b"m",
+                351 => b"\xffp",
+                _ => b"an ordinary record with no letters from the query",
+            }
+        })
+        .collect();
+    let make_chunk = |shared| {
+        let mut bytes = Vec::new();
+        let mut ranges = Vec::new();
+        for record in &records {
+            let start = bytes.len();
+            bytes.extend_from_slice(record);
+            ranges.push(start..bytes.len());
+            bytes.push(0);
+        }
+        let arena = TextArena::new(&bytes);
+        Arc::new(Chunk::new(
+            ranges
+                .into_iter()
+                .enumerate()
+                .map(|(i, range)| {
+                    let mut text = if shared {
+                        arena.view(range)
+                    } else {
+                        to_chars(&bytes[range])
+                    };
+                    text.index = i as i32;
+                    Item {
+                        text,
+                        ..Item::default()
+                    }
+                })
+                .collect(),
+        ))
+    };
+    let (batch, single) = (make_chunk(true), make_chunk(false));
+    assert_eq!(batch.ascii_runs().len(), 3);
+    assert!(single.ascii_runs().is_empty());
+    for case in [Case::Respect, Case::Ignore, Case::Smart] {
+        for query in ["p", "a", "fzm", "P", "zzz", "zzzz", "zz", "żż", "FZM"] {
+            for algo in [FuzzyAlgo::V1, FuzzyAlgo::V2] {
+                let options = PatternOptions {
+                    case,
+                    fuzzy_algo: algo,
+                    normalize: true,
+                    with_pos: true,
+                    start_index: 2,
+                    ..PatternOptions::default()
+                };
+                let pattern = Pattern::new(query, options, Arc::default());
+                let slab = &mut Slab::unbounded();
+                assert_eq!(
+                    chunk_matches(&pattern, &batch, slab),
+                    chunk_matches(&pattern, &single, slab),
+                    "{query}"
+                );
+            }
+        }
+    }
+}
+
 fn chunk_matches(p: &Pattern, c: &Arc<Chunk>, slab: &mut Slab) -> Vec<RankedItem> {
     let mut matches = Vec::new();
     p.match_chunk(c, 0, slab, &mut matches, || false);

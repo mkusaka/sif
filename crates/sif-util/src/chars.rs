@@ -318,6 +318,15 @@ impl Chars {
         }
     }
 
+    /// The shared ASCII buffer and record offsets, if this text is a view of a batch.
+    pub fn ascii_span(&self) -> Option<(&[u8], Range<u32>)> {
+        if let Text::SharedAscii(span) = &self.text {
+            Some((&span.arena, span.start..span.end))
+        } else {
+            None
+        }
+    }
+
     /// Borrow the underlying runes without copying. Mutation would invalidate the
     /// fold flag, so callers that need writable runes must make a copy.
     ///
