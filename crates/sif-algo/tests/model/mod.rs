@@ -223,7 +223,7 @@ pub fn check(source: &[char], pattern: &[char], sensitive: bool, normalize: bool
             .map(|i| i..right)
             .filter(|r| text[r.clone()] == pattern);
         let equal = (m != 0 && right.checked_sub(left) == Some(m))
-            .then(|| left..right)
+            .then_some(left..right)
             .filter(|r| text[r.clone()] == pattern);
         let call = |algo: Algo, input, positions, slab: &mut Slab| {
             algo(
@@ -231,6 +231,14 @@ pub fn check(source: &[char], pattern: &[char], sensitive: bool, normalize: bool
             )
         };
         let mut v1_score = None;
+        if m != 0 {
+            let mut no_space = Slab::new(0, 0);
+            assert_eq!(
+                call(fuzzy_match_v2, &input, true, &mut no_space),
+                call(fuzzy_match_v1, &input, true, &mut no_space),
+                "over-budget v2 must fall back to v1"
+            );
+        }
         for (id, algo, expected) in [
             (0, fuzzy_match_v1 as Algo, v1),
             (1, fuzzy_match_v2, None),
@@ -293,9 +301,25 @@ pub fn check(source: &[char], pattern: &[char], sensitive: bool, normalize: bool
                     score(source, &(hit.start..hit.end).collect::<Vec<_>>(), name)
                 );
             }
+            let white = if name == 0 { 10 } else { 8 };
             if id == 6 {
-                let white = if name == 0 { 10 } else { 8 };
                 assert_eq!(hit.score, (16 + white) * m as i32 + white);
+            }
+            if id == 3 && m != 0 {
+                let b = bonus(source, hit.start, name, true);
+                // Go scores with the last scan bonus, not always the winner's.
+                // A strong winner stops the scan, so here those bonuses agree.
+                if b >= 8 {
+                    let before = hit.start.checked_sub(1).and_then(|i| source.get(i)) == Some(&'_');
+                    let after = source.get(hit.end) == Some(&'_');
+                    let deduction = match (before, after) {
+                        (false, false) => 0,
+                        (false, true) => b - 7,
+                        (true, false) => b - 6,
+                        (true, true) => b - 5,
+                    };
+                    assert_eq!(hit.score, (16 + white) * m as i32 + white + b - deduction);
+                }
             }
             if id == 0 {
                 v1_score = Some(hit.score);
@@ -304,6 +328,25 @@ pub fn check(source: &[char], pattern: &[char], sensitive: bool, normalize: bool
             // including score resets and a consecutive-bonus heuristic.
             if id == 1 && m <= 1 {
                 assert!(hit.score >= v1_score.unwrap());
+                if m == 0 {
+                    assert_eq!((hit.start, hit.end, hit.score), (0, 0, 0));
+                } else {
+                    let hits = || {
+                        text.iter()
+                            .enumerate()
+                            .filter(|&(_, &c)| c == pattern[0])
+                            .map(|(i, _)| (i, bonus(source, i, name, false)))
+                    };
+                    let (i, b) = if forward {
+                        hits()
+                            .find(|&(_, b)| b >= 8)
+                            .or_else(|| hits().rev().max_by_key(|&(_, b)| b))
+                    } else {
+                        hits().max_by_key(|&(_, b)| b)
+                    }
+                    .unwrap();
+                    assert_eq!((hit.start, hit.end, hit.score), (i, i + 1, 16 + 2 * b));
+                }
             }
             if !normalize {
                 let normalized: Vec<_> = pattern.iter().map(|&c| fold(c, true, true)).collect();

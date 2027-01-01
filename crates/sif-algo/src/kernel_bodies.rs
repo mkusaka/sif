@@ -13,6 +13,19 @@ verified_kernel! {
 
 verified_kernel! {
     #[inline]
+    fn score_split(capacity: usize, requested: usize) -> [split: Option<usize>]
+    requires []
+    ensures [
+        requested < capacity ==> split == Some(requested),
+        requested >= capacity ==> split == None,
+        split.is_some() ==> split.unwrap() < capacity,
+    ] {
+        if requested < capacity { Some(requested) } else { None }
+    }
+}
+
+verified_kernel! {
+    #[inline]
     fn reversed_span(start: usize, end: usize, len: usize) -> [span: (usize, usize)]
     requires [start <= end, end <= len]
     ensures [

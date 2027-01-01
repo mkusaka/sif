@@ -61,6 +61,10 @@ pub fn check_chars(bytes: &[u8], selector: usize, prefix: &str) {
     };
     assert_eq!(chars.num_lines(cap), num_lines);
     let end = selector % (runes.len() + 1);
+    let trailing_end = s.trim_end().chars().count().max(end);
+    let mut trim_right = chars.clone();
+    trim_right.trim_trailing_whitespaces(end);
+    assert_eq!(trim_right.to_runes().as_ref(), &runes[..trailing_end]);
     let mut copied = vec!['\0'; runes.len() - end];
     chars.copy_runes(&mut copied, end);
     assert_eq!(copied, runes[end..]);

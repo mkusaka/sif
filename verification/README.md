@@ -13,9 +13,11 @@ solver hints. There is no Verus build dependency on either crate.
 | --- | --- |
 | `continuation_bits` | On every `u64`, each byte's high result bit is set exactly for `10xxxxxx`, and every other result bit is zero. Thus an ASCII word contributes no continuation bits. |
 | `trimmed_len` | Subtractions are safe when trailing whitespace is within bounds and the two runs do not overlap unless the text is all whitespace. All whitespace yields zero; otherwise the result plus both trim runs equals the original length. |
+| `trim_right_end` | The slice endpoint is within the text, excludes trailing whitespace where allowed, and never cuts before the requested minimum. |
 | `index_at` | For an in-bounds index, forward is identity and backward reflects it within the same range without underflow. |
 | `reversed_span` | Reversing a valid half-open span preserves its length, maps both endpoints, and stays within the original bounds. |
 | `slab_lengths` | For every capacity and request, the two lengths fit together; each uses Go's strict-fit rule and a rejected index request consumes nothing. |
+| `score_split` | A score slice is split only when the requested length strictly fits the remaining capacity, and at exactly the requested index. |
 | `score_as_u16` | The original score is retained if representable and clamped to the corresponding endpoint otherwise. |
 
 These are local contracts. Verus does **not** establish preconditions at the

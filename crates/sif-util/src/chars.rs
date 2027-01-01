@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::fmt;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
-use crate::kernels::{continuation_bits, trimmed_len};
+use crate::kernels::{continuation_bits, trim_right_end, trimmed_len};
 
 #[derive(Clone, Debug)]
 enum Text {
@@ -272,7 +272,11 @@ impl Chars {
     }
 
     pub fn trim_trailing_whitespaces(&mut self, max_index: usize) {
-        self.slice_right((self.len() - self.trailing_whitespaces()).max(max_index));
+        self.slice_right(trim_right_end(
+            self.len(),
+            self.trailing_whitespaces(),
+            max_index,
+        ));
     }
 
     pub fn trim_suffix(&mut self, suffix: &[char]) {
@@ -1451,6 +1455,20 @@ mod tests {
         assert_eq!(chars.to_str(), " café ");
         assert_eq!(chars.trim_length(), 4);
         assert!(chars.may_fold_to_ascii());
+    }
+
+    #[test]
+    fn uncached_copy_keeps_the_fold_hint_but_not_the_trim_cache() {
+        let mut text = to_chars(" é ");
+        text.index = 3;
+        assert_eq!(text.trim_length(), 1);
+        assert_ne!(text.metadata.load(Relaxed) & KNOWN, 0);
+        let copy = text.uncached_copy();
+        assert_eq!(copy.metadata.load(Relaxed), FOLD);
+        assert_eq!(copy.index, 3);
+        assert_eq!(copy.to_bytes(), text.to_bytes());
+        assert_eq!(copy.trim_length(), 1);
+        assert_eq!(copy.metadata.load(Relaxed), text.metadata.load(Relaxed));
     }
 
     #[test]

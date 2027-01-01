@@ -12,7 +12,7 @@ use sif_util::{
 
 use crate::{
     indexbyte2::{index_byte_two, last_index_byte_two},
-    kernels::{index_at, reversed_span},
+    kernels::{index_at, reversed_span, score_split},
     normalize::normalize_rune,
     runeindex::{index_ascii_rune, index_rune, last_index_ascii_rune, last_index_rune},
     unicode::{category, to_lower, to_upper},
@@ -304,8 +304,8 @@ impl<'a, T: Copy> Scratch<'a, T> {
     }
 
     fn take(pool: &mut &'a mut [T], len: usize, init: T) -> Self {
-        if len < pool.len() {
-            let (part, rest) = std::mem::take(pool).split_at_mut(len);
+        if let Some(split) = score_split(pool.len(), len) {
+            let (part, rest) = std::mem::take(pool).split_at_mut(split);
             *pool = rest;
             Self::new(part, len, init)
         } else {

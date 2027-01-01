@@ -46,6 +46,28 @@ proptest! {
 }
 
 #[test]
+fn bounded_and_unbounded_slab_contracts() {
+    use sif_util::slab::Slab;
+    let mut default = Slab::default();
+    assert_eq!(default.score_limit(), Some(100 * 1024));
+    assert_eq!(default.scores().len(), 100 * 1024);
+    let (_, indices, runes) = default.scratch(1024, 1023);
+    assert_eq!((indices.len(), runes.len()), (1024, 1023));
+    indices[0] = 42;
+    runes[0] = '界';
+    let (_, indices, runes) = default.scratch(1, 1);
+    assert_eq!(indices, &[42]);
+    assert_eq!(runes, &['界']);
+    let (_, indices, runes) = default.scratch(1024, 1024);
+    assert_eq!((indices.len(), runes.len()), (1024, 0));
+
+    let mut unbounded = Slab::unbounded();
+    assert_eq!(unbounded.score_limit(), None);
+    let (scores, indices, runes) = unbounded.scratch(1, 1);
+    assert_eq!((scores.len(), indices.len(), runes.len()), (0, 0, 0));
+}
+
+#[test]
 fn trim_and_score_conversion_saturate() {
     use sif_util::{chars::to_chars, util::as_uint16};
     for (n, expected) in [

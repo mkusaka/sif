@@ -36,6 +36,20 @@ verified_kernel! {
 
 verified_kernel! {
     #[inline]
+    fn trim_right_end(len: usize, trailing: usize, minimum: usize) -> [end: usize]
+    requires [trailing <= len, minimum <= len]
+    ensures [
+        minimum <= end <= len,
+        minimum > len - trailing ==> end == minimum,
+        minimum <= len - trailing ==> end == len - trailing,
+    ] {
+        let end = len - trailing;
+        if minimum > end { minimum } else { end }
+    }
+}
+
+verified_kernel! {
+    #[inline]
     fn slab_lengths(capacity: usize, indices: usize, runes: usize) -> [lengths: (usize, usize)]
     requires []
     ensures [
