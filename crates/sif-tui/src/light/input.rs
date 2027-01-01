@@ -74,7 +74,7 @@ impl LightInput {
             .is_ok_and(|(ready, _)| ready)
     }
 
-    fn getch(&self, cancellable: bool, nonblock: bool) -> Result<u8, ReadError> {
+    fn getch(&self, cancellable: bool, timeout: Option<Duration>) -> Result<u8, ReadError> {
         let fd = self.shared.tty.as_fd();
         let read = || {
             let mut byte = [0];
@@ -86,8 +86,8 @@ impl LightInput {
                 }
             }
         };
-        if nonblock {
-            if !self.wait_readable(Duration::ZERO) {
+        if let Some(timeout) = timeout {
+            if !self.wait_readable(timeout) {
                 return Err(ReadError::Error);
             }
         } else if cancellable {
@@ -115,7 +115,7 @@ impl LightInput {
         buffer: &mut Vec<u8>,
         nonblock: bool,
     ) -> Result<(), ReadError> {
-        let first = self.getch(cancellable, nonblock);
+        let first = self.getch(cancellable, nonblock.then_some(Duration::ZERO));
         // Wait until a point in time. Counting short sleeps, as fzf does, stretches the delay on a
         // busy machine, and a later key is then taken for the rest of an escape sequence.
         let wait = |ms: i32| (ms > 0).then(|| Instant::now() + Duration::from_millis(ms as u64));
@@ -133,14 +133,11 @@ impl LightInput {
             Err(err) => return Err(err),
         };
         loop {
-            let Ok(c) = self.getch(false, true) else {
-                let left = deadline.map_or(Duration::ZERO, |at| {
-                    at.saturating_duration_since(Instant::now())
-                });
-                if left.is_zero() || !self.wait_readable(left) {
-                    break;
-                }
-                continue;
+            let left = deadline.map_or(Duration::ZERO, |at| {
+                at.saturating_duration_since(Instant::now())
+            });
+            let Ok(c) = self.getch(false, Some(left)) else {
+                break;
             };
             deadline = if c == ESC && prev != c {
                 wait(self.esc_delay)
