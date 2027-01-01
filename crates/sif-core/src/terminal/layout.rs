@@ -390,11 +390,82 @@ impl<P: Borrow<PreviewOpts>> LayoutMeasure<P> {
     }
 
     fn extra_lines(&self, active: Option<&PreviewOpts>) -> i32 {
-        todo!("extraLines")
+        // Inline sections reserve one divider even though they have no border lines.
+        let section_lines = |shape| match shape {
+            BorderShape::Inline => 1,
+            shape => border_lines(shape),
+        };
+        let mut extra = self.input_height(active) + border_lines(self.borders.list);
+        if self.header_visible {
+            if self.has_header_window() {
+                extra += section_lines(self.borders.header);
+            }
+            extra += self.visible_header_lines();
+            let (has_header_lines, shape) = self.determine_header_lines_shape();
+            if has_header_lines {
+                extra += section_lines(shape);
+            }
+        }
+        if self.footer_lines > 0 {
+            extra += section_lines(self.borders.footer) + self.footer_lines;
+        }
+        extra
     }
 
     pub fn adaptive_height(&self, width: i32, items: i32, limit: i32) -> i32 {
-        todo!("adaptiveHeight")
+        let height_for = |opts: Option<&PreviewOpts>| {
+            // Use the initial item count for the content and the margins so
+            // that a redraw after a reload cannot change the adaptive height.
+            let layout = self.fit_layout(width, limit, opts, self.input_height(opts), items > 0);
+            let mut height = items + self.extra_lines(opts);
+            if let Some(opts) = opts.filter(|opts| opts.size.size > 0.0) {
+                let border = border_lines(opts.border(self.layout.kind));
+                if !opts.above_or_below() {
+                    height = height.max(1 + border);
+                } else if opts.size.percent {
+                    let scaled = f64::from(height) * 100.0 / (100.0 - opts.size.size);
+                    // Go's integer conversion of +Inf at 100% does not
+                    // increase the height; the minimum preview band wins.
+                    height = (height + 1 + border).max(if scaled.is_finite() {
+                        scaled as i32
+                    } else {
+                        i32::MIN
+                    });
+                } else {
+                    height += opts.size.size as i32 + border;
+                }
+            }
+            limit.min(height + (limit - layout.height))
+        };
+
+        let primary = self.primary_opts();
+        if !self.has_previewer || primary.command.is_empty() || !primary.visible() {
+            return height_for(None);
+        }
+        let height = height_for(Some(primary));
+        let uses_primary = |h| self.window_layout(width, h, true).0 == PreviewVariant::Main;
+        let Some(alternative) = primary.alternative.as_deref() else {
+            return height;
+        };
+        if uses_primary(height) {
+            return height;
+        }
+        let alternative = height_for(Some(alternative));
+        if alternative > height && primary.above_or_below() && uses_primary(alternative) {
+            // Growing to fit the alternative can reactivate the primary.
+            // Stop at the first height where the primary layout applies.
+            let (mut low, mut high) = (height, alternative);
+            while low < high {
+                let mid = low + (high - low) / 2;
+                if uses_primary(mid) {
+                    high = mid;
+                } else {
+                    low = mid + 1;
+                }
+            }
+            return low;
+        }
+        alternative
     }
 
     pub fn separator_length(&self, active: Option<&PreviewOpts>) -> i32 {
@@ -406,7 +477,59 @@ impl<P: Borrow<PreviewOpts>> LayoutMeasure<P> {
     }
 
     pub fn separated_by_border(&self, active: Option<&PreviewOpts>) -> bool {
-        todo!("separatedByBorder")
+        if input_border_faces_list(self.layout.kind, self.borders.input) {
+            return true;
+        }
+        let primary = self.primary_opts();
+        let mut variants = std::iter::successors(Some(primary), |opts| opts.alternative.as_deref());
+        if self.has_previewer
+            && variants
+                .clone()
+                .any(|opts| opts.position == WindowPosition::Next)
+        {
+            // An action can still show a one-off preview without a command.
+            if primary.command.is_empty() {
+                return false;
+            }
+            // Only rely on a border common to every layout. Keep counting
+            // the old separator border when testing the threshold, but not
+            // when drawing the hidden layout itself.
+            return variants.all(|opts| {
+                let hidden = opts.hidden
+                    && (!opts.was_separator || active.is_some_and(|a| std::ptr::eq(a, opts)));
+                opts.position == WindowPosition::Next
+                    && !hidden
+                    && opts.size.size != 0.0
+                    && self.border_facing_input(opts.border(self.layout.kind))
+            });
+        }
+        let (has_header_lines, header_lines_shape) = self.determine_header_lines_shape();
+        let has_header = self.has_header_window();
+        // With no previewer, only the primary position can split the input
+        // into its own window.
+        if !(primary.position == WindowPosition::Next
+            || self.borders.input.visible()
+            || has_header
+            || has_header_lines)
+        {
+            return false;
+        }
+        // Empty header windows occupy no space. Inline headers are inside
+        // the list border, so they are handled by the later branches.
+        if has_header
+            && self.visible_header_lines() > 0
+            && !self.header_first
+            && self.borders.header != BorderShape::Inline
+        {
+            return self.border_facing_input(self.borders.header);
+        }
+        if has_header_lines
+            && self.layout.kind != LayoutType::ReverseList
+            && (has_header || !self.header_first)
+        {
+            return self.border_facing_input(header_lines_shape);
+        }
+        self.border_facing_input(self.borders.list)
     }
 
     pub fn border_facing_input(&self, shape: BorderShape) -> bool {
@@ -476,7 +599,91 @@ impl<P: Borrow<PreviewOpts>> LayoutMeasure<P> {
         input_height: i32,
         reserve_list_row: bool,
     ) -> LayoutSize {
-        todo!("fitLayout")
+        // Top, right, bottom, left. Percentages are relative to the screen,
+        // not the area remaining after subtracting borders or padding.
+        let resolve = |specs: [SizeSpec; 4]| {
+            std::array::from_fn(|i| {
+                let dimension = if i % 2 == 0 {
+                    screen_height
+                } else {
+                    screen_width
+                };
+                if specs[i].percent {
+                    (f64::from(dimension) * specs[i].size * 0.01) as i32
+                } else {
+                    specs[i].size as i32
+                }
+            })
+        };
+        let mut margin = resolve(self.layout.margin);
+        let mut padding = resolve(self.layout.padding);
+        let side = 1 + self.borders.width;
+        let fixed = match self.borders.outer {
+            BorderShape::Horizontal => [1, 0, 1, 0],
+            BorderShape::Vertical => [0, side, 0, side],
+            BorderShape::Top => [1, 0, 0, 0],
+            BorderShape::Right => [0, side, 0, 0],
+            BorderShape::Bottom => [0, 0, 1, 0],
+            BorderShape::Left => [0, 0, 0, side],
+            BorderShape::Rounded
+            | BorderShape::Sharp
+            | BorderShape::Bold
+            | BorderShape::Block
+            | BorderShape::ThinBlock
+            | BorderShape::Double
+            | BorderShape::Dashed => [1, side, 1, side],
+            _ => [0; 4],
+        };
+        let mut adjust = |first: usize, maximum: i32, minimum: i32| {
+            let second = first + 2;
+            // Only the user-specified space can shrink; the outer border is fixed.
+            let desired = (maximum - minimum - fixed[first] - fixed[second]).max(0);
+            let total = margin[first] + margin[second] + padding[first] + padding[second];
+            for i in [first, second] {
+                if total > desired {
+                    padding[i] = desired * padding[i] / total;
+                    margin[i] = desired * margin[i] / total;
+                }
+                margin[i] += fixed[i];
+            }
+        };
+
+        let mut min_area_width = MIN_WIDTH;
+        let (mut min_preview_height, mut side_preview_height) = (0, 0);
+        if let Some(opts) = preview.filter(|opts| opts.size.size > 0.0) {
+            let (width, height) = self.min_preview_size(opts);
+            if opts.above_or_below() {
+                min_preview_height = height;
+                min_area_width = min_area_width.max(width);
+            } else {
+                side_preview_height = height;
+                min_area_width += width;
+            }
+        }
+        let mut list_height =
+            input_height + border_lines(self.borders.list) + i32::from(reserve_list_row);
+        // Only shrink the margins and preview for an embedded header that
+        // fits alongside the smallest preview and fixed outer border.
+        if !self.has_header_window() && !self.has_header_lines_window() {
+            let header = self.visible_header_lines();
+            if list_height + header + min_preview_height <= screen_height - fixed[0] - fixed[2] {
+                list_height += header;
+            }
+        }
+        adjust(1, screen_width, min_area_width);
+        adjust(
+            0,
+            screen_height,
+            side_preview_height.max(list_height + min_preview_height),
+        );
+        LayoutSize {
+            margin,
+            padding,
+            width: screen_width - margin[1] - margin[3] - padding[1] - padding[3],
+            height: screen_height - margin[0] - margin[2] - padding[0] - padding[2],
+            min_list_height: list_height,
+            min_preview_height,
+        }
     }
 
     pub fn window_layout(
@@ -485,7 +692,34 @@ impl<P: Borrow<PreviewOpts>> LayoutMeasure<P> {
         height: i32,
         with_preview: bool,
     ) -> (PreviewVariant, LayoutSize) {
-        todo!("windowLayout")
+        let mut opts = self.primary_opts();
+        let mut variant = PreviewVariant::Main;
+        if let Some(alternative) = opts
+            .alternative
+            .as_deref()
+            .filter(|_| with_preview && opts.size.size > 0.0)
+        {
+            // Test the configured size, independent of dragging, hiding the
+            // preview, or freeing the reserved result row on empty input.
+            let layout = self.fit_layout(width, height, Some(opts), self.input_height(None), true);
+            if self.compute_preview_size(opts, opts.size, layout).0 < opts.threshold {
+                opts = alternative;
+                variant = PreviewVariant::Alternative;
+            } else if !opts.hidden && self.needs_list_row {
+                return (variant, layout);
+            }
+        }
+        let preview = (with_preview && !opts.hidden).then_some(opts);
+        (
+            variant,
+            self.fit_layout(
+                width,
+                height,
+                preview,
+                self.input_height(Some(opts)),
+                self.needs_list_row,
+            ),
+        )
     }
 
     pub fn has_header_window(&self) -> bool {
@@ -506,7 +740,32 @@ impl<P: Borrow<PreviewOpts>> LayoutMeasure<P> {
     }
 
     pub fn determine_header_lines_shape(&self) -> (bool, BorderShape) {
-        todo!("determineHeaderLinesShape")
+        use BorderShape::{None, Phantom, Undefined};
+        if !self.header_visible || self.header_lines == 0 {
+            return (false, None);
+        }
+        if self.borders.header_lines != Undefined {
+            return (true, self.borders.header_lines);
+        }
+        let shape = match (self.header0_lines, self.borders.header) {
+            (0, shape) if shape != None => shape,
+            _ => Phantom,
+        };
+        if self.layout.kind == LayoutType::ReverseList {
+            return (true, shape);
+        }
+        if self.header0_lines == 0 {
+            // Use the header window instead, unless --header-first needs a
+            // separate borderless window.
+            if self.header_first && shape == Phantom {
+                return (true, shape);
+            }
+            return (false, self.borders.header);
+        }
+        if self.header_first {
+            return (true, shape);
+        }
+        (false, None)
     }
 }
 
