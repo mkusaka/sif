@@ -45,7 +45,9 @@ Each temporary mutation below made Verus reject the modified shared body; all we
 - `v2_allowed`: reject equality with the slab budget.
 - `v2_matrix_size`: reject equality with the `i16` allocation limit.
 
-The indexed DP loop hoists the minimum stream length exactly as the previous zip did. In release AArch64 assembly the final-row continuing paths use 25/37/57 instructions for a miss/plain hit/boosted hit both before and after; the interior paths use 15/26/48 before and 15/27/45 after. The difference is the common store-block jump on a plain hit versus fewer instructions for the chunk bonus. No additional per-cell bounds check or call remains on either row loop. The existing three `ir-assert` checks pass on 1.101.0.
+The indexed DP loop hoists the minimum stream length exactly as the previous zip did. In release AArch64 assembly the final-row continuing paths use 25/37/57 instructions for a miss/plain hit/boosted hit both before and after; the interior paths use 15/26/48 before and 15/27/45 after. The difference is the common store-block jump on a plain hit versus fewer instructions for the chunk bonus. No additional per-cell bounds check or call remains on either row loop.
+
+The full Verus run reported 138 verified, zero errors. `sif-algo` passed 51 unit tests and one property test, plus all three `ir-assert` checks and warning-free Clippy on 1.101.0. The final seeded filter differential against Go passed all 624 comparisons.
 
 ### Obsolete README text
 
