@@ -816,18 +816,30 @@ impl std::ops::Deref for LockedState<'_> {
 }
 
 #[cfg(test)]
-fn test_terminal(mut opts: Options) -> Terminal {
+fn test_terminal(opts: Options) -> Terminal {
+    test_terminal_with_printer(opts, Printer::discard())
+}
+
+#[cfg(test)]
+pub(crate) fn test_terminal_with_printer(mut opts: Options, printer: Printer) -> Terminal {
     crate::options::post_process_options(&mut opts);
     Terminal::with_tty(
         &opts,
         Arc::new(CoordinatorEvents::new()),
         Arc::new(Executor::new("sh -c")),
-        Printer::discard(),
+        printer,
         &NativePaneEnv::default(),
         File::open("/dev/null").unwrap(),
         Some(Box::new(io::sink())),
     )
     .unwrap()
+}
+
+#[cfg(test)]
+impl Terminal {
+    pub(crate) fn test_display_pattern(&self) -> Option<Arc<crate::pattern::Pattern>> {
+        self.0.state.lock().unwrap().list.display_pattern.clone()
+    }
 }
 
 impl std::ops::DerefMut for LockedState<'_> {

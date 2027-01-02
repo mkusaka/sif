@@ -133,10 +133,22 @@ mod tests {
             h.append("").unwrap();
             h.append("foobarbaz").unwrap();
         }
-        let h = History::new(&file, max_history).unwrap();
+        let mut h = History::new(&file, max_history).unwrap();
         assert_eq!(h.lines.len(), max_history + 1);
         assert_eq!(h.lines[max_history - 3], b"foobar");
         assert_eq!(h.lines[max_history - 2], b"barfoo");
         assert_eq!(h.lines[max_history - 1], b"foobarbaz");
+
+        h.override_line("unfinished query");
+        assert_eq!(h.previous(), b"foobarbaz");
+        h.override_line("edited history entry");
+        assert_eq!(h.previous(), b"barfoo");
+        assert_eq!(h.next(), b"edited history entry");
+        assert_eq!(h.next(), b"unfinished query");
+        assert_eq!(h.next(), b"unfinished query");
+        for _ in 0..max_history {
+            h.previous();
+        }
+        assert_eq!(h.previous(), b"foobar");
     }
 }

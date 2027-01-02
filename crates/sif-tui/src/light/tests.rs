@@ -147,6 +147,88 @@ fn clear_to_margin_only_on_the_alternate_screen_with_default_background() {
 }
 
 #[test]
+fn preview_fill_tracks_rows_across_chunks_and_respects_the_bottom_edge() {
+    use crate::FillReturn::{Continue, NextLine, Suspend};
+
+    for (height, chunks) in [
+        (
+            4,
+            &[
+                ("a", Continue, (0, 1)),
+                ("bc", NextLine, (1, 0)),
+                ("defg", Continue, (2, 2)),
+                ("\nh", Continue, (3, 1)),
+                ("ij", Suspend, (3, 3)),
+                ("\u{301}", Suspend, (3, 3)),
+            ][..],
+        ),
+        (1, &[("a\nb", Suspend, (0, 1))][..]),
+    ] {
+        let (mut r, _, _) = terminal(false, true);
+        r.dimensions.set((80, 24));
+        let mut w = r.new_window(
+            0,
+            0,
+            3,
+            height,
+            WindowType::Preview,
+            make_border_style(BorderShape::None, true),
+            false,
+        );
+        w.set_wrap_sign(">".into(), 1);
+        for &(text, status, cursor) in chunks {
+            r.queued.clear();
+            assert_eq!(w.fill(&mut r, text.as_bytes()), status, "{text:?}");
+            assert_eq!((w.y(), w.x()), cursor, "{text:?}");
+            if text == "defg" {
+                assert!(memchr::memmem::find(&r.queued, b"def").is_some());
+                assert!(memchr::memmem::find(&r.queued, b"\x1b[2m>").is_some());
+                assert!(r.queued.ends_with(b"g"));
+            } else if text == "a\nb" {
+                assert!(r.queued.ends_with(b"a"));
+            } else if text == "\u{301}" {
+                // Once the bottom row is full, don't draw even a zero-column chunk.
+                assert!(memchr::memmem::find(&r.queued, text.as_bytes()).is_none());
+            }
+        }
+    }
+}
+
+#[test]
+fn preview_fill_truncates_an_oversize_continuation_sign() {
+    for (width, display_sign) in [(4, ">>>"), (3, ">>>>"), (2, ">>>>")] {
+        let (mut r, _, _) = terminal(false, true);
+        r.dimensions.set((80, 24));
+        let mut w = r.new_window(
+            0,
+            0,
+            3,
+            4,
+            WindowType::Preview,
+            make_border_style(BorderShape::None, true),
+            false,
+        );
+        // The caller supplies the sign's layout width. The text is truncated only
+        // when that width exceeds the window, as with a preview resized narrower.
+        w.set_wrap_sign(">>>>".into(), width);
+        r.queued.clear();
+        w.fill(&mut r, b"abcd");
+        let painted = r
+            .queued
+            .windows(4)
+            .position(|bytes| bytes == b"\x1b[2m")
+            .unwrap()
+            + 4;
+        let sign_end = r.queued[painted..]
+            .iter()
+            .position(|&byte| byte != b'>')
+            .unwrap()
+            + painted;
+        assert_eq!(&r.queued[painted..sign_end], display_sign.as_bytes());
+    }
+}
+
+#[test]
 fn light_renderer_zoom() {
     let (mut r, _, _) = terminal(false, false);
     r.clear_on_exit = true;
