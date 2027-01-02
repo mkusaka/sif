@@ -452,6 +452,7 @@ verified_kernel! {
                 exact_selection(dir, gain, n as int, m as int, best.unwrap(), best_bonus),
             best.is_none() ==> exact_log(dir, n as int, m as int, n as int).len() == 0,
         ] decreases [n - (i - p), n - i] {
+            // Only skip between candidates; never interrupt a pending prefix.
             if p == 0 {
                 let candidate = next(i);
                 kernel_proof! {
@@ -462,10 +463,8 @@ verified_kernel! {
                     }
                     log_without_head(dir, n as int, m as int, i as int, end as int);
                 }
-                i = candidate.unwrap_or(n);
-                if i == n {
-                    break;
-                }
+                let Some(at) = candidate else { break };
+                i = at;
             }
             let t = index_at(i, n, forward);
             let pi = index_at(p, m, forward);

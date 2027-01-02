@@ -1259,6 +1259,35 @@ fn scalar_exact(scheme: &Scheme, q: Query<'_>, text: &Chars, boundary: bool) -> 
 }
 
 #[test]
+fn exact_rune_jump_gate_covers_non_ascii_fold_preimages() {
+    use sif_util::chars::to_chars;
+
+    let clean = to_chars("漢字");
+    for raw in (128..=0x10ffff).filter_map(char::from_u32) {
+        for case_sensitive in [true, false] {
+            for normalize in [true, false] {
+                let q = Query {
+                    case_sensitive,
+                    normalize,
+                    forward: true,
+                    pattern: &[],
+                    with_pos: false,
+                };
+                let folded = q.fold(raw);
+                if folded.is_ascii() {
+                    assert!(may_fold_to_ascii(raw), "{raw:?} folds to {folded:?}");
+                } else if folded != raw {
+                    assert!(
+                        !rune_prefilterable(&clean, &[folded], case_sensitive),
+                        "raw rune {raw:?} folds to jump-eligible {folded:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn exact_candidate_search_matches_the_scalar_loop() {
     fn words(alphabet: &[char], max_len: usize) -> Vec<Vec<char>> {
         let mut words = vec![Vec::new()];
@@ -1310,7 +1339,7 @@ fn exact_candidate_search_matches_the_scalar_loop() {
     let inputs = words(&['a', 'A', 'b', 'é', 'É', 'カ', '_'], 2);
     for runes in words(&['a', 'A', 'b', 'é', 'É', 'カ', '/', '_'], 4) {
         check(
-            &sif_util::chars::to_chars(&runes.iter().collect::<String>()),
+            &sif_util::chars::to_chars(runes.iter().collect::<String>()),
             &inputs,
         );
     }
@@ -1322,10 +1351,12 @@ fn exact_candidate_search_matches_the_scalar_loop() {
             let before = prefix.repeat(128 + offset);
             let after = prefix.repeat(128);
             for middle in ["xaAa/ab_", "カé_カÉ/a", "aaba_aaab", "aAba_aa"] {
-                check(
-                    &sif_util::chars::to_chars(&format!("{before}{middle}{after}")),
-                    &inputs,
-                );
+                for (left, right) in [(&*before, &*after), (&*before, ""), ("", &*after)] {
+                    check(
+                        &sif_util::chars::to_chars(format!("{left}{middle}{right}")),
+                        &inputs,
+                    );
+                }
             }
         }
     }

@@ -20,6 +20,8 @@ QUERIES = {
     'long': COMMON + ("'needle", "'nomatch", "'MAIN"),
     'decoded-long': ("'main", "'日本", "'京語", "'界界", "'aaab"),
     'dense': ("'e", "'ea", '!e', "'aaab"),
+    'dense-short': ("'e", "'ea", '!e', "'aaab"),
+    'dense-offset': ("'e", "'ea", '!e', "'aaab"),
 }
 
 
@@ -34,7 +36,8 @@ def fixture(path, corpus):
         return
 
     with path.open('w', encoding='utf-8') as out:
-        for i in range(50_000):
+        for i in range(200_000 if corpus == 'dense-short' else 50_000):
+            prefix = 'x' * 40 if corpus == 'dense-offset' else ''
             if corpus == 'decoded-long':
                 unit, suffix = '漢a', ' 日本語 main' if i % 3 == 0 else ''
             elif corpus == 'long':
@@ -44,8 +47,9 @@ def fixture(path, corpus):
                 # Internal hits with no boundary bonus, separated by 0, 1 or 3 misses.
                 unit, suffix = ('e', 'ex', 'exxx', 'a')[i % 4], ' axb'
             suffix += f' {i:05d}'
-            n = 800 - len(suffix)
-            out.write((unit * ((n + len(unit) - 1) // len(unit)))[:n] + suffix + '\n')
+            width = 48 if corpus == 'dense-short' else 800
+            n = width - len(prefix) - len(suffix)
+            out.write(prefix + (unit * ((n + len(unit) - 1) // len(unit)))[:n] + suffix + '\n')
 
 
 def instruction_runs(binary, source, query, backwards, env):
