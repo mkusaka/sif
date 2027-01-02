@@ -162,14 +162,25 @@ mod tests {
     #[global_allocator]
     static ALLOCATOR: Counting = Counting;
 
+    // Only operators, so that an unoptimized build spends its time here as well.
     #[inline(never)]
     fn costly(n: u64) -> u64 {
-        (0..n).fold(1, |a, i| black_box(a ^ i).wrapping_mul(31))
+        let (mut a, mut i) = (1, 0);
+        while i < n {
+            a = (a ^ i) << 5 | a >> 3;
+            i += 1;
+        }
+        a
     }
 
     #[inline(never)]
     fn cheap(n: u64) -> u64 {
-        (0..n).fold(7, |a, i| black_box(a ^ i).wrapping_mul(33))
+        let (mut a, mut i) = (7, 0);
+        while i < n {
+            a = (a ^ i) << 3 | a >> 7;
+            i += 1;
+        }
+        a
     }
 
     fn work() -> (Vec<u64>, Box<u64>) {
@@ -178,7 +189,11 @@ mod tests {
 
     #[test]
     fn counts_allocations_and_attributes_time() {
-        let busy = std::thread::spawn(|| (0..50).map(|_| work()).count());
+        let busy = std::thread::spawn(|| {
+            for _ in 0..50 {
+                black_box(work());
+            }
+        });
         let profile = Profile::of(300, work);
         busy.join().unwrap();
         assert_eq!((profile.allocations, profile.bytes), (2, 16));
