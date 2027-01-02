@@ -15,6 +15,18 @@ macro_rules! verified_kernel {
             }
         }
     };
+    ($(#[$attr:meta])* fn $name:ident <$($generic:ident : $bound:path),+>
+        ($($arg:ident: $ty:ty),*) -> [$out:ident: $ret:ty]
+        requires [$($pre:tt)*] ensures [$($post:tt)*] $body:block) => {
+        use vstd::prelude::*;
+        vstd::prelude::verus! {
+            $(#[$attr])*
+            pub(crate) fn $name<$($generic: $bound),+>($($arg: $ty),*) -> ($out: $ret)
+                requires $($pre)*
+                ensures $($post)*
+            $body
+        }
+    };
     ($(#[$attr:meta])* fn $name:ident $(<const $n:ident: $nt:ty>)?
         ($($arg:ident: $ty:ty),*) -> [$out:ident: $ret:ty]
         $(ghost [$($witness:ident: $witness_ty:ty),+])?
@@ -78,6 +90,50 @@ macro_rules! kernel_proof {
 mod lemmas_algo;
 mod lemmas_core;
 mod lemmas_util;
+mod lemmas_pterm;
+
+macro_rules! pterm_snapshot {
+    ($name:ident, $ty:ty, $($spec:tt)*) => {
+        let $name: Ghost<$ty> = vstd::prelude::verus_exec_expr! { Ghost($($spec)*) };
+    };
+}
+
+macro_rules! pterm_specs {
+    ($($item:item)*) => { $($item)* };
+}
+
+macro_rules! pterm_measure {
+    (trait $trait:ident { fn $name:ident(&mut $self:ident, $($arg:ident: $ty:ty),*)
+        -> [$out:ident: $ret:ty] requires [$($pre:tt)*] ensures [$($post:tt)*]; }) => {
+        vstd::prelude::verus! {
+            pub(crate) trait $trait {
+                fn $name(&mut $self, $($arg: $ty),*) -> ($out: $ret)
+                    requires $($pre)*
+                    ensures $($post)*;
+            }
+        }
+    };
+}
+
+macro_rules! pterm_sink {
+    (trait $trait:ident { view [$($view:tt)*]
+        fn $name:ident(&mut $self:ident $(, $arg:ident: $ty:ty)*) -> [$out:ident: $ret:ty]
+        requires [$($pre:tt)*] ensures [$($post:tt)*]; }) => {
+        vstd::prelude::verus! {
+            pub(crate) trait $trait {
+                $($view)*
+                fn $name(&mut $self $(, $arg: $ty)*) -> ($out: $ret)
+                    requires $($pre)*
+                    ensures $($post)*;
+            }
+        }
+    };
+}
+
+#[path = "../crates/sif-core/src/screen_bodies.rs"]
+mod screen;
+#[path = "../crates/sif-tui/src/input_bodies.rs"]
+mod input;
 
 #[path = "../crates/sif-util/src/kernel_bodies.rs"]
 mod text;
@@ -85,6 +141,10 @@ mod text;
 mod matching;
 #[path = "../crates/sif-core/src/kernel_bodies.rs"]
 mod engine;
+mod kernels {
+    pub(crate) use crate::engine::list_viewport;
+    pub(crate) use crate::terminal::mouse_sub;
+}
 #[path = "../crates/sif-tui/src/kernel_bodies.rs"]
 mod terminal;
 

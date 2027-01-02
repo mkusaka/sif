@@ -9,11 +9,11 @@ use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::{Arc, LazyLock};
 
+use crate::kernels::{preview_bar, preview_expression_result, preview_offset};
 use regex::bytes::Regex;
 use sif_tui::{
     Attr, Color, ColorPair, FillReturn, LightRenderer, LightWindow, Renderer, TermSize, Window,
 };
-use sif_util::util::constrain;
 use sif_util::width::graphemes;
 
 use crate::ansi::{AnsiState, extract_color, next_ansi_escape_sequence, strip_ansi};
@@ -411,11 +411,7 @@ pub(super) struct PreviewScrollKey {
 
 impl PreviewScroll {
     pub fn constrain(self, offset: i32) -> i32 {
-        constrain(
-            offset,
-            self.header_lines,
-            self.header_lines + self.body_lines - 1,
-        )
+        preview_offset(offset, self.header_lines, self.body_lines)
     }
 
     pub fn scrollable(self, offset: i32) -> bool {
@@ -423,16 +419,13 @@ impl PreviewScroll {
     }
 
     pub fn scrollbar(self, offset: i32) -> (i32, i32) {
-        let span = self.bottom - self.header_lines;
-        if span == 0 {
-            return (0, 0);
-        }
-        // The products may not fit in 32 bits.
-        let share =
-            |rows: i32, n: i32, of: i32| (i64::from(rows) * i64::from(n) / i64::from(of)) as i32;
-        let length = share(self.body_rows, self.body_lines - span, self.body_lines).max(1);
-        let scrolled = constrain(offset - self.header_lines, 0, span);
-        (length, share(self.body_rows - length, scrolled, span))
+        preview_bar(
+            self.body_rows,
+            self.body_lines,
+            self.header_lines,
+            self.bottom,
+            offset,
+        )
     }
 }
 
@@ -645,23 +638,25 @@ impl PreviewMeasure<'_> {
         let expression = OFFSET_TRIM.replace_all(expanded.command.as_encoded_bytes(), &b""[..]);
         let mut base: i64 = -1;
         let mut pending_header = false;
+        let mut denominator = 0;
+        let mut body_rows = 0;
         for component in OFFSET_COMPONENT.find_iter(&expression) {
             let mut component = component.as_bytes();
             if component.starts_with(b"-/") {
                 component = &component[1..];
             }
             if let Some(denom) = component.strip_prefix(b"/") {
-                let denom = parse_int(denom);
-                if denom != 0 {
+                denominator = parse_int(denom);
+                if denominator != 0 {
                     let (_, header_rows) = self.preview_header_size(&result.lines);
-                    base = base.wrapping_sub(i64::from(height - header_rows) / denom);
+                    body_rows = height - header_rows;
                     pending_header = result.lines.len() <= self.opts.header_lines as usize;
                 }
                 break;
             }
             base = base.wrapping_add(parse_int(component));
         }
-        let offset = base.clamp(0, i64::from(i32::MAX)) as i32;
+        let offset = preview_expression_result(base, body_rows, denominator);
         (
             offset,
             !result.spinner.is_empty() && (pending_header || result.lines.len() <= offset as usize),

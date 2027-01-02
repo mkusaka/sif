@@ -417,13 +417,12 @@ pub(super) fn initial_height_fn(
 }
 
 pub(super) fn calculate_size(base: i32, size: SizeSpec, occupied: i32, min_size: i32) -> i32 {
-    let max_size = (base - occupied).max(min_size);
     let size = if size.percent {
         (f64::from(base) * 0.01 * size.size) as i32
     } else {
         (size.size as i32).saturating_add(min_size - 1)
     };
-    constrain(size, min_size, max_size)
+    crate::kernels::inward_size(base, size, occupied, min_size)
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -672,8 +671,8 @@ impl<P: Borrow<PreviewOpts>> LayoutMeasure<P> {
                 }
             })
         };
-        let mut margin: [i128; 4] = resolve(self.layout.margin);
-        let mut padding: [i128; 4] = resolve(self.layout.padding);
+        let margin: [i128; 4] = resolve(self.layout.margin);
+        let padding: [i128; 4] = resolve(self.layout.padding);
         let side = 1 + self.borders.width;
         let fixed = match self.borders.outer {
             BorderShape::Horizontal => [1, 0, 1, 0],
@@ -691,18 +690,19 @@ impl<P: Borrow<PreviewOpts>> LayoutMeasure<P> {
             | BorderShape::Dashed => [1, side, 1, side],
             _ => [0; 4],
         };
-        let mut adjust = |first: usize, maximum: i32, minimum: i32| {
+        let fit = |first: usize, parent, minimum| {
             let second = first + 2;
-            // Only the user-specified space can shrink; the outer border is fixed.
-            let desired = i128::from((maximum - minimum - fixed[first] - fixed[second]).max(0));
-            let total = margin[first] + margin[second] + padding[first] + padding[second];
-            for i in [first, second] {
-                if total > desired {
-                    padding[i] = desired * padding[i] / total;
-                    margin[i] = desired * margin[i] / total;
-                }
-                margin[i] += i128::from(fixed[i]);
-            }
+            crate::kernels::fit_axis(
+                parent,
+                minimum,
+                (fixed[first], fixed[second]),
+                (
+                    margin[first],
+                    margin[second],
+                    padding[first],
+                    padding[second],
+                ),
+            )
         };
 
         let mut min_area_width = MIN_WIDTH;
@@ -727,19 +727,17 @@ impl<P: Borrow<PreviewOpts>> LayoutMeasure<P> {
                 list_height += header;
             }
         }
-        adjust(1, screen_width, min_area_width);
-        adjust(
+        let (right, left, pad_right, pad_left, width) = fit(1, screen_width, min_area_width);
+        let (top, bottom, pad_top, pad_bottom, height) = fit(
             0,
             screen_height,
             side_preview_height.max(list_height + min_preview_height),
         );
-        let margin = margin.map(|n| n as i32);
-        let padding = padding.map(|n| n as i32);
         LayoutSize {
-            margin,
-            padding,
-            width: screen_width - margin[1] - margin[3] - padding[1] - padding[3],
-            height: screen_height - margin[0] - margin[2] - padding[0] - padding[2],
+            margin: [top, right, bottom, left],
+            padding: [pad_top, pad_right, pad_bottom, pad_left],
+            width,
+            height,
             min_list_height: list_height,
             min_preview_height,
         }
@@ -1196,13 +1194,8 @@ impl State {
         let mut add_inline = |available: &mut i32, lines, role| {
             let (on_top, window_type, inner) = self.inline_meta_for(role);
             // A section needs at least one content row and its divider.
-            let content_lines = if *available < 2 {
-                0
-            } else {
-                let lines = constrain(lines, 1, *available - 1);
-                *available -= lines + 1;
-                lines
-            };
+            let (content_lines, remaining) = crate::kernels::inline_rows(*available, lines);
+            *available = remaining;
             let slot = InlineSlot {
                 role,
                 window_type,
@@ -1339,35 +1332,28 @@ impl State {
             match position {
                 WindowPosition::Left => {
                     stick_right = outer.has_right() && !has_list_border;
-                    list_x += span;
-                    list_width -= span;
+                    let preview_x;
+                    (list_x, preview_x, list_width) =
+                        crate::kernels::split_axis(left, width, span, true);
                     inner_width -= span;
                     left_gap = i32::from(!has_list_border);
-                    preview_geometry = Some((top, left, span, height));
+                    preview_geometry = Some((top, preview_x, span, height));
                 }
                 WindowPosition::Right => {
                     stick_right = outer.has_right() && !preview_border.has_right();
-                    list_width -= span;
+                    let preview_x;
+                    (list_x, preview_x, list_width) =
+                        crate::kernels::split_axis(left, width, span, false);
                     inner_width -= span;
-                    preview_geometry = Some((
-                        top,
-                        left + width - span + i32::from(stick_right),
-                        span,
-                        height,
-                    ));
+                    preview_geometry =
+                        Some((top, preview_x + i32::from(stick_right), span, height));
                 }
                 WindowPosition::Up | WindowPosition::Down | WindowPosition::Next => {
-                    if position == WindowPosition::Up
-                        || position == WindowPosition::Next && kind == LayoutType::Reverse
-                    {
-                        list_y += span;
-                    }
-                    list_height -= span;
-                    let mut preview_y = if position == WindowPosition::Up {
-                        top
-                    } else {
-                        top + height - span
-                    };
+                    let before = position == WindowPosition::Up
+                        || position == WindowPosition::Next && kind == LayoutType::Reverse;
+                    let mut preview_y;
+                    (list_y, preview_y, list_height) =
+                        crate::kernels::split_axis(top, height, span, before);
                     if position == WindowPosition::Next {
                         next_size = span;
                         let border_top = list_y + shift;

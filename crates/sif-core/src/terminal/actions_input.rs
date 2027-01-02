@@ -1,6 +1,7 @@
 use regex::Regex;
 
 use crate::actions::{Action, ActionType};
+use crate::kernels::{word_begin, word_end};
 
 use super::event_loop::EventLoop;
 use super::render::decode_runes;
@@ -18,7 +19,7 @@ impl InputState {
 
     pub fn rubout(&mut self, pattern: &str) {
         let before = self.text[..self.cx].iter().collect::<String>();
-        let start = find_last_match(pattern, &before).map_or(0, |i| i + 1);
+        let start = word_begin(self.cx, find_last_match(pattern, &before));
         self.yanked.clear();
         self.yanked.extend(self.text.drain(start..self.cx));
         self.cx = start;
@@ -102,7 +103,7 @@ impl EventLoop<'_> {
                             input.sub_word_rubout
                         };
                         let before = input.text[..cx].iter().collect::<String>();
-                        input.cx = find_last_match(pattern, &before).map_or(0, |i| i + 1);
+                        input.cx = word_begin(cx, find_last_match(pattern, &before));
                     }
                     ForwardWord | ForwardSubWord | KillWord | KillSubWord => {
                         let pattern = if matches!(action.t, ForwardWord | KillWord) {
@@ -111,7 +112,7 @@ impl EventLoop<'_> {
                             input.sub_word_next
                         };
                         let after = input.text[cx..].iter().collect::<String>();
-                        let end = cx + find_first_match(pattern, &after).map_or(0, |i| i + 1);
+                        let end = word_end(cx, len, find_first_match(pattern, &after));
                         if matches!(action.t, ForwardWord | ForwardSubWord) {
                             input.cx = end;
                         } else if end > cx {

@@ -6,6 +6,8 @@ use std::sync::Arc;
 use regex::bytes::Regex;
 use sif_util::chars::{Chars, runes_to_chars, to_chars};
 
+use crate::kernels::{FieldOffsets, FieldOutput, split_awk, split_offsets};
+
 /// One-based, inclusive field bounds; zero denotes an open bound.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Range {
@@ -141,74 +143,71 @@ pub(crate) fn tokenize_decoded_fields(text: &[u8], delimiter: &Delimiter) -> Vec
     tokenize_impl(text, delimiter, std::str::from_utf8(text).is_err())
 }
 
-fn tokenize_impl(text: &[u8], delimiter: &Delimiter, decode_fields: bool) -> Vec<Token> {
-    let mut tokens = Vec::new();
-    let mut prefix_length = 0;
-    let mut push = |part: &[u8], prefix: &mut i32| {
+struct TokenOutput {
+    tokens: Vec<Token>,
+    decode_fields: bool,
+}
+
+impl FieldOutput for TokenOutput {
+    #[inline]
+    fn push_field(&mut self, part: &[u8], _begin: usize, _end: usize, prefix_length: i32) -> usize {
         let text = to_chars(part);
-        let text = if decode_fields && std::str::from_utf8(part).is_err() {
+        let text = if self.decode_fields && std::str::from_utf8(part).is_err() {
             runes_to_chars(text.to_runes().into_owned())
         } else {
             text
         };
-        let text = Arc::new(text);
-        let prefix_length = *prefix;
-        *prefix = prefix.wrapping_add(text.len() as i32);
-        tokens.push(Token {
+        let len = text.len();
+        self.tokens.push(Token {
             prefix_length,
-            text,
+            text: Arc::new(text),
         });
+        len
+    }
+}
+
+struct MatchEnds<I>(I);
+
+impl<I: Iterator<Item = usize>> FieldOffsets for MatchEnds<I> {
+    #[inline]
+    fn next_end(&mut self) -> Option<usize> {
+        self.0.next()
+    }
+}
+
+fn tokenize_impl(text: &[u8], delimiter: &Delimiter, decode_fields: bool) -> Vec<Token> {
+    let mut output = TokenOutput {
+        tokens: Vec::new(),
+        decode_fields,
     };
     match delimiter {
-        Delimiter::Awk => {
-            let white = |b| matches!(b, b' ' | b'\t' | b'\n');
-            let mut start = text.iter().take_while(|&&b| white(b)).count();
-            prefix_length = start as i32;
-            let mut was_white = false;
-            for (i, &b) in text.iter().enumerate().skip(start) {
-                let is_white = white(b);
-                if was_white && !is_white {
-                    push(&text[start..i], &mut prefix_length);
-                    start = i;
-                }
-                was_white = is_white;
-            }
-            if start < text.len() {
-                push(&text[start..], &mut prefix_length);
-            }
-        }
+        Delimiter::Awk => split_awk(&mut output, text),
         Delimiter::Literal(sep) if sep.is_empty() => {
+            let mut prefix = 0i32;
+            let mut push = |part: &[u8]| {
+                let len = output.push_field(part, 0, part.len(), prefix);
+                prefix = prefix.wrapping_add(len as i32);
+            };
             for chunk in text.utf8_chunks() {
                 for c in chunk.valid().chars() {
                     let mut buf = [0; 4];
-                    push(c.encode_utf8(&mut buf).as_bytes(), &mut prefix_length);
+                    push(c.encode_utf8(&mut buf).as_bytes());
                 }
                 for byte in chunk.invalid() {
-                    push(std::slice::from_ref(byte), &mut prefix_length);
+                    push(std::slice::from_ref(byte));
                 }
             }
         }
         Delimiter::Literal(sep) => {
-            let mut start = 0;
-            for i in memchr::memmem::find_iter(text, sep) {
-                let end = i + sep.len();
-                push(&text[start..end], &mut prefix_length);
-                start = end;
-            }
-            push(&text[start..], &mut prefix_length);
+            let ends = memchr::memmem::find_iter(text, sep).map(|i| i + sep.len());
+            split_offsets(&mut output, &mut MatchEnds(ends), text, true);
         }
         Delimiter::Regex(regex) => {
-            let mut start = 0;
-            for (_, end) in regex_matches(regex, text) {
-                push(&text[start..end], &mut prefix_length);
-                start = end;
-            }
-            if start < text.len() {
-                push(&text[start..], &mut prefix_length);
-            }
+            let ends = regex_matches(regex, text).map(|(_, end)| end);
+            split_offsets(&mut output, &mut MatchEnds(ends), text, false);
         }
     }
-    tokens
+    output.tokens
 }
 
 pub fn get_last_delimiter<'a>(text: &'a [u8], delimiter: &Delimiter) -> &'a [u8] {

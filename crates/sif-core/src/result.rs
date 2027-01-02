@@ -221,13 +221,8 @@ pub fn color_offsets(
             })
             .collect();
     }
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    struct Cell {
-        ansi: Option<usize>,
-        matched: bool,
-        nth: bool,
-        bg: Color,
-    }
+    use crate::kernels::{ColorCell, ColorSpans, color_spans, mark_ansi, mark_match_or_nth};
+
     let max_col = matches
         .iter()
         .chain(nth)
@@ -236,33 +231,23 @@ pub fn color_offsets(
         .max()
         .unwrap_or(0)
         .max(0) as usize;
-    let empty = Cell {
+    let empty = ColorCell {
         ansi: None,
         matched: false,
         nth: false,
-        bg: Color::DEFAULT,
+        bg: Color::DEFAULT.0,
     };
     let mut cols = vec![empty; max_col + 1];
     for (i, a) in ansi.iter().enumerate() {
         let [b, e] = a.offset.map(|i| i as usize);
         if b == e && a.color.attr.intersects(Attr::FULL_BG) {
-            cols[b].bg = a.color.lbg;
+            cols[b].bg = a.color.lbg.0;
         } else {
-            for col in &mut cols[b..e] {
-                col.ansi = Some(i);
-            }
+            mark_ansi(&mut cols, b, e, i);
         }
     }
-    for &[b, e] in matches {
-        for col in &mut cols[b as usize..e as usize] {
-            col.matched = true;
-        }
-    }
-    for &[b, e] in nth {
-        for col in &mut cols[b as usize..e as usize] {
-            col.nth = true;
-        }
-    }
+    mark_match_or_nth(&mut cols, matches, true);
+    mark_match_or_nth(&mut cols, nth, false);
     let ansi_pair = |a: &AnsiOffset, base: ColorPair| {
         let s = &a.color;
         if !theme.colored {
@@ -286,15 +271,19 @@ pub fn color_offsets(
             .merge_attr(base)
     };
     let nth_base = col_base.with_new_attr(normal_attr.merge(attr_nth).merge(nth_overlay));
+    struct Output<F>(F);
+    impl<F: FnMut(usize, usize, ColorCell)> ColorSpans for Output<F> {
+        #[inline]
+        fn emit(&mut self, start: usize, end: usize, cell: ColorCell) {
+            (self.0)(start, end, cell);
+        }
+    }
     let mut colors = Vec::new();
-    let mut start = 0;
-    for group in cols.chunk_by(|a, b| a == b) {
-        let curr = group[0];
-        let end = (start + group.len()).min(max_col);
-        if curr.bg.0 >= 0 {
+    let mut output = Output(|start, end, curr: ColorCell| {
+        if curr.bg >= 0 {
             colors.push(ColorOffset {
                 offset: [start as i32; 2],
-                color: ColorPair::new(Color::DEFAULT, curr.bg, Attr::FULL_BG),
+                color: ColorPair::new(Color::DEFAULT, Color(curr.bg), Attr::FULL_BG),
                 matched: false,
                 url: None,
             });
@@ -331,8 +320,8 @@ pub fn color_offsets(
                 url: a.and_then(|a| a.color.url.clone()),
             });
         }
-        start = end;
-    }
+    });
+    color_spans(&mut output, &cols, max_col);
     colors
 }
 

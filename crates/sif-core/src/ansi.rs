@@ -140,88 +140,22 @@ impl fmt::Display for AnsiState {
     }
 }
 
-fn first_rune_len(bytes: &[u8]) -> usize {
-    bytes[..bytes.len().min(4)]
-        .utf8_chunks()
-        .next()
-        .and_then(|c| c.valid().chars().next())
-        .map_or(1, char::len_utf8)
-}
+struct OscSearch;
 
-fn last_rune_len(bytes: &[u8]) -> usize {
-    let i = bytes.len();
-    let Some(start) = (i.saturating_sub(4)..i)
-        .rev()
-        .find(|&i| bytes[i] & 0xc0 != 0x80)
-    else {
-        return 1;
-    };
-    std::str::from_utf8(&bytes[start..]).map_or(1, str::len)
-}
-
-pub fn next_ansi_escape_sequence(s: &[u8]) -> Option<std::ops::Range<usize>> {
-    for (i, &b) in s.iter().enumerate() {
-        match b {
-            b'\n' | 0x0e | 0x0f => return Some(i..i + 1),
-            8 if i > 0 && s[i - 1] != b'\n' => return Some(i - last_rune_len(&s[..i])..i + 1),
-            27 if i + 1 < s.len() => {
-                let tail = &s[i + 2..];
-                if matches!(s[i + 1], b'\\' | b'[' | b'(' | b')') {
-                    let n = tail
-                        .iter()
-                        .take_while(|b| b.is_ascii_digit() || matches!(b, b';' | b':' | b'?'))
-                        .count();
-                    if tail
-                        .get(n)
-                        .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'@')
-                    {
-                        return Some(i..i + n + 3);
-                    }
-                }
-                if s[i + 1] == b']' && i + 5 < s.len() {
-                    let n = tail.iter().take_while(|b| b.is_ascii_digit()).count();
-                    if n > 0
-                        && matches!(tail.get(n), Some(b';' | b':'))
-                        && tail.get(n + 1).is_some_and(|&b| b >= 32)
-                        && let Some(j) = memchr::memchr2(7, 27, &tail[n + 2..])
-                    {
-                        let end = i + 2 + n + 2 + j;
-                        if s[end] == 7 {
-                            return Some(i..end + 1);
-                        }
-                        if s.get(end + 1) == Some(&b'\\') {
-                            return Some(i..end + 2);
-                        }
-                        if &s[i..=end] == b"\x1b]8;;\x1b" {
-                            return Some(i..end + 1);
-                        }
-                    }
-                }
-                if s[i + 1] != b'\n' {
-                    return Some(i..i + 1 + first_rune_len(&s[i + 1..]));
-                }
-            }
-            _ => (),
-        }
+impl crate::kernels::OscTerminator for OscSearch {
+    #[inline]
+    fn first(&mut self, bytes: &[u8]) -> Option<usize> {
+        memchr::memchr2(7, 27, bytes)
     }
-    None
+}
+
+#[inline]
+pub fn next_ansi_escape_sequence(s: &[u8]) -> Option<std::ops::Range<usize>> {
+    crate::kernels::ansi_escape(&mut OscSearch, s).map(|(start, end)| start..end)
 }
 
 pub fn parse_ansi_code(code: &[u8]) -> (i64, Option<u8>, &[u8]) {
-    let end = memchr::memchr2(b';', b':', code).unwrap_or(code.len());
-    let mut number = 0i64;
-    for &b in &code[..end] {
-        if !b.is_ascii_digit() {
-            number = -1;
-            break;
-        }
-        number = number.wrapping_mul(10).wrapping_add(i64::from(b - b'0'));
-    }
-    (
-        if end == 0 { -1 } else { number },
-        code.get(end).copied(),
-        code.get(end + 1..).unwrap_or_default(),
-    )
+    crate::kernels::sgr_number(code)
 }
 
 pub fn interpret_code(mut code: &[u8], previous: Option<&AnsiState>) -> AnsiState {
