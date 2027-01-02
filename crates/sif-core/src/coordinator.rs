@@ -795,6 +795,12 @@ mod tests {
                     Some("needle"),
                 ),
                 (
+                    "needle heading\nneedle",
+                    &["--header-lines=1", "--tail=2"][..],
+                    "",
+                    Some("needle"),
+                ),
+                (
                     "needle heading\nneedle discarded\nneedle",
                     &["--header-lines=1", "--tail=1"][..],
                     "needle",
