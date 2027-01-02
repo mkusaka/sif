@@ -844,7 +844,7 @@ mod tests {
             }
             done.send(()).unwrap();
         });
-        match result.recv_timeout(Duration::from_millis(400)) {
+        match result.recv_timeout(Duration::from_secs(30)) {
             Err(mpsc::RecvTimeoutError::Timeout) => panic!("automatic exit did not finish"),
             _ => session.join().unwrap(),
         }

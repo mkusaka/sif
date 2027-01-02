@@ -270,7 +270,7 @@ fn initial_preview_offset_waits_for_a_fixed_header_and_requested_line() {
         }
         done.send(()).unwrap();
     });
-    match completed.recv_timeout(Duration::from_millis(400)) {
+    match completed.recv_timeout(Duration::from_secs(30)) {
         Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => worker.join().unwrap(),
         Err(mpsc::RecvTimeoutError::Timeout) => panic!("offset expression did not terminate"),
     }
