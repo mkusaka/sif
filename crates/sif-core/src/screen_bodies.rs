@@ -626,7 +626,10 @@ verified_kernel! {
 }
 
 verified_kernel! {
-    #[inline]
+    // Keep the reduction separate from the scalar locator on x86-64 so LLVM
+    // can vectorize it. On AArch64, the inline reduction can share the block load.
+    #[cfg_attr(target_arch = "x86_64", inline(never))]
+    #[cfg_attr(not(target_arch = "x86_64"), inline)]
     fn ansi_block_has_controls(block: &[u8; 16]) -> [hit: bool]
     requires []
     ensures [hit == (exists|i: int| 0 <= i < 16 && #[trigger] block@[i] <= 27)] {

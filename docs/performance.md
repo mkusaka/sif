@@ -748,6 +748,16 @@ minimum reduction uses the same source loop on both targets. The scanner
 still visits only a constant number of bytes per skipped byte, including when
 all blocks need the scalar check; control framing is unchanged.
 
+The linked AArch64 release loads a 16-byte register and uses `uminv.16b`.
+On baseline x86-64 the minimum is out of line so it lowers independently to
+an unaligned vector load and `pminub` reductions (SSE2). To inspect the
+optimized per-crate x86-64 assembly rather than the LTO intermediate:
+
+```sh
+cargo +1.101.0 rustc -j2 -p sif-core --release --target x86_64-unknown-linux-gnu \
+    -- --emit asm -C linker-plugin-lto=no
+```
+
 Apple Silicon, Rust 1.101.0 release, five interleaved runs per workload with
 100,000 records and one scan thread. `BASE` is `dc9c4db`. Counts include the
 whole process and kernel work, with stdout redirected to `/dev/null`.
