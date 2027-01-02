@@ -40,7 +40,7 @@ fn terminal(opts: &mut Options, output: impl Write + Send + 'static) -> Terminal
         opts,
         Arc::new(super::super::CoordinatorEvents::new()),
         Arc::new(Executor::new("sh -c")),
-        Box::new(|_| ()),
+        crate::options::Printer::discard(),
         &NativePaneEnv::default(),
         File::open("/dev/null").unwrap(),
         Some(Box::new(output)),

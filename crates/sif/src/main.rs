@@ -1,9 +1,6 @@
 #![allow(unsafe_code)] // Capture native pane settings before spawning any threads.
 
-use std::{
-    io::{self, Write},
-    process::{Command, ExitCode, Stdio},
-};
+use std::process::{Command, ExitCode, Stdio};
 
 use sif_core::{
     constants::{EXIT_ERROR, EXIT_OK},
@@ -108,16 +105,6 @@ fn run() -> Result<i32, String> {
     post_process_options(&mut opts);
     #[cfg(feature = "profiling")]
     drop(options_span);
-    if opts.print_sep == "\0" {
-        // Stdout's line writer doesn't flush for NUL-delimited records.
-        opts.printer = Box::new(|line| {
-            let mut out = io::stdout().lock();
-            let _ = out
-                .write_all(line)
-                .and_then(|()| out.write_all(b"\0"))
-                .and_then(|()| out.flush());
-        });
-    }
     let result = if opts.filter.is_some() {
         run_filter(opts)
     } else {

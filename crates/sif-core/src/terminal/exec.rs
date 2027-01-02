@@ -158,7 +158,7 @@ impl Terminal {
     pub(crate) fn take_printer(&self) -> crate::options::Printer {
         std::mem::replace(
             &mut self.0.state.lock().unwrap().output.printer,
-            Box::new(|_| {}),
+            crate::options::Printer::discard(),
         )
     }
 

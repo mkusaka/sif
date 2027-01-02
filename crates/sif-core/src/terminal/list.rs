@@ -399,22 +399,22 @@ impl State {
         let printer = &mut self.output.printer;
         if config.print_query {
             let input: String = self.input.text.iter().collect();
-            printer(input.as_bytes());
+            printer.print(input.as_bytes());
         }
         if !config.expect.is_empty() {
-            printer(self.binding.pressed.as_bytes());
+            printer.print(self.binding.pressed.as_bytes());
         }
         for text in &self.output.print_queue {
-            printer(text);
+            printer.print(text);
         }
         let mut print_item = |item: ItemRef<'_>| {
             if let Some(transform) = &self.output.accept_nth {
-                printer(&item.accept_nth(config.ansi, &config.delimiter, transform.as_ref()));
+                printer.print(&item.accept_nth(config.ansi, &config.delimiter, transform.as_ref()));
             } else {
-                printer(&item.as_bytes(config.ansi));
+                printer.print(&item.as_bytes(config.ansi));
             }
         };
-        if !self.list.selected.is_empty() {
+        let found = if !self.list.selected.is_empty() {
             #[cfg(feature = "profiling")]
             let _span = sif_util::trace::span("output_selection");
             for item in self.list.selected.ordered() {
@@ -426,7 +426,9 @@ impl State {
             true
         } else {
             false
-        }
+        };
+        printer.flush();
+        found
     }
 
     pub fn filter_selected(&mut self) {

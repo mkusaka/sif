@@ -34,10 +34,8 @@ pub fn run_interactive(mut opts: Options, native_pane: &NativePaneEnv) -> io::Re
     let scheme = Scheme::new(&opts.scheme)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid scoring scheme"))?;
     let printer = match opts.output.take() {
-        Some(output) => Box::new(move |bytes: &[u8]| {
-            let _ = output.send(bytes.into());
-        }) as Printer,
-        None => std::mem::replace(&mut opts.printer, Box::new(|_| {})),
+        Some(output) => Printer::records(output),
+        None => std::mem::replace(&mut opts.printer, Printer::discard()),
     };
     let events = Arc::new(CoordinatorEvents::new());
     let initial = opts.extract_reload_on_start();
@@ -691,16 +689,16 @@ impl Coordinator<'_> {
                 self.determine(merger.final_);
             } else if merger.final_ {
                 if self.opts.exit0 && count == 0 || self.opts.select1 && count == 1 {
-                    let mut print = self.terminal.take_printer();
+                    let mut printer = self.terminal.take_printer();
                     if self.opts.print_query {
-                        print(self.opts.query.as_bytes());
+                        printer.print(self.opts.query.as_bytes());
                     }
                     if !self.opts.expect.is_empty() {
-                        print(b"");
+                        printer.print(b"");
                     }
                     let transform = build_item_transformer(self.opts);
                     for item in merger.iter() {
-                        print(&transform(item.item));
+                        printer.print(&transform(item.item));
                     }
                     return Some(if count == 0 { EXIT_NO_MATCH } else { EXIT_OK });
                 }

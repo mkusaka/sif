@@ -80,15 +80,9 @@ impl Options {
     }
 }
 
-fn set_print_sep(opts: &mut Options, sep: &'static str) {
+fn set_print_sep(opts: &mut Options, sep: char) {
     opts.print_sep = sep.into();
-    opts.printer = Box::new(move |line| {
-        use io::Write;
-        let mut out = io::stdout().lock();
-        let _ = out
-            .write_all(line)
-            .and_then(|()| out.write_all(sep.as_bytes()));
-    });
+    opts.printer = Printer::stdout(sep as u8);
 }
 
 fn history_options(path: &str, max_size: usize) -> Result<History, String> {
@@ -413,8 +407,8 @@ pub fn parse_args(index: &mut i32, opts: &mut Options, all_args: &[String]) -> R
                 opts.jump_labels = args.required("label characters required")?.into();
                 validate_jump_labels = true;
             }
-            "--print0" => set_print_sep(opts, "\0"),
-            "--no-print0" => set_print_sep(opts, "\n"),
+            "--print0" => set_print_sep(opts, '\0'),
+            "--no-print0" => set_print_sep(opts, '\n'),
             "--marker-multi-line" => {
                 opts.marker_multi = Some(parse_marker_multi_line(first_line(
                     args.required("marker sign for multi-line entries required")?,

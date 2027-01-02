@@ -28,7 +28,7 @@ impl ListKernel {
             &opts,
             Arc::new(CoordinatorEvents::new()),
             Arc::new(Executor::new("sh -c")),
-            Box::new(|_| ()),
+            crate::options::Printer::discard(),
             &NativePaneEnv::default(),
             File::open("/dev/null").unwrap(),
             Some(Box::new(io::sink())),

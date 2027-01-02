@@ -16,6 +16,7 @@ pub mod matcher;
 pub mod merger;
 pub mod options;
 pub mod pattern;
+mod printer;
 pub mod proxy;
 mod proxy_unix;
 pub mod reader;

@@ -38,8 +38,7 @@ pub const DEFAULT_TTY_DEVICE: &str = "/dev/tty";
 pub type NthTransform = Box<dyn Fn(&[Token], i32) -> Vec<u8> + Send + Sync>;
 /// Bind a parsed field expression to a delimiter once, before rendering items.
 pub type NthTransformer = Box<dyn Fn(&Delimiter) -> NthTransform + Send + Sync>;
-/// Output callback. Receives the record without its trailing separator.
-pub type Printer = Box<dyn FnMut(&[u8]) + Send>;
+pub use crate::printer::Printer;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Case {
@@ -519,11 +518,7 @@ pub fn default_options(env: &EnvLookup<'_>) -> Options {
         preview2: default_preview_opts(""),
         print_query: Default::default(),
         read_zero: Default::default(),
-        printer: Box::new(|line| {
-            use std::io::Write;
-            let mut out = std::io::stdout().lock();
-            let _ = out.write_all(line).and_then(|()| out.write_all(b"\n"));
-        }),
+        printer: Printer::stdout(b'\n'),
         print_sep: "\n".into(),
         sync: Default::default(),
         history: Default::default(),

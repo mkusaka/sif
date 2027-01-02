@@ -23,7 +23,7 @@ use crate::{
     events::Event,
     item::Item,
     matcher::{MatchRequest, Scanner},
-    options::{NthTransform, Options},
+    options::{NthTransform, Options, Printer},
     pattern::{Pattern, PatternOptions},
     reader::Reader,
     tokenizer::{Delimiter, strip_last_delimiter, tokenize_decoded_fields},
@@ -191,7 +191,7 @@ impl ItemBuilder {
 #[path = "filter_tests.rs"]
 mod tests;
 
-fn output_item(item: &Item, opts: &OutputOptions, print: &mut dyn FnMut(&[u8])) {
+fn output_item(item: &Item, opts: &OutputOptions, printer: &mut Printer) {
     // Go keeps the raw input only for --with-nth; otherwise it encodes the
     // decoded search text, including one replacement character per bad byte.
     let original = if item.orig_text.is_some() {
@@ -205,9 +205,9 @@ fn output_item(item: &Item, opts: &OutputOptions, print: &mut dyn FnMut(&[u8])) 
     if let Some(transform) = &opts.accept {
         let tokens = tokenize_decoded_fields(&original, &opts.delimiter);
         let transformed = transform(&tokens, item.index());
-        print(strip_last_delimiter(&transformed, &opts.delimiter));
+        printer.print(strip_last_delimiter(&transformed, &opts.delimiter));
     } else {
-        print(&original);
+        printer.print(&original);
     }
 }
 
@@ -231,15 +231,13 @@ pub fn run_filter(mut opts: Options) -> io::Result<i32> {
             "invalid scoring scheme",
         ));
     };
-    let mut print = if let Some(output) = opts.output.take() {
-        Box::new(move |bytes: &[u8]| {
-            let _ = output.send(bytes.into());
-        }) as crate::options::Printer
-    } else {
-        opts.printer
+    let mut printer = match opts.output.take() {
+        Some(output) => Printer::records(output),
+        None => opts.printer,
     };
     if opts.print_query {
-        print(query.as_bytes());
+        printer.print(query.as_bytes());
+        printer.flush();
     }
     let sort = opts.sort > 0;
     let tail = opts.tail.max(0) as usize;
@@ -281,23 +279,29 @@ pub fn run_filter(mut opts: Options) -> io::Result<i32> {
         })
         .map_or("", |action| action.a.as_str());
     let found = if streaming {
-        let state = Mutex::new((builder, make_slab(SLAB16_SIZE, SLAB32_SIZE), print, false));
-        let reader = Reader::new(
-            |bytes: &[u8]| {
-                // The directory walker may call this callback concurrently.
-                let mut guard = state.lock().unwrap();
-                let (builder, slab, print, found) = &mut *guard;
-                let item = builder.build(bytes);
+        let state = Mutex::new((builder, make_slab(SLAB16_SIZE, SLAB32_SIZE), printer, false));
+        // Print the matches of each read together, before waiting for the next.
+        // The directory walker may call the record callback concurrently.
+        let filter = |build: &mut dyn FnMut(&mut ItemBuilder, &mut dyn FnMut(Item))| {
+            let (builder, slab, printer, found) = &mut *state.lock().unwrap();
+            build(builder, &mut |item| {
                 if (item.index() as usize) >= header && pattern.matches_item(&item, slab) {
-                    output_item(&item, &output, print);
+                    output_item(&item, &output, printer);
                     *found = true;
                 }
-                false
-            },
+            });
+            printer.flush();
+            false
+        };
+        let reader = Reader::with_batch(
+            |bytes: &[u8]| filter(&mut |builder, push| push(builder.build(bytes))),
             events,
             executor,
             opts.read_zero,
             false,
+            Some(|bytes: &[u8], delim| {
+                filter(&mut |builder, push| builder.build_block(bytes, delim, push))
+            }),
         );
         reader.read_source(
             opts.input,
@@ -366,7 +370,7 @@ pub fn run_filter(mut opts: Options) -> io::Result<i32> {
             return Ok(EXIT_ERROR);
         };
         for item in merger.iter() {
-            output_item(item.item, &output, &mut print);
+            output_item(item.item, &output, &mut printer);
         }
         !merger.is_empty()
     };

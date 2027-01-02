@@ -431,6 +431,29 @@ mod tests {
         assert_eq!(Arc::strong_count(&control), 1);
     }
 
+    #[test]
+    fn cancelling_a_scan_pauses_the_worker_until_it_is_resumed() {
+        let events = Arc::new(EventBox::<Event<()>>::default());
+        let matcher = Matcher::new(false, 1, events);
+        let generation = matcher.control.generation.load(Relaxed);
+        matcher.cancel_scan();
+        assert_ne!(matcher.control.generation.load(Relaxed), generation);
+        matcher.reset(request("x", true), false);
+        {
+            let queue = matcher.control.queue.lock().unwrap();
+            assert!(queue.paused && !queue.running && queue.pending.is_some());
+        }
+        matcher.resume_scan();
+        let queue = matcher.control.queue.lock().unwrap();
+        drop(
+            matcher
+                .control
+                .change
+                .wait_while(queue, |q| q.running || q.pending.is_some())
+                .unwrap(),
+        );
+    }
+
     fn request(query: &str, sort: bool) -> MatchRequest {
         let chunks = [b"scattered x".as_slice(), b"x", b"nonmatch"]
             .into_iter()

@@ -731,7 +731,8 @@ impl LockedState<'_> {
             }
             Req::PrintQuery => {
                 let query = self.input.text.iter().collect::<String>();
-                (self.output.printer)(query.as_bytes());
+                self.output.printer.print(query.as_bytes());
+                self.output.printer.flush();
                 EXIT_OK
             }
             Req::Become => EXIT_BECOME,

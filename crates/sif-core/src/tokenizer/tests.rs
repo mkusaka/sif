@@ -1,6 +1,17 @@
 use super::*;
 
 #[test]
+fn a_range_is_full_only_when_both_bounds_are_open() {
+    for (expression, full) in [("..", true), ("2..", false), ("..2", false), ("2", false)] {
+        assert_eq!(
+            parse_range(expression).unwrap().is_full(),
+            full,
+            "{expression}"
+        );
+    }
+}
+
+#[test]
 fn transform_preserves_field_prefixes_and_open_range_order() {
     let tokens = tokenize("  α β g ".as_bytes(), &Delimiter::Awk);
     for (expression, text, prefix) in [

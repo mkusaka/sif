@@ -28,6 +28,8 @@ exclude_re = [
     "algo\\.rs:\\d+:8: delete ! in fuzzy_match_v2_inner",
     "algo\\.rs:\\d+:20: delete ! in fuzzy_match_v2_inner",
     "algo\\.rs:\\d+:14: replace > with (?:<|==|>=) in fuzzy_match_v2_inner",
+    # One worker takes every chunk from the shared counter; only the scheduling differs.
+    "matcher\\.rs:\\d+:26: replace == with != in Scanner::scan_inner",
     # Range classification only reads the parity, unchanged by adding instead of subtracting.
     "unicode\\.rs:\\d+:31: replace - with \\+ in category",
     # This uppercase delta is for ASCII a-z, handled before the table lookup.
@@ -46,8 +48,8 @@ exclude_re = [
     # A boundary bonus equal to `first` can only assign the same value again.
     "algo\\.rs:\\d+:70: replace > with >= in calculate_score",
     # FOLD_BYTES mutations at this constant only add unused all-zero entries.
-    "chars\\.rs:181:37: replace - with \\+$",
-    "chars\\.rs:181:48: replace / with \\*$",
+    "chars\\.rs:\\d+:37: replace - with \\+$",
+    "chars\\.rs:\\d+:48: replace / with \\*$",
     # The lowercase table uses only strides 1 and 2; changing the sign of
     # the offset cannot affect its parity.
     "util\\.rs:\\d+:16: replace - with \\+ in simple_lowercase",
