@@ -62,6 +62,10 @@ fn repeat_to_fill() {
         ("a\u{301}b", 1, "a\u{301}"),
         ("a\u{301}b", 3, "a\u{301}ba\u{301}"),
         ("a\u{301}b", 4, "a\u{301}ba\u{301}b"),
+        // No partial repetition is appended at an exact fill, even if the
+        // next grapheme costs no cells.
+        ("\u{301}a", 0, ""),
+        ("\u{301}a", 2, "\u{301}a\u{301}a"),
         ("a一", 2, "a"),
         ("a一", 4, "a一a"),
         ("-👨‍👩‍👧", 1, "-"),
