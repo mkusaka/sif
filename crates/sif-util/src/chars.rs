@@ -108,6 +108,17 @@ impl ByteSlice {
             Self::from(&**self)
         }
     }
+
+    /// Text that shares this record's storage. The bytes must be ASCII.
+    fn view(&self, range: Range<usize>) -> Option<Chars> {
+        debug_assert!(self[range.clone()].is_ascii());
+        self.0.view(range)
+    }
+
+    /// Returns a function that views parts of this record, if it is ASCII.
+    pub fn viewer(&self) -> Option<impl Fn(Range<usize>) -> Option<Chars> + '_> {
+        self.is_ascii().then_some(|range| self.view(range))
+    }
 }
 
 impl std::ops::Deref for ByteSlice {
@@ -141,6 +152,18 @@ impl ByteSpan {
     #[inline]
     fn bytes(&self) -> &[u8] {
         &self.arena[self.start as usize..self.end as usize]
+    }
+
+    /// The caller guarantees that the range is ASCII and within this span.
+    #[inline]
+    fn view(&self, range: Range<usize>) -> Option<Chars> {
+        let end = raw_span_end(self.start as usize + range.end)?;
+        let text = Text::SharedAscii(ByteSpan {
+            arena: Arc::clone(&self.arena),
+            start: self.start + range.start as u32,
+            end,
+        });
+        Some(Chars::new(text, false))
     }
 }
 
@@ -296,6 +319,33 @@ impl Chars {
         } else {
             None
         }
+    }
+
+    /// A part of this text that shares its storage, if this is a view of a batch.
+    pub fn shared_part(&self, range: Range<usize>) -> Option<Self> {
+        let Text::SharedAscii(span) = &self.text else {
+            return None;
+        };
+        assert!(range.start <= range.end && range.end <= span.bytes().len());
+        span.view(range)
+    }
+
+    /// One view of consecutive texts, if they are adjacent in the same batch.
+    pub fn shared_join<'a>(parts: impl IntoIterator<Item = &'a Self>) -> Option<Self> {
+        let mut joined: Option<ByteSpan> = None;
+        for part in parts {
+            let Text::SharedAscii(span) = &part.text else {
+                return None;
+            };
+            match &mut joined {
+                None => joined = Some(span.clone()),
+                Some(all) if Arc::ptr_eq(&all.arena, &span.arena) && all.end == span.start => {
+                    all.end = span.end;
+                }
+                Some(_) => return None,
+            }
+        }
+        joined.map(|span| Self::new(Text::SharedAscii(span), false))
     }
 
     /// Borrow the underlying runes without copying. Mutation would invalidate the

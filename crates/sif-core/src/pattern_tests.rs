@@ -236,7 +236,7 @@ fn chunk_matches(p: &Pattern, c: &Arc<Chunk>, slab: &mut Slab) -> Vec<RankedItem
 #[test]
 fn orig_text_and_transformed() {
     let ranges = vec![parse_range("1").unwrap()];
-    let trans = transform(&tokenize(b"junegunn", &Delimiter::Awk), &ranges);
+    let trans = transform(&crate::tokenize(b"junegunn", &Delimiter::Awk), &ranges);
     let mut slab = Slab::default();
     for extended in [false, true] {
         let p = Pattern::new(

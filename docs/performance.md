@@ -706,6 +706,9 @@ time, but are not latency measurements.
 | | CJK, `'東京` (both changes) | 893M | 777M |
 | Look up the class of each scalar below U+3100 directly | accents and kana, `main` | 1,474M | 1,413M |
 | Reserve the template output | `--with-nth='{2} {1}'` | 2,002M | 1,884M |
+| View fields in the record instead of copying them | `--with-nth='{2} {1}'` | 1,811M | 1,548M |
+| | tab-delimited `--nth=2` | 2,129M | 1,790M |
+| | AWK-style `--nth=2` | 1,690M | 1,299M |
 
 On idle CI runners (two x86-64 and two Arm jobs, 100k records, 7 runs each),
 accepting every record took 0.07x the time before this round and 0.06x that of
@@ -718,8 +721,8 @@ streaming filter flushes after every read of its input, so a slow producer
 still sees each match at once. The interactive finder prints only on exit.
 
 Not retained: validating a whole record before decoding instead of walking its
-valid chunks (at most 1%). CJK decoding, per-field tokens for `--with-nth`, and
-ANSI color spans are the remaining allocation-heavy paths.
+valid chunks (at most 1%). CJK decoding and ANSI color spans are the remaining
+allocation-heavy paths; `--with-nth` went from 14 allocations per record to 5.
 
 The `kernel_ir` checks now include the final matrix row: no stack slots, and no
 failure call beyond the entry slice and the first bonus of a consecutive run.

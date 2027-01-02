@@ -24,7 +24,7 @@ use crate::{
     merger::Revision,
     options::{Case, Criterion, FuzzyAlgo},
     result::{Bounds, Offset, RankedItem},
-    tokenizer::{Delimiter, Range, Token, strip_last_delimiter, tokenize, transform},
+    tokenizer::{Delimiter, Range, Token, strip_last_delimiter, tokenize_chars, transform},
 };
 
 pub use crate::kernels::TermType;
@@ -404,8 +404,7 @@ impl Pattern {
     }
 
     pub fn transform_input(&self, item: &Item) -> Vec<Token> {
-        let text = item.text.to_str();
-        let tokens = tokenize(text.as_bytes(), &self.options.delimiter);
+        let tokens = tokenize_chars(&item.text, &self.options.delimiter);
         let mut selected = transform(&tokens, &self.options.nth);
         if !self.options.delimiter.is_awk()
             && let Some(last) = selected.last_mut()
@@ -413,7 +412,8 @@ impl Pattern {
             let bytes = last.text.to_bytes();
             let stripped = strip_last_delimiter(&bytes, &self.options.delimiter);
             if stripped.len() != bytes.len() {
-                last.text = Arc::new(to_chars(stripped));
+                let part = last.text.shared_part(0..stripped.len());
+                last.text = part.unwrap_or_else(|| to_chars(stripped));
             }
         }
         selected

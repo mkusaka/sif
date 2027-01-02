@@ -27,7 +27,7 @@ use crate::{
     options::{NthTransform, Options, Printer},
     pattern::{Pattern, PatternOptions},
     reader::Reader,
-    tokenizer::{Delimiter, strip_last_delimiter, tokenize_decoded_fields},
+    tokenizer::{Delimiter, strip_last_delimiter, tokenize_decoded_fields, tokenize_record},
 };
 
 struct RecordEnds<'a>(memchr::Memchr<'a>);
@@ -120,7 +120,10 @@ impl ItemBuilder {
         arena_view: Option<impl FnOnce() -> Chars>,
     ) -> Item {
         let (mut text, offsets) = if let Some(transform) = &self.with_nth {
-            let mut tokens = tokenize_decoded_fields(bytes, &self.delimiter);
+            let mut tokens = match &orig_text {
+                Some(record) => tokenize_record(record, &self.delimiter),
+                None => tokenize_decoded_fields(bytes, &self.delimiter),
+            };
             if self.ansi && tokens.len() > 1 {
                 let mut state = self.previous_state.clone();
                 for token in &mut tokens {
@@ -131,9 +134,7 @@ impl ItemBuilder {
                         write!(&mut prefix, "{s}").unwrap();
                     }
                     state = next;
-                    Arc::get_mut(&mut token.text)
-                        .expect("fresh token")
-                        .prepend(&prefix);
+                    token.text.prepend(&prefix);
                 }
             }
             let transformed = transform(&tokens, self.index);

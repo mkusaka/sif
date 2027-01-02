@@ -113,8 +113,9 @@ fn building_records_stays_within_its_allocations() {
         ("mixed", None, 1),
         ("cjk", None, 1),
         ("ansi", None, 4),
-        // Two for each of the four fields, and five for the record.
-        ("fields", Some("{2} {1}"), 13),
+        // Two for the retained record, then the fields, the output and its text. Fields share the
+        // record, so their number does not matter.
+        ("fields", Some("{2} {1}"), 5),
     ] {
         let records = records(corpus);
         let profile = Profile::of(SAMPLES, || build(&records, corpus == "ansi", with_nth));

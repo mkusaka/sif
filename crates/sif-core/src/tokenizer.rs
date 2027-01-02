@@ -1,10 +1,8 @@
 #[cfg(test)]
 mod tests;
 
-use std::sync::Arc;
-
 use regex::bytes::Regex;
-use sif_util::chars::{Chars, runes_to_chars, to_chars};
+use sif_util::chars::{ByteSlice, Chars, runes_to_chars, to_chars};
 
 use crate::kernels::{
     FieldBytes, FieldOffsets, FieldOutput, FieldRange, append_tokens, append_transformed,
@@ -47,7 +45,7 @@ impl Delimiter {
 
 #[derive(Clone, Debug)]
 pub struct Token {
-    pub text: Arc<Chars>,
+    pub text: Chars,
     pub prefix_length: i32,
 }
 
@@ -103,34 +101,55 @@ fn regex_matches<'a>(re: &'a Regex, raw: &'a [u8]) -> impl Iterator<Item = (usiz
 }
 
 pub fn tokenize(text: &[u8], delimiter: &Delimiter) -> Vec<Token> {
-    tokenize_impl(text, delimiter, false)
+    tokenize_impl(text, delimiter, false, |_| None)
+}
+
+/// Tokenize decoded text. Fields of a record in a shared batch are views of it.
+pub(crate) fn tokenize_chars(text: &Chars, delimiter: &Delimiter) -> Vec<Token> {
+    tokenize_impl(text.to_str().as_bytes(), delimiter, false, |range| {
+        text.shared_part(range)
+    })
 }
 
 /// Match Go's transformation-facing rune strings without changing the raw
 /// tokenizer API. Decode before joining fields so two invalid fragments
 /// cannot combine into a valid rune when a field is omitted or reordered.
 pub(crate) fn tokenize_decoded_fields(text: &[u8], delimiter: &Delimiter) -> Vec<Token> {
-    tokenize_impl(text, delimiter, std::str::from_utf8(text).is_err())
+    tokenize_impl(text, delimiter, std::str::from_utf8(text).is_err(), |_| {
+        None
+    })
 }
 
-struct TokenOutput {
+/// The same for a retained record, whose fields can share its storage.
+pub(crate) fn tokenize_record(record: &ByteSlice, delimiter: &Delimiter) -> Vec<Token> {
+    match record.viewer() {
+        Some(view) => tokenize_impl(record, delimiter, false, view),
+        None => tokenize_decoded_fields(record, delimiter),
+    }
+}
+
+struct TokenOutput<V> {
     tokens: Vec<Token>,
     decode_fields: bool,
+    /// A view of the given range of the input, if its storage can be shared.
+    view: V,
 }
 
-impl FieldOutput for TokenOutput {
+impl<V: Fn(std::ops::Range<usize>) -> Option<Chars>> FieldOutput for TokenOutput<V> {
     #[inline]
-    fn push_field(&mut self, part: &[u8], _begin: usize, _end: usize, prefix_length: i32) -> usize {
-        let text = to_chars(part);
-        let text = if self.decode_fields && std::str::from_utf8(part).is_err() {
-            runes_to_chars(text.to_runes().into_owned())
-        } else {
-            text
-        };
+    fn push_field(&mut self, part: &[u8], begin: usize, end: usize, prefix_length: i32) -> usize {
+        let text = (self.view)(begin..end).unwrap_or_else(|| {
+            let text = to_chars(part);
+            if self.decode_fields && std::str::from_utf8(part).is_err() {
+                runes_to_chars(text.to_runes().into_owned())
+            } else {
+                text
+            }
+        });
         let len = text.len();
         self.tokens.push(Token {
             prefix_length,
-            text: Arc::new(text),
+            text,
         });
         len
     }
@@ -145,18 +164,27 @@ impl<I: Iterator<Item = usize>> FieldOffsets for MatchEnds<I> {
     }
 }
 
-fn tokenize_impl(text: &[u8], delimiter: &Delimiter, decode_fields: bool) -> Vec<Token> {
+fn tokenize_impl(
+    text: &[u8],
+    delimiter: &Delimiter,
+    decode_fields: bool,
+    view: impl Fn(std::ops::Range<usize>) -> Option<Chars>,
+) -> Vec<Token> {
     let mut output = TokenOutput {
         tokens: Vec::new(),
         decode_fields,
+        view,
     };
     match delimiter {
         Delimiter::Awk => split_awk(&mut output, text),
         Delimiter::Literal(sep) if sep.is_empty() => {
             let mut prefix = 0i32;
+            let mut start = 0;
             let mut push = |part: &[u8]| {
-                let len = output.push_field(part, 0, part.len(), prefix);
+                let end = start + part.len();
+                let len = output.push_field(part, start, end, prefix);
                 prefix = prefix.wrapping_add(len as i32);
+                start = end;
             };
             for chunk in text.utf8_chunks() {
                 for c in chunk.valid().chars() {
@@ -245,8 +273,9 @@ pub fn transform(tokens: &[Token], with_nth: &[Range]) -> Vec<Token> {
         .map(|r| {
             let (parts, prefix_index) = field_parts(tokens, r.begin, r.end);
             let text = match parts {
-                [part] if !r.is_full() => Arc::clone(&part.text),
-                _ => Arc::new(to_chars(join_tokens(parts))),
+                [part] if !r.is_full() => part.text.clone(),
+                _ => Chars::shared_join(parts.iter().map(|part| &part.text))
+                    .unwrap_or_else(|| to_chars(join_tokens(parts))),
             };
             Token {
                 text,
