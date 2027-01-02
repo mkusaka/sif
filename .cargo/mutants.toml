@@ -45,6 +45,8 @@ exclude_re = [
     "util_unix\\.rs:\\d+:59: replace \\+ with \\* in Executor::r#become",
     # EXITED and NOWAIT set different bits.
     "util_unix\\.rs:\\d+:50: replace \\| with \\^ in observe_exit",
+    # At the configured header length, resizing to the same length adds no items.
+    "terminal/list\\.rs:\\d+:25: replace < with <= in Terminal::update_header$",
     # A boundary bonus equal to `first` can only assign the same value again.
     "algo\\.rs:\\d+:70: replace > with >= in calculate_score",
     # FOLD_BYTES mutations at this constant only add unused all-zero entries.
