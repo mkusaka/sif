@@ -51,6 +51,51 @@ verified_kernel! {
     }
 }
 
+verified_kernel! {
+    #[inline]
+    fn graphic_member(table: &[(u32, u32)], cp: u32) -> [found: bool]
+    requires [crate::lemmas_ptext::graphic_ranges(table@)]
+    ensures [found <==> exists|i: int| 0 <= i < table.len() && (#[trigger] table[i]).0 <= cp <= table[i].1] {
+        if table.is_empty() {
+            return false;
+        }
+        let mut size = table.len();
+        let mut base = 0;
+        kernel_while!([size > 1] invariant [
+            1 <= size, base as int + size <= table.len(),
+            crate::lemmas_ptext::graphic_ranges(table@),
+            forall|j: int| 0 <= j < base ==> (#[trigger] table[j]).1 < cp,
+            forall|j: int| base as int + size <= j < table.len() ==> cp <= (#[trigger] table[j]).1,
+        ] decreases [size] {
+            let half = size / 2;
+            let mid = base + half;
+            let before = table[mid].1 < cp;
+            kernel_proof! {
+                if before {
+                    assert forall|j: int| 0 <= j < mid implies (#[trigger] table@[j]).1 < cp by {
+                        assert(table@[j].1 < table@[mid as int].0 <= table@[mid as int].1);
+                    }
+                } else {
+                    assert forall|j: int| mid <= j < table.len() implies cp <= (#[trigger] table@[j]).1 by {
+                        if mid < j { assert(table@[mid as int].1 < table@[j].0 <= table@[j].1); }
+                    }
+                }
+            }
+            base = if before { mid } else { base };
+            size -= half;
+        });
+        let i = base + (table[base].1 < cp) as usize;
+        kernel_proof! {
+            if i < table.len() {
+                assert forall|j: int| i < j < table.len() implies cp < (#[trigger] table@[j]).0 by {
+                    assert(cp <= table@[i as int].1 < table@[j].0);
+                }
+            }
+        }
+        i < table.len() && table[i].0 <= cp
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

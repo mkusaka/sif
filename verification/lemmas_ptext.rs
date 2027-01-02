@@ -153,4 +153,358 @@ pub open spec fn ascii_match(c: char, case_sensitive: bool, b: u8) -> bool {
     c as int == b as int || !case_sensitive && b'a' <= b <= b'z' && c as int == b as int - 32
 }
 
+pub open spec fn lf_count<T>(s: Seq<T>, n: int, lf: T) -> int
+    decreases n,
+{
+    if n <= 0 { 0 } else { lf_count(s, n - 1, lf) + (if s[n - 1] == lf { 1int } else { 0int }) }
+}
+
+pub proof fn lf_monotone<T>(s: Seq<T>, a: int, b: int, lf: T)
+    requires 0 <= a <= b <= s.len(),
+    ensures lf_count(s, a, lf) <= lf_count(s, b, lf),
+    decreases b - a,
+{
+    if a < b { lf_monotone(s, a, b - 1, lf); }
+}
+
+pub open spec fn logical_line(line: &[char], terminated: bool) -> bool {
+    (terminated ==> line.len() > 0 && line@[line.len() - 1] == '\n')
+        && forall|i: int| 0 <= i < line.len() - if terminated { 1int } else { 0int }
+            ==> #[trigger] line@[i] != '\n'
+}
+
+pub proof fn check_logical_line(s: Seq<char>, line: Seq<char>, start: int, end: int, terminated: bool)
+    requires
+        0 <= start <= end <= s.len(), line == s.subrange(start, end),
+        terminated ==> start < end && s[end - 1] == '\n',
+        forall|i: int| start <= i < end - if terminated { 1int } else { 0int } ==> #[trigger] s[i] != '\n',
+    ensures
+        terminated ==> line.len() > 0 && line[line.len() - 1] == '\n',
+        forall|i: int| 0 <= i < line.len() - if terminated { 1int } else { 0int }
+            ==> #[trigger] line[i] != '\n',
+{
+    assert forall|i: int| 0 <= i < line.len() - if terminated { 1int } else { 0int }
+        implies #[trigger] line[i] != '\n' by { assert(line[i] == s[start + i]); }
+}
+
+pub open spec fn flatten_lines(s: Seq<&[char]>, n: int) -> Seq<char>
+    decreases n,
+{
+    if n <= 0 { Seq::empty() } else { flatten_lines(s, n - 1) + s[n - 1]@ }
+}
+
+pub proof fn flatten_push(s: Seq<&[char]>, line: &[char], n: int)
+    requires 0 <= n <= s.len(),
+    ensures flatten_lines(s.push(line), n) =~= flatten_lines(s, n),
+    decreases n,
+{
+    if n > 0 { flatten_push(s, line, n - 1); }
+}
+
+pub open spec fn graphic_ranges(s: Seq<(u32, u32)>) -> bool {
+    (forall|i: int| 0 <= i < s.len() ==> (#[trigger] s[i]).0 <= s[i].1)
+        && (forall|i: int, j: int| 0 <= i < j < s.len() ==> (#[trigger] s[i]).1 < (#[trigger] s[j]).0)
+}
+
+pub open spec fn disjoint_ranges<A, B>(s: Seq<(u32, u32, A, B)>) -> bool {
+    (forall|i: int| 0 <= i < s.len() ==> (#[trigger] s[i]).0 <= s[i].1)
+        && (forall|i: int, j: int| 0 <= i < j < s.len() ==> (#[trigger] s[i]).1 < (#[trigger] s[j]).0)
+}
+
+pub open spec fn normalized(pages: Seq<u8>, data: Seq<[u8; 256]>, r: char) -> char {
+    let cp = r as int;
+    if cp >= 0x10000 {
+        r
+    } else {
+        let b = data[pages[cp / 256] as int]@[cp % 256];
+        if b == 0 { r } else { b as char }
+    }
+}
+
+
+pub open spec fn first_dot(s: Seq<u8>, i: int) -> bool {
+    0 <= i <= s.len() && (i == s.len() || s[i] == b'.')
+        && forall|j: int| 0 <= j < i ==> #[trigger] s[j] != b'.'
+}
+
+pub open spec fn dot(s: Seq<u8>) -> int {
+    choose|i: int| first_dot(s, i)
+}
+
+pub proof fn dot_exists(s: Seq<u8>)
+    ensures first_dot(s, dot(s)),
+    decreases s.len(),
+{
+    if s.len() == 0 || s[0] == b'.' {
+        assert(first_dot(s, 0));
+    } else {
+        let rest = s.drop_first();
+        dot_exists(rest);
+        let i = dot(rest) + 1;
+        assert forall|j: int| 0 <= j < i implies #[trigger] s[j] != b'.' by {
+            if j > 0 { assert(s[j] == rest[j - 1]); }
+        }
+        assert(first_dot(s, i));
+    }
+}
+
+pub proof fn dot_unique(s: Seq<u8>, i: int, j: int)
+    requires first_dot(s, i), first_dot(s, j),
+    ensures i == j,
+{
+    if i < j { assert(s[i] == b'.'); }
+    if j < i { assert(s[j] == b'.'); }
+}
+
+pub open spec fn unsigned_decimal(s: Seq<u8>, start: int, end: int) -> int
+    decreases end - start,
+{
+    if end <= start { 0 } else { 10 * unsigned_decimal(s, start, end - 1) + s[end - 1] as int - b'0' }
+}
+
+pub open spec fn sign_length(s: Seq<u8>) -> int {
+    if s.len() > 0 && (s[0] == b'+' || s[0] == b'-') { 1 } else { 0 }
+}
+
+pub open spec fn decimal(s: Seq<u8>) -> int {
+    let mag = unsigned_decimal(s, sign_length(s), s.len() as int);
+    if s.len() > 0 && s[0] == b'-' { -mag } else { mag }
+}
+
+pub open spec fn decimal_isize(s: Seq<u8>) -> bool {
+    sign_length(s) < s.len()
+        && (forall|i: int| sign_length(s) <= i < s.len() ==> b'0' <= #[trigger] s[i] <= b'9')
+        && isize::MIN <= decimal(s) <= isize::MAX
+}
+
+pub proof fn decimal_grows(s: Seq<u8>, start: int, lo: int, hi: int)
+    requires 0 <= start <= lo <= hi <= s.len(),
+        0 <= unsigned_decimal(s, start, lo),
+        forall|i: int| lo <= i < hi ==> b'0' <= #[trigger] s[i] <= b'9',
+    ensures unsigned_decimal(s, start, hi) >= unsigned_decimal(s, start, lo),
+    decreases hi - lo,
+{
+    if lo < hi { decimal_grows(s, start, lo, hi - 1); }
+}
+
+pub open spec fn parsed_decimal(s: Seq<u8>) -> int {
+    if decimal_isize(s) { decimal(s) } else { 0 }
+}
+
+pub open spec fn version_component(s: Seq<u8>) -> int {
+    parsed_decimal(s.take(dot(s)))
+}
+
+pub open spec fn after_dot(s: Seq<u8>) -> Seq<u8> {
+    s.skip(vstd::math::min(dot(s) + 1, s.len() as int))
+}
+
+pub open spec fn version_key(s: Seq<u8>, field: int) -> int
+    decreases field,
+{
+    if s.len() == 0 { 0 }
+    else if field <= 0 { version_component(s) }
+    else { version_key(after_dot(s), field - 1) }
+}
+
+pub open spec fn version_less(a: Seq<u8>, b: Seq<u8>) -> bool {
+    exists|i: int| i >= 0 && version_key(a, i) < version_key(b, i)
+        && forall|j: int| 0 <= j < i ==> version_key(a, j) == version_key(b, j)
+}
+
+pub proof fn version_order_transitive(a: Seq<u8>, b: Seq<u8>, c: Seq<u8>)
+    requires version_less(a, b), version_less(b, c),
+    ensures version_less(a, c),
+{
+    let i = choose|i: int| i >= 0 && version_key(a, i) < version_key(b, i)
+        && forall|j: int| 0 <= j < i ==> version_key(a, j) == version_key(b, j);
+    let j = choose|j: int| j >= 0 && version_key(b, j) < version_key(c, j)
+        && forall|k: int| 0 <= k < j ==> version_key(b, k) == version_key(c, k);
+    let k = vstd::math::min(i, j);
+    assert(version_key(a, k) < version_key(c, k));
+    assert forall|l: int| 0 <= l < k implies version_key(a, l) == version_key(c, l) by {}
+    assert(version_less(a, c));
+}
+
+pub proof fn version_order_antisymmetric(a: Seq<u8>, b: Seq<u8>)
+    requires version_less(a, b),
+    ensures !version_less(b, a),
+{
+    if version_less(b, a) {
+        version_order_transitive(a, b, a);
+        let i = choose|i: int| i >= 0 && version_key(a, i) < version_key(a, i)
+            && forall|j: int| 0 <= j < i ==> version_key(a, j) == version_key(a, j);
+        assert(version_key(a, i) < version_key(a, i));
+    }
+}
+
+
+// UTF-8 first-scalar restrictions expressed using the leading and second
+// bytes, so a boundary scan need not assemble a codepoint.
+pub open spec fn second_allowed(a: u8, b: u8) -> bool {
+    0x80 <= b <= 0xbf
+        && (a == 0xe0 ==> b >= 0xa0) && (a == 0xed ==> b < 0xa0)
+        && (a == 0xf0 ==> b >= 0x90) && (a == 0xf4 ==> b < 0x90)
+}
+
+pub open spec fn multibyte_width(a: u8) -> int {
+    if 0xc2 <= a <= 0xdf { 2 }
+    else if 0xe0 <= a <= 0xef { 3 }
+    else if 0xf0 <= a <= 0xf4 { 4 }
+    else { 0 }
+}
+
+pub proof fn utf8_prefix(s: Seq<u8>)
+    requires 0 < s.len(),
+    ensures vstd::utf8::valid_first_scalar(s) <==> s[0] < 0x80 || {
+        let n = multibyte_width(s[0]);
+        2 <= n <= s.len() && second_allowed(s[0], s[1])
+            && (n >= 3 ==> vstd::utf8::is_continuation_byte(s[2]))
+            && (n == 4 ==> vstd::utf8::is_continuation_byte(s[3]))
+    },
+    vstd::utf8::valid_first_scalar(s) && s[0] >= 0x80 ==>
+        vstd::utf8::length_of_first_scalar(s) == multibyte_width(s[0]),
+{
+    use vstd::utf8::*;
+    let a = s[0];
+    let b = if s.len() > 1 { s[1] } else { 0u8 };
+    let c = if s.len() > 2 { s[2] } else { 0u8 };
+    let d = if s.len() > 3 { s[3] } else { 0u8 };
+    if a < 0x80 {
+        assert(codepoint_width_1(a) < 0x80) by (bit_vector) requires a < 0x80;
+    }
+    if is_leading_byte_width_2(a) && is_continuation_byte(b) {
+        let cp = codepoint_width_2(a, b);
+        assert(cp <= 0x7ff && ((0x80 <= cp) == (a >= 0xc2u8))) by (bit_vector)
+            requires 0xc0u8 <= a <= 0xdfu8, 0x80u8 <= b <= 0xbfu8,
+                cp == ((a as u32 & 0x1f) << 6) | (b as u32 & 0x3f);
+    }
+    if is_leading_byte_width_3(a) && is_continuation_byte(b) && is_continuation_byte(c) {
+        let cp = codepoint_width_3(a, b, c);
+        assert(cp <= 0xffff && ((0x800 <= cp && !(0xd800 <= cp <= 0xdfff))
+            == ((a != 0xe0u8 || b >= 0xa0u8) && (a != 0xedu8 || b < 0xa0u8)))) by (bit_vector)
+            requires 0xe0u8 <= a <= 0xefu8, 0x80u8 <= b <= 0xbfu8, 0x80u8 <= c <= 0xbfu8,
+                cp == ((a as u32 & 0xf) << 12) | ((b as u32 & 0x3f) << 6) | (c as u32 & 0x3f);
+    }
+    if is_leading_byte_width_4(a) && is_continuation_byte(b) && is_continuation_byte(c) && is_continuation_byte(d) {
+        let cp = codepoint_width_4(a, b, c, d);
+        assert((0x10000 <= cp <= 0x10ffff)
+            == (a <= 0xf4u8 && (a != 0xf0u8 || b >= 0x90u8) && (a != 0xf4u8 || b < 0x90u8))) by (bit_vector)
+            requires 0xf0u8 <= a <= 0xf7u8, 0x80u8 <= b <= 0xbfu8,
+                0x80u8 <= c <= 0xbfu8, 0x80u8 <= d <= 0xbfu8,
+                cp == ((a as u32 & 7) << 18) | ((b as u32 & 0x3f) << 12)
+                    | ((c as u32 & 0x3f) << 6) | (d as u32 & 0x3f);
+    }
+}
+
+pub proof fn valid_rune_count(s: Seq<u8>)
+    requires vstd::utf8::valid_utf8(s),
+    ensures start_count(s, s.len() as int) == vstd::utf8::decode_utf8(s).len(),
+    decreases s.len(),
+{
+    use vstd::utf8::*;
+    if s.len() > 0 {
+        reveal(valid_utf8);
+        let n = length_of_first_scalar(s);
+        let rest = pop_first_scalar(s);
+        let valid = valid_first_scalar(s);
+        assert(valid && 1 <= n <= 4 && n <= s.len());
+        assert(rune_start(s[0]));
+        utf8_prefix(s);
+        assert(n >= 2 ==> !rune_start(s[1]));
+        assert(n >= 3 ==> !rune_start(s[2]));
+        assert(n == 4 ==> !rune_start(s[3]));
+        assert(start_count(s, n) == 1) by { reveal_with_fuel(start_count, 5); }
+        chunk_count(s, rest, n, rest.len() as int);
+        valid_rune_count(rest);
+        reveal(decode_utf8);
+    }
+}
+
+pub open spec fn scalar_step(s: Seq<u8>) -> int {
+    if s.len() == 0 { 0 }
+    else if vstd::utf8::valid_first_scalar(s) { vstd::utf8::length_of_first_scalar(s) }
+    else { 1 }
+}
+
+pub assume_specification[ char::from_u32 ](cp: u32) -> (c: Option<char>)
+    ensures
+        c.is_some() <==> vstd::utf8::is_scalar(cp),
+        c.is_some() ==> c.unwrap() as u32 == cp,
+;
+
+pub open spec fn go_prefix_offset(s: Seq<u8>, count: int) -> int
+    decreases count,
+{
+    if count <= 0 || s.len() == 0 { 0 }
+    else { scalar_step(s) + go_prefix_offset(s.skip(scalar_step(s)), count - 1) }
+}
+
+pub proof fn valid_prefix_boundary(s: Seq<u8>, n: int)
+    requires vstd::utf8::valid_utf8(s), n >= 0,
+    ensures vstd::utf8::is_char_boundary(s, go_prefix_offset(s, n)),
+        0 <= go_prefix_offset(s, n) <= s.len(),
+    decreases n,
+{
+    use vstd::utf8::*;
+    if n > 0 && s.len() > 0 {
+        reveal(valid_utf8);
+        let k = length_of_first_scalar(s);
+        assert(1 <= k <= s.len());
+        assert(s.skip(k) =~= pop_first_scalar(s));
+        valid_prefix_boundary(pop_first_scalar(s), n - 1);
+    }
+}
+
+
+pub open spec fn prefix_width(widths: Seq<int>, end: int) -> int
+    decreases end,
+{
+    if end <= 0 { 0 } else { prefix_width(widths, end - 1) + widths[end - 1] }
+}
+
+pub open spec fn cluster_partition(cuts: Seq<int>, widths: Seq<int>, len: int) -> bool {
+    cuts.len() == widths.len() + 1 && cuts[0] == 0 && cuts.last() == len
+    && (forall|i: int| 0 <= i < widths.len() ==> 0 <= #[trigger] cuts[i] < cuts[i + 1] <= len)
+    && (forall|i: int| 0 <= i < widths.len() ==> 0 <= #[trigger] widths[i])
+}
+
+
+pub assume_specification<T: Clone>[ <[T]>::to_vec ](s: &[T]) -> (v: Vec<T>)
+    ensures
+        v.len() == s.len(),
+        forall|i: int| 0 <= i < s.len() ==> cloned::<T>(s@[i], #[trigger] v@[i]),
+;
+
+pub open spec fn flatten_wrapped(s: Seq<Vec<char>>, from: int, to: int) -> Seq<char>
+    decreases to - from,
+{
+    if to <= from { Seq::empty() } else { flatten_wrapped(s, from, to - 1) + s[to - 1]@ }
+}
+
+pub proof fn flatten_wrapped_push(s: Seq<Vec<char>>, line: Vec<char>, from: int, to: int)
+    requires 0 <= from <= to <= s.len(),
+    ensures flatten_wrapped(s.push(line), from, to) =~= flatten_wrapped(s, from, to),
+    decreases to - from,
+{
+    if to > from { flatten_wrapped_push(s, line, from, to - 1); }
+}
+
+
+pub assume_specification[ String::with_capacity ](capacity: usize) -> (s: String)
+    ensures s@ == Seq::<char>::empty(),
+;
+
+pub open spec fn kebab(s: Seq<char>, lower: spec_fn(char) -> char, n: int) -> Seq<char>
+    decreases n,
+{
+    if n <= 0 { Seq::empty() }
+    else {
+        let c = s[n - 1];
+        let stem = kebab(s, lower, n - 1);
+        let piece = if n > 1 && 'A' <= c <= 'Z' { seq!['-', lower(c)] } else { seq![lower(c)] };
+        stem + piece
+    }
+}
+
 } // verus!

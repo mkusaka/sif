@@ -193,3 +193,13 @@ pub(super) static RUNS: &[u32] = &[
     0x07001028, 0x07004020, 0x07008028, 0x0700f820, 0x07080001, 0x07800005, 0x07ffff01, 0x08000005,
     0x087fff01,
 ];
+
+const _: () = {
+    assert!(RUNS[0] >> 7 == 128);
+    let mut i = 0;
+    while i < RUNS.len() {
+        assert!(i == 0 || RUNS[i - 1] >> 7 < RUNS[i] >> 7);
+        assert!((RUNS[i] >> 3) & 15 < 15);
+        i += 1;
+    }
+};

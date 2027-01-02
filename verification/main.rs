@@ -28,6 +28,19 @@ macro_rules! verified_kernel {
             $body
         }
     };
+    ($(#[$attr:meta])* fn $name:ident<$($param:ident),+>
+        ($($arg:ident: $ty:ty),*) -> [$out:ident: $ret:ty]
+        $(ghost [$($witness:ident: $witness_ty:ty),+])?
+        requires [$($pre:tt)*] ensures [$($post:tt)*] $body:block) => {
+        use vstd::prelude::*;
+        vstd::prelude::verus! {
+            $(#[$attr])*
+            pub(crate) fn $name<$($param),+>($($arg: $ty),* $(, $(Ghost($witness): Ghost<$witness_ty>),+)?) -> ($out: $ret)
+                requires $($pre)*
+                ensures $($post)*
+            $body
+        }
+    };
     // Contracts about products and quotients of variables.
     ($(#[$attr:meta])* fn $name:ident($($arg:ident: $ty:ty),*) -> [$out:ident: $ret:ty]
         $(ghost [$witness:ident: $witness_ty:ty])?
@@ -49,6 +62,14 @@ macro_rules! verified_constants {
 }
 
 macro_rules! kernel_while {
+    ([loop] invariant [$($invariant:tt)*] decreases [$($decreases:tt)*] $body:block) => {
+        vstd::prelude::verus_exec_expr! {
+            loop
+                invariant $($invariant)*
+                decreases $($decreases)*
+            $body
+        }
+    };
     ([$cond:expr] invariant [$($invariant:tt)*] decreases [$($decreases:tt)*] $body:block) => {
         vstd::prelude::verus_exec_expr! {
             while $cond
@@ -72,6 +93,21 @@ macro_rules! verified_for {
 macro_rules! kernel_proof {
     ($($proof:tt)*) => {
         vstd::prelude::verus_exec_expr! { proof { $($proof)* } }
+    };
+}
+
+macro_rules! kernel_with_snapshot {
+    ($name:ident = [$($expr:tt)*] $body:block) => {
+        vstd::prelude::verus_exec_expr! {{
+            let ghost $name = $($expr)*;
+            $body
+        }}
+    };
+    ([$name:ident] = [$($expr:tt)*] $body:block) => {
+        vstd::prelude::verus_exec_expr! {{
+            let ghost mut $name = $($expr)*;
+            $body
+        }}
     };
 }
 

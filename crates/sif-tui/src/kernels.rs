@@ -7,6 +7,16 @@ macro_rules! verified_kernel {
     };
 }
 
+macro_rules! kernel_while {
+    ([$cond:expr] invariant [$($invariant:tt)*] decreases [$($decreases:tt)*] $body:block) => {
+        while $cond $body
+    };
+}
+
+macro_rules! kernel_proof {
+    ($($proof:tt)*) => {};
+}
+
 #[path = "kernel_bodies.rs"]
 mod bodies;
 pub(crate) use bodies::*;
