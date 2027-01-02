@@ -3,10 +3,7 @@ use std::collections::HashMap;
 mod helpers;
 #[cfg(test)]
 mod tests;
-pub use helpers::{
-    calculate_size, evaluate_height, key_match, make_spinner, may_trigger_preview, next_value,
-    parse_spinner, trim_query,
-};
+pub use helpers::next_value;
 use sif_tui::tui::{Event, EventType, alt_key};
 use std::borrow::Cow;
 

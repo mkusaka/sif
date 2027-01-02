@@ -488,15 +488,6 @@ pub(super) fn match_for_display(
     }
 }
 
-/// Replace `withWindow`'s temporary pointer alias with a scoped borrow.
-pub(super) fn with_window<T>(
-    renderer: &mut LightRenderer,
-    window: &mut LightWindow,
-    draw: impl FnOnce(&mut LightRenderer, &mut LightWindow) -> T,
-) -> T {
-    draw(renderer, window)
-}
-
 pub(super) fn move_to(
     renderer: &mut LightRenderer,
     window: &mut LightWindow,
