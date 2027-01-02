@@ -13,10 +13,12 @@ use sif_util::{
 use crate::{
     indexbyte2::{index_byte_two, last_index_byte_two},
     kernels::{
-        BONUS_BOUNDARY, MAX_BONUS, best_v2_single, fill_v2_matrix, scan_v2, scan_v2_two,
+        BONUS_BOUNDARY, MAX_BONUS, best_v2_single,
+        class::{CLASS_COUNT, ascii_classes, class_bonuses},
+        fill_v2_matrix, scan_v2, scan_v2_two,
         scans::{
-            aligned_score, class_bonus, equal_scored, exact_scored, fold_char, folded_subsequence,
-            fuzzy_index, prefilterable, v1_scored,
+            aligned_score, equal_scored, exact_scored, fold_char, folded_subsequence, fuzzy_index,
+            prefilterable, v1_scored,
         },
         score_split, v2_allowed,
     },
@@ -25,19 +27,10 @@ use crate::{
     unicode::{category, to_lower, to_upper},
 };
 
-const CLASS_COUNT: usize = 7;
-
 pub(crate) use crate::kernels::scans::CharClass;
-use CharClass::{Delimiter, Lower, NonWord, Number, Upper, White};
-const CLASSES: [CharClass; CLASS_COUNT] = [
-    White,
-    NonWord,
-    Delimiter,
-    Lower,
-    Upper,
-    CharClass::Letter,
-    Number,
-];
+use CharClass::{Delimiter, NonWord, Upper, White};
+#[cfg(test)]
+use CharClass::{Lower, Number};
 
 /// The scoring tables for one invocation, independent of other schemes.
 #[derive(Clone, Debug)]
@@ -65,17 +58,8 @@ impl Scheme {
             "history" => (BONUS_BOUNDARY, BONUS_BOUNDARY, White, b"/,:;|".as_slice()),
             _ => return None,
         };
-        let ascii = std::array::from_fn(|i| match i as u8 {
-            b'a'..=b'z' => Lower,
-            b'A'..=b'Z' => Upper,
-            b'0'..=b'9' => Number,
-            b' ' | b'\t'..=b'\r' => White,
-            b if delimiters.contains(&b) => Delimiter,
-            _ => NonWord,
-        });
-        let bonuses = std::array::from_fn(|p| {
-            std::array::from_fn(|c| class_bonus(CLASSES[p], CLASSES[c], white, delimiter))
-        });
+        let ascii = ascii_classes(delimiters);
+        let bonuses = class_bonuses(white, delimiter);
         Some(Self {
             white,
             initial,

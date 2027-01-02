@@ -10,10 +10,11 @@ use std::sync::{
 };
 
 use crate::kernels::{
-    FOLD, KNOWN, bitmap_contains, byte_offset, cache_trim, copy_byte_runes, copy_char_runes,
-    count_runes, discard_trim, leading_bytes, leading_runes, num_byte_lines, num_rune_lines,
-    raw_span_end, shared_trim_end, split_lines, suffix_bytes, suffix_runes, trailing_bytes,
-    trailing_runes, trim_right_end, trimmed_bytes, trimmed_runes, width_prefix, wrap_lines,
+    FOLD, KNOWN, ascii_prefix, bitmap_contains, byte_offset, cache_trim, copy_byte_runes,
+    copy_char_runes, count_runes, discard_trim, leading_bytes, leading_runes, num_byte_lines,
+    num_rune_lines, raw_span_end, shared_trim_end, split_lines, suffix_bytes, suffix_runes,
+    trailing_bytes, trailing_runes, trim_right_end, trimmed_bytes, trimmed_runes, width_prefix,
+    wrap_lines,
 };
 
 #[derive(Clone, Debug)]
@@ -219,19 +220,6 @@ pub fn to_chars(bytes: impl AsRef<[u8]>) -> Chars {
         return Chars::new(Text::Bytes(bytes.into()), false);
     }
     from_non_ascii(bytes)
-}
-
-/// Length of the leading ASCII run.
-#[inline]
-fn ascii_prefix(bytes: &[u8]) -> usize {
-    let (words, tail) = bytes.as_chunks::<8>();
-    for (i, word) in words.iter().enumerate() {
-        let high = u64::from_le_bytes(*word) & 0x8080_8080_8080_8080;
-        if high != 0 {
-            return i * 8 + high.trailing_zeros() as usize / 8;
-        }
-    }
-    words.len() * 8 + tail.iter().take_while(|b| b.is_ascii()).count()
 }
 
 fn from_non_ascii(bytes: &[u8]) -> Chars {

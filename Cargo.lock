@@ -567,6 +567,7 @@ dependencies = [
 name = "sif-util"
 version = "0.1.0"
 dependencies = [
+ "ir-assert",
  "libc",
  "proptest",
  "rustix",

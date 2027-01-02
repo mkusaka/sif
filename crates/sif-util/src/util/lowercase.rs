@@ -188,8 +188,15 @@ pub(super) static RANGES: &[(u32, u32, u32, i32)] = &[
 const _: () = {
     let mut i = 0;
     while i < RANGES.len() {
-        assert!(RANGES[i].0 <= RANGES[i].1 && RANGES[i].2 > 0);
-        assert!(i == 0 || RANGES[i - 1].1 < RANGES[i].0);
+        let (start, end, stride, delta) = RANGES[i];
+        assert!(start <= end && end <= 0x10ffff && stride > 0);
+        assert!(i == 0 || RANGES[i - 1].1 < start);
+        let mut cp = start;
+        while cp <= end {
+            let mapped = cp as i64 + delta as i64;
+            assert!(0 <= mapped && mapped <= 0x10ffff && !(0xd800 <= mapped && mapped <= 0xdfff));
+            cp += stride;
+        }
         i += 1;
     }
 };

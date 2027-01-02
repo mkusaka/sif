@@ -21,6 +21,17 @@ macro_rules! pterm_specs {
     ($($item:item)*) => {};
 }
 
+macro_rules! verified_constants {
+    ($($item:item)*) => { $($item)* };
+}
+
+use sif_util::width::decode as decode_scalar;
+
+#[path = "event_bodies.rs"]
+mod event;
+pub use event::EventType;
+pub(crate) use event::*;
+
 #[path = "input_bodies.rs"]
 mod input;
 pub(crate) use input::*;

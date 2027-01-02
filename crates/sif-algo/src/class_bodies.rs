@@ -1,0 +1,206 @@
+use super::{
+    scans::{CharClass, class_bonus},
+    text_search::interval_entry,
+};
+use CharClass::{Delimiter, Letter, Lower, NonWord, Number, Upper, White};
+
+verified_constants! {
+    pub(crate) const CLASS_COUNT: usize = 7;
+    pub(crate) const CLASSES: [CharClass; CLASS_COUNT] = [White, NonWord, Delimiter, Lower, Upper, Letter, Number];
+}
+
+verified_kernel! {
+    #[inline]
+    fn ascii_classes(delimiters: &[u8]) -> [classes: [CharClass; 128]]
+    requires []
+    ensures [forall|i: int| 0 <= i < 128 ==> #[trigger] classes@[i]
+        == crate::lemmas_pglyph::ascii_class(delimiters@, i as u8)] {
+        let mut classes = [NonWord; 128];
+        let mut i = 0;
+        kernel_while!([i < 128] invariant [
+            i <= 128,
+            forall|j: int| 0 <= j < i ==> #[trigger] classes@[j]
+                == crate::lemmas_pglyph::ascii_class(delimiters@, j as u8),
+        ] decreases [128 - i] {
+            classes[i] = match i as u8 {
+                b'a'..=b'z' => Lower,
+                b'A'..=b'Z' => Upper,
+                b'0'..=b'9' => Number,
+                b' ' | b'\t'..=b'\r' => White,
+                b if delimiters.contains(&b) => Delimiter,
+                _ => NonWord,
+            };
+            i += 1;
+        });
+        classes
+    }
+}
+
+verified_kernel! {
+    #[inline]
+    fn class_bonuses(white: i16, delimiter: i16) -> [bonuses: [[i16; CLASS_COUNT]; CLASS_COUNT]]
+    requires [
+        crate::matching::BONUS_BOUNDARY <= white <= crate::matching::MAX_BONUS,
+        crate::matching::BONUS_BOUNDARY <= delimiter <= crate::matching::MAX_BONUS,
+    ]
+    ensures [forall|p: int, c: int| 0 <= p < CLASS_COUNT && 0 <= c < CLASS_COUNT ==>
+        #[trigger] bonuses@[p]@[c] == crate::lemmas_pv1::class_bonus_rule(CLASSES@[p], CLASSES@[c], white, delimiter)] {
+        let mut bonuses = [[0; CLASS_COUNT]; CLASS_COUNT];
+        let mut p = 0;
+        kernel_while!([p < CLASS_COUNT] invariant [
+            p <= CLASS_COUNT,
+            crate::matching::BONUS_BOUNDARY <= white <= crate::matching::MAX_BONUS,
+            crate::matching::BONUS_BOUNDARY <= delimiter <= crate::matching::MAX_BONUS,
+            forall|i: int, j: int| 0 <= i < p && 0 <= j < CLASS_COUNT ==>
+                #[trigger] bonuses@[i]@[j] == crate::lemmas_pv1::class_bonus_rule(CLASSES@[i], CLASSES@[j], white, delimiter),
+        ] decreases [CLASS_COUNT - p] {
+            let mut row = [0; CLASS_COUNT];
+            let mut c = 0;
+            kernel_while!([c < CLASS_COUNT] invariant [
+                p < CLASS_COUNT, c <= CLASS_COUNT,
+                crate::matching::BONUS_BOUNDARY <= white <= crate::matching::MAX_BONUS,
+                crate::matching::BONUS_BOUNDARY <= delimiter <= crate::matching::MAX_BONUS,
+                forall|j: int| 0 <= j < c ==> #[trigger] row@[j]
+                    == crate::lemmas_pv1::class_bonus_rule(CLASSES@[p as int], CLASSES@[j], white, delimiter),
+            ] decreases [CLASS_COUNT - c] {
+                row[c] = class_bonus(CLASSES[p], CLASSES[c], white, delimiter);
+                c += 1;
+            });
+            bonuses[p] = row;
+            p += 1;
+        });
+        bonuses
+    }
+}
+
+verified_kernel! {
+    #[inline]
+    fn unicode_category(table: &[(u32, u32, CharClass, CharClass)], c: char) -> [class: Option<CharClass>]
+    requires [crate::lemmas_ptext::disjoint_ranges(table@)]
+    ensures [
+        class.is_some() ==> exists|i: int| 0 <= i < table.len() && (#[trigger] table@[i]).0 <= c as u32 <= table@[i].1,
+        forall|i: int| 0 <= i < table.len() && (#[trigger] table@[i]).0 <= c as u32 <= table@[i].1 ==>
+            class == Some(if (c as int - table@[i].0) % 2 == 0 { table@[i].2 } else { table@[i].3 }),
+    ] {
+        let cp = c as u32;
+        let i = interval_entry(table, cp)?;
+        let (lo, _, class, alternate) = table[i];
+        kernel_proof! {
+            let offset = (cp - lo) as u32;
+            assert(offset & 1u32 == offset % 2u32) by (bit_vector);
+        }
+        Some(if (cp - lo) & 1 == 0 { class } else { alternate })
+    }
+}
+
+verified_kernel! {
+    #[inline]
+    fn unicode_case(table: &[(u32, u32, i32, i32)], c: char, lower: bool) -> [result: char]
+    requires [crate::lemmas_ptext::disjoint_ranges(table@), crate::lemmas_pglyph::case_table_valid(table@)]
+    ensures [
+        (forall|i: int| 0 <= i < table.len() ==> !( (#[trigger] table@[i]).0 <= c as u32 <= table@[i].1 )) ==> result == c,
+        forall|i: int| 0 <= i < table.len() && (#[trigger] table@[i]).0 <= c as u32 <= table@[i].1 ==>
+            result as int == crate::lemmas_pglyph::case_target(table@[i], c as int, lower),
+    ] {
+        let cp = c as u32;
+        let Some(i) = interval_entry(table, cp) else { return c; };
+        let (lo, _, upper_delta, lower_delta) = table[i];
+        let delta = if lower { lower_delta } else { upper_delta };
+        kernel_proof! {
+            use crate::lemmas_pglyph::*;
+            assert(case_range_valid(table@[i as int], cp as int, lower));
+        }
+        let mapped = if delta == 0x110000 {
+            // Alternating uppercase/lowercase pairs.
+            let d = cp - lo;
+            let even = d & !1;
+            let parity = lower as u32;
+            kernel_proof! {
+                assert((d & !1u32) == d - d % 2u32) by (bit_vector);
+                assert(even as int == d as int - d as int % 2);
+                assert(parity == if lower { 1u32 } else { 0u32 });
+                assert(lo as int + even + parity == crate::lemmas_pglyph::case_target(table@[i as int], cp as int, lower));
+            }
+            lo + even + parity
+        } else {
+            (cp as i32 + delta) as u32
+        };
+        kernel_proof! { assert(mapped as int == crate::lemmas_pglyph::case_target(table@[i as int], cp as int, lower)); }
+        char::from_u32(mapped).expect("valid Unicode case mapping")
+    }
+}
+
+verified_kernel! {
+    #[inline]
+    fn normalize_all(runes: &[char], pages: &[u8; 257], data: &[[u8; 256]; 10]) -> [result: Vec<char>]
+    requires [
+        forall|j: int| 0 <= j < 257 ==> #[trigger] pages@[j] < 10,
+        forall|j: int| 0 <= j < 256 ==> #[trigger] data@[0]@[j] == 0,
+        pages@[256] == 0,
+    ]
+    ensures [
+        result@.len() == runes.len(),
+        forall|i: int| 0 <= i < runes.len() ==> #[trigger] result@[i] == crate::lemmas_ptext::normalized(pages@, data@, runes@[i]),
+    ] {
+        let mut result = Vec::with_capacity(runes.len());
+        verified_for!(c in runes.iter(), seen, invariant [
+            result@.len() == seen.index@,
+            forall|i: int| 0 <= i < seen.index@ ==> #[trigger] result@[i] == crate::lemmas_ptext::normalized(pages@, data@, runes@[i]),
+            forall|j: int| 0 <= j < 257 ==> #[trigger] pages@[j] < 10,
+            forall|j: int| 0 <= j < 256 ==> #[trigger] data@[0]@[j] == 0,
+            pages@[256] == 0,
+        ] {
+            kernel_proof! { assert(*c == runes@[seen.index@]); }
+            result.push(super::text_search::normalize_at(pages, data, *c));
+        });
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tables_keep_parity_holes_and_transition_scores() {
+        let ascii = ascii_classes(b"a0 \x2f");
+        assert_eq!(ascii[b'a' as usize], Lower);
+        assert_eq!(ascii[b'0' as usize], Number);
+        assert_eq!(ascii[b' ' as usize], White);
+        assert_eq!(ascii[b'/' as usize], Delimiter);
+        assert_eq!(ascii[b':' as usize], NonWord);
+        for (white, delimiter) in [(10, 9), (8, 9), (8, 8)] {
+            let matrix = class_bonuses(white, delimiter);
+            for (i, prev) in CLASSES.into_iter().enumerate() {
+                for (j, current) in CLASSES.into_iter().enumerate() {
+                    assert_eq!(matrix[prev as usize][current as usize], matrix[i][j]);
+                    assert_eq!(matrix[i][j], class_bonus(prev, current, white, delimiter));
+                }
+            }
+        }
+        assert_eq!(
+            unicode_category(&[(0x100, 0x101, Upper, Lower)], 'ā'),
+            Some(Lower)
+        );
+        assert_eq!(
+            unicode_case(&[(0x100, 0x101, 0x110000, 0x110000)], 'ā', false),
+            'Ā'
+        );
+        assert_eq!(
+            unicode_case(&[(0x100, 0x101, 0x110000, 0x110000)], 'Ā', true),
+            'ā'
+        );
+        assert_eq!(
+            unicode_case(&[(0x100, 0x101, 0x110000, 0x110000)], 'Ē', true),
+            'Ē'
+        );
+        let mut pages = [0; 257];
+        pages[0xff] = 9;
+        let mut data = [[0; 256]; 10];
+        data[9][0x21] = b'A';
+        assert_eq!(
+            normalize_all(&['Ａ', 'x', '𐐀', 'Ａ'], &pages, &data),
+            ['A', 'x', '𐐀', 'A']
+        );
+    }
+}

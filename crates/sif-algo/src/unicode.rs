@@ -1,13 +1,13 @@
 // Generated from Go's Unicode 15.0.0 tables (https://www.unicode.org/license.html).
 // Inclusive scalar ranges, with the Go category used by the scorer.
-use crate::{algo::CharClass, kernels::text::interval_entry};
+use crate::{
+    algo::CharClass,
+    kernels::class::{unicode_case, unicode_category},
+};
 use CharClass::{Letter, Lower, Number, Upper};
 
 pub(crate) fn category(c: char) -> Option<CharClass> {
-    let cp = c as u32;
-    let i = interval_entry(CLASSES, cp)?;
-    let (lo, _, class, alternate) = CLASSES[i];
-    Some(if (cp - lo) & 1 == 0 { class } else { alternate })
+    unicode_category(CLASSES, c)
 }
 
 pub fn to_lower(c: char) -> char {
@@ -27,19 +27,7 @@ pub(crate) fn to_upper(c: char) -> char {
 }
 
 fn simple_case(c: char, lower: bool) -> char {
-    let cp = c as u32;
-    let Some(i) = interval_entry(CASES, cp) else {
-        return c;
-    };
-    let (lo, _, upper_delta, lower_delta) = CASES[i];
-    let delta = if lower { lower_delta } else { upper_delta };
-    let mapped = if delta == 0x110000 {
-        // Alternating uppercase/lowercase pairs.
-        lo + ((cp - lo) & !1) + u32::from(lower)
-    } else {
-        cp.wrapping_add_signed(delta)
-    };
-    char::from_u32(mapped).expect("valid Unicode case mapping")
+    unicode_case(CASES, c, lower)
 }
 
 const CLASSES: &[(u32, u32, CharClass, CharClass)] = &[
@@ -1054,6 +1042,27 @@ const fn assert_disjoint<A, B>(table: &[(u32, u32, A, B)]) {
 const _: () = {
     assert_disjoint(CLASSES);
     assert_disjoint(CASES);
+    let mut i = 0;
+    while i < CASES.len() {
+        let (lo, hi, upper, lower) = CASES[i];
+        let mut cp = lo;
+        while cp <= hi {
+            let up = if upper == 0x110000 {
+                (lo + ((cp - lo) & !1)) as i64
+            } else {
+                cp as i64 + upper as i64
+            };
+            let down = if lower == 0x110000 {
+                (lo + ((cp - lo) & !1) + 1) as i64
+            } else {
+                cp as i64 + lower as i64
+            };
+            assert!(0 <= up && up <= 0x10ffff && !(0xd800 <= up && up <= 0xdfff));
+            assert!(0 <= down && down <= 0x10ffff && !(0xd800 <= down && down <= 0xdfff));
+            cp += 1;
+        }
+        i += 1;
+    }
 };
 
 // Inclusive scalar ranges and deltas for simple uppercase and lowercase.

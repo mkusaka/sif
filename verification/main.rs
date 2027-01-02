@@ -231,15 +231,26 @@ macro_rules! pterm_sink {
 mod screen;
 #[path = "../crates/sif-tui/src/input_bodies.rs"]
 mod input;
+use input::{csi_end, digits, offset_reply, string_end};
+use terminal::modifier;
+#[path = "../crates/sif-tui/src/event_bodies.rs"]
+mod event;
 mod lemmas_ptext;
+mod lemmas_pglyph;
+#[path = "../crates/sif-util/src/glyph_bodies.rs"]
+mod glyph;
 
 #[path = "../crates/sif-util/src/kernel_bodies.rs"]
 mod text;
+use text as bodies;
 use text::{continuation_bits, trimmed_len};
 #[path = "../crates/sif-util/src/text_bodies.rs"]
 mod text_loops;
+use text_loops::decode_scalar;
 #[path = "../crates/sif-algo/src/table_bodies.rs"]
 mod text_search;
+#[path = "../crates/sif-algo/src/class_bodies.rs"]
+mod class;
 #[path = "../crates/sif-algo/src/kernel_bodies.rs"]
 mod matching;
 #[path = "../crates/sif-core/src/kernel_bodies.rs"]

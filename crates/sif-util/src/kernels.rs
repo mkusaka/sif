@@ -46,6 +46,8 @@ macro_rules! kernel_with_snapshot {
 
 #[path = "kernel_bodies.rs"]
 mod bodies;
+#[path = "glyph_bodies.rs"]
+mod glyph;
 #[path = "text_bodies.rs"]
 mod text;
-pub(crate) use {bodies::*, text::*};
+pub(crate) use {bodies::*, glyph::*, text::*};
