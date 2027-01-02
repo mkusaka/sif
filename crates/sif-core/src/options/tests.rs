@@ -801,6 +801,45 @@ fn invalid_options_report_the_fzf_diagnostic() {
 }
 
 #[test]
+fn cross_option_validation_reports_the_fzf_diagnostic() {
+    for (args, expected) in [
+        (&["--gutter=界"][..], "gutter display width should be 1"),
+        (
+            &["--scrollbar=abcd"][..],
+            "--scrollbar accepts up to three characters",
+        ),
+        (
+            &["--scrollbar=界"][..],
+            "scrollbar display width should be 1",
+        ),
+        (
+            &["--height=~20", "--margin=2%,0"][..],
+            "adaptive height is not compatible with top/bottom percent margin",
+        ),
+        (
+            &["--height=~20", "--padding=0,0,1%,0"][..],
+            "adaptive height is not compatible with top/bottom percent padding",
+        ),
+        (
+            &["--header-border=inline", "--header-lines-border=rounded"][..],
+            "--header-border=inline requires --header-lines-border to be inline or unset",
+        ),
+        (
+            &["--color=nth:red"][..],
+            "only ANSI attributes are allowed for 'nth' (regular, bold, underline, reverse, dim, italic, strikethrough)",
+        ),
+    ] {
+        assert_eq!(parse(args).err().as_deref(), Some(expected), "{args:?}");
+    }
+    for args in [
+        ["--height=~20", "--margin=0,2%"],
+        ["--header-border=inline", "--header-lines-border=inline"],
+    ] {
+        assert!(parse(&args).is_ok(), "{args:?}");
+    }
+}
+
+#[test]
 fn height_walker_and_tiebreak_keep_fzf_modifiers() {
     assert_eq!(
         parse_height("~-35%", 42),
