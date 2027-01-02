@@ -242,6 +242,7 @@ verified_kernel! {
     requires [0 <= count, 0 <= cursor, cursor < count || count == 0 && cursor == 0, visible > 0]
     ensures [
         0 <= view.1 <= view.0 <= view.2,
+        view.2 <= cursor < view.1 as int + visible,
         count > 0 ==> view.0 <= cursor < view.0 as int + visible,
         visible <= count ==> view.0 as int + visible <= count,
         count <= visible ==> view.0 == 0,

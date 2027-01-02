@@ -12,7 +12,7 @@ use sif_util::util::{constrain, runes_width_with};
 use sif_util::width::AmbiguousWidth;
 
 use crate::constants::PROGRESS_MIN_DURATION;
-use crate::kernels::list_scrollbar;
+use crate::kernels::{ItemLineCounts, constrain_list, list_scrollbar};
 use crate::options::{LayoutType, Options, TRACK_DISABLED};
 use crate::pattern::Pattern;
 use crate::tokenizer::{join_tokens, strip_last_delimiter, tokenize, transform};
@@ -304,6 +304,23 @@ impl ListCache {
     }
 }
 
+struct CachedLineCounts<'a> {
+    cache: &'a mut ListCache,
+    merger: &'a Merger,
+    measure: LineMeasure,
+}
+
+impl ItemLineCounts for CachedLineCounts<'_> {
+    #[inline]
+    fn lines(&mut self, index: i32, limit: i32, _count: i32, _gap: i32) -> (i32, bool) {
+        self.cache.num_item_lines(
+            self.merger.get(index as usize).unwrap(),
+            limit,
+            self.measure,
+        )
+    }
+}
+
 impl State {
     pub fn bar_col(&self) -> i32 {
         i32::from(
@@ -542,81 +559,24 @@ impl State {
     }
 
     pub fn constrain(&mut self) {
-        let merger = &self.list.merger;
-        let count = merger.len() as i32;
-        let max_lines = self.max_items();
+        let count = self.list.merger.len() as i32;
+        let height = self.max_items();
         let measure = self.line_measure();
-        let multi = self.decorations.can_span_multi_lines();
-        let mut item_lines = |index: i32, at_most| {
-            self.list_cache
-                .num_item_lines(merger.get(index as usize).unwrap(), at_most, measure)
+        let mut lines = CachedLineCounts {
+            cache: &mut self.list_cache,
+            merger: &self.list.merger,
+            measure,
         };
-
-        self.list.offset = constrain(self.list.offset, 0, count);
-        for _ in 0..max_lines {
-            let mut num_items = max_lines;
-            if multi && count > 0 {
-                let mut found = 0;
-                let mut lines_sum = 0;
-                // Try the rows after the offset first, then fill from before it.
-                for index in (self.list.offset..count).chain((0..self.list.offset).rev()) {
-                    let (lines, overflow) = item_lines(index, max_lines - lines_sum);
-                    lines_sum += lines;
-                    if lines_sum >= max_lines {
-                        // Allow a clipped item only if it is the first one.
-                        found += i32::from(found == 0 || !overflow);
-                        break;
-                    }
-                    found += 1;
-                }
-                num_items = found;
-            }
-            self.list.cy = constrain(self.list.cy, 0, (count - 1).max(0));
-            let prev_offset = self.list.offset;
-            let (offset, min_offset, max_offset) =
-                crate::kernels::list_viewport(prev_offset, self.list.cy, count, num_items);
-            self.list.offset = offset;
-            if self.decorations.scroll_off > 0 {
-                let scroll_off = (max_lines / 2).min(self.decorations.scroll_off);
-                let mut offset = self.list.offset;
-                // Adjust in two phases to avoid alternating up and down.
-                for phase in 0..2 {
-                    loop {
-                        let item_height = if multi && self.list.cy < count {
-                            item_lines(self.list.cy, max_lines).0
-                        } else {
-                            1 + measure.gap
-                        };
-                        let lines_before = if multi {
-                            (offset..self.list.cy.min(count)).fold(0, |sum, index| {
-                                sum + item_lines(index, max_lines - sum - item_height).0
-                            })
-                        } else {
-                            self.list.cy - offset
-                        };
-                        let lines_after = max_lines - lines_before - item_height;
-                        if lines_before < scroll_off && lines_after < scroll_off {
-                            break;
-                        }
-                        let next = if phase == 0 && lines_before < scroll_off {
-                            min_offset.max(offset - 1)
-                        } else if phase == 1 && lines_after < scroll_off {
-                            max_offset.min(offset + 1)
-                        } else {
-                            offset
-                        };
-                        if next == offset {
-                            break;
-                        }
-                        offset = next;
-                    }
-                }
-                self.list.offset = offset;
-            }
-            if self.list.offset == prev_offset {
-                break;
-            }
-        }
+        (self.list.offset, self.list.cy) = constrain_list(
+            &mut lines,
+            self.list.offset,
+            self.list.cy,
+            count,
+            height,
+            measure.gap,
+            self.decorations.scroll_off,
+            self.decorations.can_span_multi_lines(),
+        );
     }
 
     pub fn vmove(&mut self, offset: i32, allow_cycle: bool) -> bool {

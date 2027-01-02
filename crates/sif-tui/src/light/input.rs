@@ -1,7 +1,7 @@
 //! Byte input, terminal reply framing, and cancellation.
 
 use super::*;
-use crate::kernels::{modifier, mouse_sub};
+use crate::kernels::{csi_end, digits, modifier, mouse_frame, mouse_sub, offset_reply, string_end};
 use EventType::*;
 use std::os::{fd::AsFd, unix::net::UnixStream};
 use std::time::{Duration, Instant};
@@ -277,24 +277,9 @@ impl LightInput {
         if bytes.len() < 9 || !self.shared.mouse.load(Relaxed) {
             return invalid;
         }
-        let Ok(Some(frame)) = csi_end(bytes) else {
+        let Some((frame, down, mut t, x, y)) = mouse_frame(bytes) else {
             return invalid;
         };
-        let down = match bytes[frame - 1] {
-            b'M' => true,
-            b'm' => false,
-            _ => return invalid,
-        };
-        let mut parts = bytes[*size..frame - 1].splitn(3, |&b| b == b';');
-        let (Some(t), Some(x), Some(y)) = (parts.next(), parts.next(), parts.next()) else {
-            return invalid;
-        };
-        let mut t = atoi(t, -1);
-        let x = mouse_sub(atoi(x, -1), 1);
-        let y = mouse_sub(atoi(y, -1), 1);
-        if t < 0 || x < 0 {
-            return invalid;
-        }
         *size = frame;
         if !self.check_offset() {
             return invalid;
@@ -558,43 +543,8 @@ const CONTROL: [EventType; 32] = [
 fn same_geometry(a: TermSize, b: TermSize) -> bool {
     (a.lines, a.columns) == (b.lines, b.columns)
 }
-fn atoi(bytes: &[u8], fallback: i32) -> i32 {
-    std::str::from_utf8(bytes)
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(fallback)
-}
 fn csi_introducer(b: u8) -> bool {
     matches!(b, b'[' | b'O')
-}
-
-/// Length of the frame; `None` is an unfinished frame, `Err` a malformed one.
-fn csi_end(bytes: &[u8]) -> Result<Option<usize>, ()> {
-    let mut digits = true;
-    for (i, &byte) in bytes.iter().enumerate().skip(2) {
-        // rxvt ends a key with $ after at least one digit.
-        if (0x40..=0x7e).contains(&byte) || (byte == b'$' && digits && i > 2) {
-            return Ok(Some(i + 1));
-        }
-        if !(0x20..=0x3f).contains(&byte) {
-            return Err(());
-        }
-        digits &= byte.is_ascii_digit();
-    }
-    Ok(None)
-}
-fn string_end(bytes: &[u8]) -> Option<usize> {
-    for (i, &b) in bytes.iter().enumerate().skip(2) {
-        if b == b'\x07' && bytes[1] == b']' {
-            return Some(i + 1);
-        }
-        if b == ESC {
-            return bytes
-                .get(i + 1)
-                .map(|&b| if b == b'\\' { i + 2 } else { i });
-        }
-    }
-    None
 }
 fn string_reply(bytes: &[u8]) -> bool {
     let Some(payload) = bytes.get(2..) else {
@@ -841,26 +791,6 @@ struct Reply {
     value: (i32, i32),
 }
 
-fn digits(bytes: &[u8]) -> Option<usize> {
-    let n = bytes.iter().take_while(|b| b.is_ascii_digit()).count();
-    (n > 0).then_some(n)
-}
-fn offset_reply(bytes: &[u8], first_column: bool) -> Option<(usize, (i32, i32))> {
-    let rest = bytes.strip_prefix(b"\x1b[")?;
-    let n = digits(rest)?;
-    if rest.get(n) != Some(&b';') {
-        return None;
-    }
-    let col = &rest[n + 1..];
-    let m = digits(col)?;
-    if col.get(m) != Some(&b'R') || (first_column && &col[..m] != b"1") {
-        return None;
-    }
-    Some((
-        2 + n + 1 + m + 1,
-        (atoi(&rest[..n], 0) - 1, atoi(&col[..m], 0) - 1),
-    ))
-}
 fn paste_reply(bytes: &[u8]) -> Option<(usize, (i32, i32))> {
     let rest = bytes.strip_prefix(b"\x1b[?2004;")?;
     if let [mode @ b'0'..=b'4', b'$', b'y', ..] = rest {
