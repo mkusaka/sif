@@ -237,17 +237,40 @@ pub fn to_chars(bytes: impl AsRef<[u8]>) -> Chars {
     from_non_ascii(bytes)
 }
 
+/// Length of the leading ASCII run.
+#[inline]
+fn ascii_prefix(bytes: &[u8]) -> usize {
+    let (words, tail) = bytes.as_chunks::<8>();
+    for (i, word) in words.iter().enumerate() {
+        let high = u64::from_le_bytes(*word) & 0x8080_8080_8080_8080;
+        if high != 0 {
+            return i * 8 + high.trailing_zeros() as usize / 8;
+        }
+    }
+    words.len() * 8 + tail.iter().take_while(|b| b.is_ascii()).count()
+}
+
 fn from_non_ascii(bytes: &[u8]) -> Chars {
     let mut runes = Vec::with_capacity(count_runes(bytes));
     let mut fold = false;
     let mut invalid = false;
     for chunk in bytes.utf8_chunks() {
-        runes.extend(
-            chunk
-                .valid()
-                .chars()
-                .inspect(|&c| fold |= may_fold_to_ascii(c)),
-        );
+        let mut rest = chunk.valid();
+        while !rest.is_empty() {
+            // Widen each ASCII run as a block; most text mixes long runs of it
+            // with a few wider characters.
+            let ascii = ascii_prefix(rest.as_bytes());
+            runes.extend(rest.as_bytes()[..ascii].iter().map(|&b| char::from(b)));
+            let mut chars = rest[ascii..].chars();
+            while let Some(c) = chars.next() {
+                fold |= may_fold_to_ascii(c);
+                runes.push(c);
+                if chars.as_str().as_bytes().first().is_some_and(u8::is_ascii) {
+                    break;
+                }
+            }
+            rest = chars.as_str();
+        }
         // Go decodes one replacement rune per invalid byte, not per invalid sequence.
         let n = chunk.invalid().len();
         invalid |= n != 0;
