@@ -146,10 +146,11 @@ runs so workers use separate build trees. For an isolated rerun, copy the
 surviving mutation's name into a precise `--re` filter. A surviving mutant is
 not proof of a bug or equivalence; prefer a test for the observable behavioral
 difference. Any equivalence exclusion needs its own reason in
-`.cargo/mutants.toml`. The workflow leaves out `pattern.rs`, `chunklist.rs`
-and `matcher.rs`: the survivors there are mostly mutants of the ASCII prefilter
-and the result cache that change the speed and not the result. The weekly/manual workflow uploads reports even when a
-shard fails so missed, timed-out, and unviable mutations can be distinguished.
+`.cargo/mutants.toml`. The weekly/manual workflow includes options, actions,
+pattern, chunklist, and matcher. It shards the option arguments, parsers, and
+validation separately, and enables `profiling` for the utility state shard so
+it can exercise the scan counters. Reports are uploaded even when a shard
+fails so missed, timed-out, and unviable mutations can be distinguished.
 
 ## Verus
 
