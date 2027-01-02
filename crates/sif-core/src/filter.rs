@@ -293,7 +293,11 @@ pub fn run_filter(mut opts: Options) -> io::Result<i32> {
             build(builder, &mut |item| {
                 if (item.index() as usize) >= header && pattern.matches_item(&item, slab) {
                     output_item(&item, &output, printer);
-                    *found = true;
+                    if !*found {
+                        // Do not hold back the first match for the rest of the read.
+                        printer.flush();
+                        *found = true;
+                    }
                 }
             });
             printer.flush();

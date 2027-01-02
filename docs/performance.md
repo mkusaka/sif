@@ -701,6 +701,12 @@ time, but are not latency measurements.
 | | paths, empty query | 310M | 277M |
 | Append selected fields without intermediate tokens | `--with-nth='{2} {1}'` | 2,261M | 2,023M |
 
+On idle CI runners (two x86-64 and two Arm jobs, 100k records, 7 runs each),
+accepting every record took 0.07x the time before this round and 0.06x that of
+fzf; draining a streaming filter took 0.50x and 0.21x. The first match of the
+streaming filter came 11% later (about 0.14 ms), because it waited for the rest
+of its read; it is now written at once. Other scenarios were unchanged.
+
 fzf also writes each record separately; it takes 5,455M for the first row. The
 streaming filter flushes after every read of its input, so a slow producer
 still sees each match at once. The interactive finder prints only on exit.
