@@ -212,6 +212,12 @@ fn query_word_motions_and_kills_follow_fzf_boundaries() {
         ),
         (
             5,
+            "backward-kill-word+end-of-line+yank",
+            ".dog tailéaCat",
+            14,
+        ),
+        (
+            5,
             "backward-kill-subword+end-of-line+yank",
             "éa.dog tailCat",
             14,
