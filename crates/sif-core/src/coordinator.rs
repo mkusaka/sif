@@ -720,7 +720,263 @@ impl Coordinator<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::options::parse_options;
+    use crate::merger::Merger;
+    use crate::options::{parse_options, post_process_options};
+    use crate::terminal::test_terminal_with_printer;
+    use std::time::Duration;
+
+    // Keep the master open so the slave remains a valid terminal device. These sessions
+    // should finish before rendering; no terminal emulator or timing of keypresses is needed.
+    #[allow(unsafe_code)]
+    fn test_tty() -> (std::fs::File, String) {
+        use std::ffi::CStr;
+        use std::os::fd::FromRawFd;
+        use std::ptr;
+
+        let (mut master, mut slave) = (-1, -1);
+        let mut name = [0; libc::PATH_MAX as usize];
+        // SAFETY: the descriptors are writable out-pointers. With null termios and winsize,
+        // openpty uses the defaults. Fetch the slave path separately with a bounded buffer.
+        let open = unsafe {
+            libc::openpty(
+                &mut master,
+                &mut slave,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        };
+        assert_eq!(open, 0, "{}", io::Error::last_os_error());
+        // SAFETY: successful openpty returned two fresh, owned descriptors.
+        let (master, _slave) = unsafe {
+            (
+                std::fs::File::from_raw_fd(master),
+                std::fs::File::from_raw_fd(slave),
+            )
+        };
+        // SAFETY: the slave is still open and name is writable for its stated length.
+        let status = unsafe { libc::ttyname_r(slave, name.as_mut_ptr().cast(), name.len()) };
+        assert_eq!(status, 0);
+        let path = CStr::from_bytes_until_nul(&name)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+        (master, path)
+    }
+
+    #[test]
+    fn interactive_auto_exit_uses_the_command_line_matching_options() {
+        let (master, tty) = test_tty();
+        let (done, result) = mpsc::channel();
+        let session = thread::spawn(move || {
+            let _master = master;
+            let cases = [
+                ("a-x-b", &["--exact"][..], "ab", None),
+                ("BETA", &["+i"][..], "beta", None),
+                ("café", &["--literal"][..], "cafe", None),
+                ("ab", &["--no-extended"][..], "a b", None),
+                (
+                    "needle:other",
+                    &["--nth=2", "--delimiter=:"][..],
+                    "needle",
+                    None,
+                ),
+                (
+                    "other:needle",
+                    &["--nth=2", "--delimiter=:"][..],
+                    "needle",
+                    Some("other:needle"),
+                ),
+                (
+                    "heading\nneedle",
+                    &["--header-lines=1"][..],
+                    "needle",
+                    Some("needle"),
+                ),
+                (
+                    "heading\nignored\nneedle",
+                    &["--header-lines=1", "--tail=1"][..],
+                    "needle",
+                    Some("needle"),
+                ),
+            ];
+            for (input, flags, query, accepted) in cases {
+                let args = ["--sync", "--select-1", "--exit-0", "--bind=start:abort"]
+                    .into_iter()
+                    .chain(flags.iter().copied())
+                    .map(str::to_owned)
+                    .chain([format!("--query={query}")])
+                    .collect::<Vec<_>>();
+                let mut opts = parse_options(false, &args).unwrap();
+                post_process_options(&mut opts);
+                let (send_input, recv_input) = mpsc::channel();
+                for line in input.lines() {
+                    send_input.send(line.as_bytes().to_vec()).unwrap();
+                }
+                drop(send_input);
+                let (output, records) = mpsc::channel();
+                opts.input = Some(recv_input);
+                opts.output = Some(output);
+                opts.tty_default.clone_from(&tty);
+                let status = run_interactive(opts, &NativePaneEnv::default()).unwrap();
+                let expected = if accepted.is_some() {
+                    EXIT_OK
+                } else {
+                    EXIT_NO_MATCH
+                };
+                assert_eq!(status, expected, "{args:?}, input {input:?}");
+                assert_eq!(
+                    records.try_iter().collect::<Vec<_>>(),
+                    accepted.map(str::as_bytes).as_slice()
+                );
+            }
+            done.send(()).unwrap();
+        });
+        match result.recv_timeout(Duration::from_millis(400)) {
+            Err(mpsc::RecvTimeoutError::Timeout) => panic!("automatic exit did not finish"),
+            _ => session.join().unwrap(),
+        }
+    }
+
+    #[test]
+    fn deferred_search_waits_for_final_counts_unless_interaction_is_inevitable() {
+        let cases = [
+            // (options, match count, final, starts UI, automatic exit)
+            (&["--select-1"][..], 0, false, false, None),
+            (&["--select-1"][..], 1, false, false, None),
+            (&["--select-1"][..], 2, false, true, None),
+            (&["--select-1"][..], 0, true, true, None),
+            (&["--select-1"][..], 1, true, false, Some(EXIT_OK)),
+            (&["--exit-0"][..], 0, false, false, None),
+            (&["--exit-0"][..], 1, false, true, None),
+            (&["--exit-0"][..], 2, false, true, None),
+            (&["--exit-0"][..], 0, true, false, Some(EXIT_NO_MATCH)),
+            (&["--exit-0"][..], 1, true, true, None),
+            (&["--exit-0", "--select-1"][..], 1, false, false, None),
+            (
+                &["--exit-0", "--select-1"][..],
+                1,
+                true,
+                false,
+                Some(EXIT_OK),
+            ),
+            (&["--exit-0", "--select-1"][..], 2, true, true, None),
+            (&["--sync"][..], 2, false, false, None),
+            (&["--sync"][..], 1, true, true, None),
+        ];
+        for (flags, count, final_, starts_ui, exit) in cases {
+            let args = flags.iter().copied().chain([
+                "--expect=ctrl-x",
+                "--print-query",
+                "--query=al",
+                "--accept-nth=2",
+                "--delimiter=:",
+            ]);
+            let args = args.map(str::to_owned).collect::<Vec<_>>();
+            let opts = || parse_options(false, &args).unwrap();
+            let (output, records) = mpsc::channel();
+            let terminal = test_terminal_with_printer(opts(), Printer::records(output));
+            let opts = opts();
+            let events = Arc::new(CoordinatorEvents::new());
+            let mut chunks = ChunkList::new_unbuilt();
+            let mut builder = item_builder(&opts, None);
+            for line in [b"alpha:one".as_slice(), b"alpine:two"]
+                .into_iter()
+                .take(count)
+            {
+                chunks.push_built_item(builder.build(line));
+            }
+            let (snapshot, _) = chunks.snapshot(0);
+            let revision = Revision::default();
+            let pass = || {
+                let mut merger = Merger::pass(snapshot.chunks.clone(), false, revision, 0);
+                merger.final_ = final_;
+                Arc::new(merger)
+            };
+            let (merger, pass_merger) = (pass(), pass());
+            let reader = Reader::with_batch(
+                Box::new(|_: &[u8]| true) as Pusher,
+                Arc::clone(&events),
+                Executor::new("sh -c"),
+                false,
+                true,
+                None,
+            );
+            let mut coordinator = Coordinator {
+                opts: &opts,
+                terminal,
+                matcher: Matcher::new(false, 1, Arc::clone(&events)),
+                events,
+                reader: Arc::new(reader),
+                ingestion: Arc::new(Ingestion {
+                    builder: Mutex::new(BlockBuilder {
+                        builder,
+                        pending: Vec::new(),
+                    }),
+                    chunks: Mutex::new(chunks),
+                }),
+                snapshot,
+                input_revision: revision,
+                snapshot_revision: revision,
+                header_lines: 0,
+                header_updated: false,
+                excluded: Exclusions::default(),
+                applied_with_nth: None,
+                pattern_cache: PatternCache::default(),
+                result_patterns: HashMap::new(),
+                chunk_cache: Arc::new(ChunkCache::new()),
+                pattern_opts: PatternOptions::default(),
+                reading: !final_,
+                use_snapshot: false,
+                next_command: None,
+                current_files: Vec::new(),
+                query: vec!['a', 'l'],
+                sort: true,
+                ticks: 0,
+                start_tick: 0,
+                max_fit: 0,
+                height_unknown: false,
+                deferred: true,
+            };
+            let pattern = coordinator.pattern_builder(&['a', 'l']);
+            coordinator
+                .result_patterns
+                .entry(revision)
+                .or_default()
+                .insert("al".into(), Arc::clone(&pattern));
+            let result = MatchResult {
+                merger: Some(merger),
+                pass_merger: Some(pass_merger),
+                query: "al".into(),
+                ..MatchResult::default()
+            };
+            let scenario = (flags, count, final_);
+            assert_eq!(
+                coordinator.handle_result(result.clone()),
+                exit,
+                "{scenario:?}"
+            );
+            assert_eq!(!coordinator.deferred, starts_ui, "{scenario:?}");
+            if starts_ui {
+                // Another result for the same input revision must still carry the matching
+                // pattern, so preview/list highlighting uses the query that found the item.
+                assert_eq!(coordinator.handle_result(result), None, "{scenario:?}");
+                let displayed = coordinator.terminal.test_display_pattern().unwrap();
+                assert!(Arc::ptr_eq(&displayed, &pattern), "{scenario:?}");
+            }
+            let expected: &[&[u8]] = match exit {
+                Some(EXIT_OK) => &[b"al", b"", b"one"],
+                Some(EXIT_NO_MATCH) => &[b"al", b""],
+                _ => &[],
+            };
+            assert_eq!(
+                records.try_iter().collect::<Vec<_>>(),
+                expected,
+                "{scenario:?}"
+            );
+        }
+    }
 
     #[test]
     fn with_nth_rebuilds_tail_without_mutating_displayed_snapshot() {
