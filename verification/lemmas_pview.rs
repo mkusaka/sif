@@ -583,8 +583,8 @@ pub(crate) open spec fn sgr_channel(style: SgrStyle, target: i64) -> i32 {
     if target == 38 { style.fg } else if target == 48 { style.bg } else { style.ul }
 }
 
-pub(crate) open spec fn valid_sgr_state(mode: u8, target: i64) -> bool {
-    (mode <= 2 || 10 <= mode <= 12) && (target == 38 || target == 48 || target == 58)
+pub(crate) open spec fn valid_sgr_state(mode: i32, target: i64) -> bool {
+    (0 <= mode <= 2 || 10 <= mode <= 12) && (target == 38 || target == 48 || target == 58)
 }
 
 pub(crate) open spec fn sgr_flags(num: i64, sub: Option<i64>) -> (i32, i32) {
@@ -600,8 +600,8 @@ pub(crate) open spec fn sgr_flags(num: i64, sub: Option<i64>) -> (i32, i32) {
     }
 }
 
-pub(crate) open spec fn sgr_transition(style: SgrStyle, mode: u8, target: i64, num: i64, sub: Option<i64>)
-    -> (SgrStyle, u8, i64)
+pub(crate) open spec fn sgr_transition(style: SgrStyle, mode: i32, target: i64, num: i64, sub: Option<i64>)
+    -> (SgrStyle, i32, i64)
 {
     let n = #[verifier::truncate] (num as i32);
     if mode == 1 { (style, if num == 2 { 10 } else if num == 5 { 2 } else { 0 }, target) }
@@ -666,7 +666,7 @@ pub(crate) proof fn sgr_end_exists(bytes: Seq<u8>)
 }
 
 #[verifier::opaque]
-pub(crate) open spec fn sgr_fold(bytes: Seq<u8>, style: SgrStyle, mode: u8, target: i64, seen: bool) -> SgrStyle
+pub(crate) open spec fn sgr_fold(bytes: Seq<u8>, style: SgrStyle, mode: i32, target: i64, seen: bool) -> SgrStyle
     decreases bytes.len(),
     via sgr_fold_decreases
 {
@@ -686,13 +686,13 @@ pub(crate) open spec fn sgr_fold(bytes: Seq<u8>, style: SgrStyle, mode: u8, targ
 }
 
 #[verifier::decreases_by]
-proof fn sgr_fold_decreases(bytes: Seq<u8>, style: SgrStyle, mode: u8, target: i64, seen: bool) {
+proof fn sgr_fold_decreases(bytes: Seq<u8>, style: SgrStyle, mode: i32, target: i64, seen: bool) {
     sgr_end_exists(bytes);
     let (_, _, tail) = sgr_comp(bytes);
     sgr_end_exists(tail);
 }
 
-pub(crate) proof fn sgr_fold_step(bytes: Seq<u8>, style: SgrStyle, mode: u8, target: i64, seen: bool)
+pub(crate) proof fn sgr_fold_step(bytes: Seq<u8>, style: SgrStyle, mode: i32, target: i64, seen: bool)
     requires bytes.len() > 0,
     ensures {
         let (num, sep, tail) = sgr_comp(bytes);
@@ -848,6 +848,86 @@ pub(crate) proof fn trace_step(bytes: Seq<u8>, steps: Seq<(int,int)>, rest: Seq<
     }
 }
 
+use vstd::utf8::{valid_utf8, decode_utf8, encode_utf8};
+
+pub(crate) open spec fn trace_fragments_valid(bytes: Seq<u8>, steps: Seq<(int,int)>) -> bool {
+    forall |i: int| 0 <= i < steps.len() ==> valid_utf8(bytes.subrange(
+        if i == 0 { 0 } else { steps[i - 1].1 }, (#[trigger] steps[i]).0))
+}
+
+proof fn decoded_valid(bytes: Seq<u8>)
+    requires valid_utf8(bytes),
+    ensures decoded_count(bytes) == decode_utf8(bytes).len(),
+    decreases bytes.len(),
+{
+    use vstd::utf8::*;
+    reveal(valid_utf8);
+    reveal(decode_utf8);
+    if bytes.len() > 0 {
+        let n = length_of_first_scalar(bytes);
+        assert(bytes.skip(n) =~= pop_first_scalar(bytes));
+        decoded_valid(pop_first_scalar(bytes));
+    }
+}
+
+proof fn decoded_concat(a: Seq<u8>, b: Seq<u8>)
+    requires valid_utf8(a), valid_utf8(b),
+    ensures valid_utf8(a + b), decoded_count(a + b) == decoded_count(a) + decoded_count(b),
+{
+    use vstd::utf8::*;
+    valid_utf8_concat(a, b);
+    decoded_valid(a);
+    decoded_valid(b);
+    decoded_valid(a + b);
+    let x = decode_utf8(a);
+    let y = decode_utf8(b);
+    decode_utf8_encode_utf8(a);
+    decode_utf8_encode_utf8(b);
+    encode_utf8_concat(x, y);
+    encode_utf8_decode_utf8(x + y);
+    assert(encode_utf8(x + y) == a + b);
+}
+
+proof fn decoded_trace(bytes: Seq<u8>, steps: Seq<(int,int)>)
+    requires trace_fragments_valid(bytes, steps),
+    ensures valid_utf8(trace_bytes(bytes, steps)), decoded_count(trace_bytes(bytes, steps)) == trace_runes(bytes, steps),
+    decreases steps.len(),
+{
+    reveal_with_fuel(trace_bytes, 1);
+    reveal_with_fuel(trace_runes, 1);
+    if steps.len() > 0 {
+        let prev = steps.drop_last();
+        assert forall |i: int| 0 <= i < prev.len() implies valid_utf8(bytes.subrange(
+            if i == 0 { 0 } else { prev[i - 1].1 }, (#[trigger] prev[i]).0)) by {
+            assert(prev[i] == steps[i]);
+            if i > 0 { assert(prev[i - 1] == steps[i - 1]); }
+        }
+        decoded_trace(bytes, prev);
+        let (a,b) = steps.last();
+        let part = bytes.subrange(trace_end(prev), a);
+        let next = trace_bytes(bytes, prev) + part;
+        if prev.len() > 0 { assert(prev.last() == steps[steps.len() - 2]); }
+        assert(steps[steps.len() - 1] == (a,b));
+        decoded_concat(trace_bytes(bytes, prev), part);
+        let lf = seq![b'\n'];
+        if trace_newline(bytes, a, b) {
+            valid_lf(lf);
+            decoded_concat(next, lf);
+        } else { assert(next + Seq::<u8>::empty() =~= next); }
+    } else { reveal(valid_utf8); }
+}
+
+proof fn valid_lf(lf: Seq<u8>)
+    requires lf == seq![b'\n'],
+    ensures valid_utf8(lf), decoded_count(lf) == 1,
+{
+    reveal_with_fuel(valid_utf8, 2);
+    reveal_with_fuel(decoded_count, 2);
+    assert(crate::lemmas_ptext::scalar_step(lf) == 1);
+    assert(lf.skip(1) =~= Seq::<u8>::empty());
+    assert(vstd::utf8::pop_first_scalar(lf) =~= Seq::<u8>::empty());
+}
+
 // Newline is a scanner event but not a removed escape. Offsets count the
 // decoded fragments: invalid UTF-8 fragments can join across a removed frame.
 pub(crate) open spec fn ansi_extracted<S>(input: Seq<u8>, output: Seq<u8>, spans: Seq<ColoredSpan<S>>) -> bool {
@@ -857,6 +937,8 @@ pub(crate) open spec fn ansi_extracted<S>(input: Seq<u8>, output: Seq<u8>, spans
         &&& before_ansi_action(tail, tail.len() as int)
         &&& output == trace_bytes(input, steps) + tail
         &&& ordered_spans(spans, trace_runes(input, steps) + decoded_count(tail))
+        &&& (trace_fragments_valid(input, steps) && valid_utf8(tail) ==>
+            valid_utf8(output) && ordered_spans(spans, decoded_count(output)))
     }
 }
 
@@ -871,6 +953,11 @@ pub(crate) proof fn extracted_witness<S>(input: Seq<u8>, output: Option<Vec<u8>>
     if output.is_none() {
         reveal_with_fuel(trace_bytes, 1);
         assert(input =~= trace_bytes(input, steps) + input.skip(trace_end(steps)));
+    }
+    let tail = input.skip(trace_end(steps));
+    if trace_fragments_valid(input, steps) && valid_utf8(tail) {
+        decoded_trace(input, steps);
+        decoded_concat(trace_bytes(input, steps), tail);
     }
 }
 
@@ -1004,6 +1091,111 @@ pub(crate) open spec fn adjoining_bands(origin: int, end: int, a: int, width_a: 
     &&& contained_axis(origin, end, a, width_a)
     &&& contained_axis(origin, end, b, width_b)
     &&& a + width_a <= b || b + width_b <= a
+}
+
+use crate::view::PageGeometry;
+
+pub(crate) open spec fn edge_position(offset: int, forward: bool, n: int) -> int {
+    if forward { offset + n } else { offset - n }
+}
+
+pub(crate) open spec fn edge_prefix(measured: Seq<i32>, offset: int, geometry: PageGeometry, forward: bool) -> bool {
+    &&& forall|i: int| 0 <= i < measured.len() ==> 0 <= #[trigger] edge_position(offset, forward, i) < geometry.count
+    &&& forall|i: int| 1 <= i < measured.len() ==> #[trigger] page_rows(measured, 0, 1, i) < geometry.height
+}
+
+pub(crate) open spec fn edge_end(measured: Seq<i32>, offset: int, geometry: PageGeometry, forward: bool, edge: int) -> bool {
+    let n = measured.len() as int;
+    let rows = page_rows(measured, 0, 1, n);
+    &&& edge_prefix(measured, offset, geometry, forward)
+    &&& if n > 0 && rows >= geometry.height {
+        edge == edge_position(offset, forward, n - 1) + if !forward && rows > geometry.height { 1int } else { 0int }
+    } else {
+        edge == edge_position(offset, forward, n) && !(0 <= edge < geometry.count)
+    }
+}
+
+pub(crate) open spec fn page_edge(offset: int, geometry: PageGeometry, forward: bool, edge: int) -> bool {
+    exists |m: Seq<i32>| #[trigger] edge_end(m, offset, geometry, forward, edge)
+}
+
+pub(crate) proof fn edge_start(m: Seq<i32>, height: int)
+    requires m.len() == 0,
+    ensures page_rows(m, 0, 1, 0) == 0,
+{ reveal_with_fuel(page_rows, 1); }
+
+proof fn page_rows_push(m: Seq<i32>, line: i32, i: int)
+    requires 0 <= i <= m.len(),
+    ensures page_rows(m.push(line), 0, 1, i) == page_rows(m, 0, 1, i),
+    decreases i,
+{
+    reveal_with_fuel(page_rows, 1);
+    if i > 0 { page_rows_push(m, line, i - 1); }
+}
+
+pub(crate) proof fn edge_step(m: Seq<i32>, lines: i32, offset: int, geo: PageGeometry, forward: bool)
+    requires edge_prefix(m, offset, geo, forward), 0 <= edge_position(offset, forward, m.len() as int) < geo.count,
+        m.len() == 0 || page_rows(m, 0, 1, m.len() as int) < geo.height,
+    ensures edge_prefix(m.push(lines), offset, geo, forward),
+        page_rows(m.push(lines), 0, 1, m.len() as int + 1) == page_rows(m, 0, 1, m.len() as int) + lines,
+{
+    let next = m.push(lines);
+    assert forall|i: int| 1 <= i < next.len() implies #[trigger] page_rows(next, 0, 1, i) < geo.height by {
+        page_rows_push(m, lines, i);
+    }
+    page_rows_push(m, lines, m.len() as int);
+    page_rows_step(next, 0, 1, m.len() as int);
+}
+
+pub(crate) proof fn edge_stop(m: Seq<i32>, offset: int, geo: PageGeometry, forward: bool, edge: int)
+    requires edge_end(m, offset, geo, forward, edge),
+    ensures page_edge(offset, geo, forward, edge),
+{}
+
+pub(crate) open spec fn strict_ends(ends: Seq<usize>, len: int) -> bool {
+    (forall |i: int| 0 <= i < ends.len() ==> #[trigger] ends[i] < len)
+        && (forall |i: int| 1 <= i < ends.len() ==> ends[i - 1] < #[trigger] ends[i])
+}
+
+pub(crate) open spec fn record_ranges(ends: Seq<usize>) -> Seq<(usize, usize)> {
+    Seq::new(ends.len(), |i: int| (if i == 0 { 0 } else { (ends[i - 1] + 1) as usize }, ends[i]))
+}
+
+pub(crate) open spec fn record_frontier(whole: Seq<usize>, rest: Seq<usize>, slots: Seq<(usize, usize)>, start: int) -> bool {
+    &&& slots.len() <= whole.len()
+    &&& rest.len() + slots.len() == whole.len()
+    &&& rest == whole.skip(slots.len() as int)
+    &&& slots == record_ranges(whole.take(slots.len() as int))
+    &&& start == if slots.len() == 0 { 0int } else { whole[slots.len() - 1] as int + 1 }
+}
+
+pub(crate) proof fn records_start(whole: Seq<usize>, slots: Seq<(usize, usize)>)
+    requires slots.len() == 0,
+    ensures record_frontier(whole, whole, slots, 0),
+{
+    assert(whole.skip(0) =~= whole);
+    assert(slots =~= record_ranges(whole.take(0)));
+}
+
+pub(crate) proof fn records_advance(whole: Seq<usize>, rest: Seq<usize>, slots: Seq<(usize, usize)>, start: int)
+    requires 0 < slots.len() <= whole.len(),
+        record_frontier(whole, whole.skip(slots.len() - 1), slots.drop_last(), slots.last().0 as int),
+        rest == whole.skip(slots.len() - 1).drop_first(), slots.last().1 == whole[slots.len() - 1],
+        start == slots.last().1 as int + 1,
+    ensures record_frontier(whole, rest, slots, start),
+{
+    assert(rest =~= whole.skip(slots.len() as int));
+    let n = slots.len() as int;
+    let before = slots.drop_last();
+    assert forall|i: int| 0 <= i < n implies #[trigger] slots[i] == record_ranges(whole.take(n))[i] by {
+        if i < n - 1 {
+            assert(slots[i] == before[i]);
+            assert(before[i] == record_ranges(whole.take(n - 1))[i]);
+        } else {
+            assert(slots[i] == slots.last());
+        }
+    }
+    assert(slots =~= record_ranges(whole.take(n)));
 }
 
 }

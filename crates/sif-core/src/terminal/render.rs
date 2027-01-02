@@ -1129,8 +1129,11 @@ impl PartBuffers {
             self.ellipsis.clear();
             let (ellipsis, ellipsis_width) =
                 truncate_bytes(deco.ellipsis.as_bytes(), max_width, metrics.ambiguous);
-            self.ellipsis
-                .extend(std::str::from_utf8(ellipsis).expect("grapheme boundary").chars());
+            self.ellipsis.extend(
+                std::str::from_utf8(ellipsis)
+                    .expect("grapheme boundary")
+                    .chars(),
+            );
             // Frozen parts leave room for the middle ellipsis.
             let adjusted_width = max_width - if index < 2 { ellipsis_width } else { 0 };
             let mut width = metrics.display_width_with_limit(runes, part.prefix, adjusted_width);

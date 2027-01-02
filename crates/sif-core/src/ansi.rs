@@ -209,8 +209,12 @@ pub fn interpret_code(code: &[u8], previous: Option<&AnsiState>) -> AnsiState {
             attr: state.attr.0,
         },
     );
-    (state.fg, state.bg, state.ul, state.attr) =
-        (Color(style.fg), Color(style.bg), Color(style.ul), Attr(style.attr));
+    (state.fg, state.bg, state.ul, state.attr) = (
+        Color(style.fg),
+        Color(style.bg),
+        Color(style.ul),
+        Attr(style.attr),
+    );
     state
 }
 
@@ -225,7 +229,8 @@ struct ColorObserver<'a, 'b>(Option<&'a mut AnsiCallback<'b>>);
 impl AnsiObserver<AnsiState> for ColorObserver<'_, '_> {
     #[inline]
     fn rune_count(&self, bytes: &[u8]) -> usize {
-        bytes.utf8_chunks()
+        bytes
+            .utf8_chunks()
             .map(|c| c.valid().chars().count() + c.invalid().len())
             .sum()
     }
@@ -263,12 +268,53 @@ pub fn extract_color<'a>(
     state: Option<&AnsiState>,
     proc: Option<&mut AnsiCallback<'_>>,
 ) -> (Cow<'a, [u8]>, Vec<AnsiOffset>, Option<AnsiState>) {
-    match ansi_take(&mut OscSearch, &mut ColorObserver(proc), text, state.cloned()) {
+    match ansi_take(
+        &mut OscSearch,
+        &mut ColorObserver(proc),
+        text,
+        state.cloned(),
+    ) {
         None => (Cow::Borrowed(b""), Vec::new(), None),
         Some((bytes, offsets, state)) => (
             bytes.map_or(Cow::Borrowed(text), Cow::Owned),
             offsets,
             state,
         ),
+    }
+}
+
+#[cfg(test)]
+mod view_tests {
+    use super::*;
+
+    #[test]
+    fn ansi_frames_can_join_individually_invalid_utf8_fragments() {
+        let raw = b"\xc3\x1b[31m\xa9\n";
+        let (plain, spans, state) = extract_color(raw, None, None);
+        assert_eq!(plain.as_ref(), "é\n".as_bytes());
+        assert_eq!(strip_ansi(raw).as_ref(), plain.as_ref());
+        assert_eq!(
+            spans.iter().map(|s| s.offset).collect::<Vec<_>>(),
+            [[1, 2], [3, 3]]
+        );
+        assert_eq!(state.unwrap().fg, Color(1));
+        assert!(matches!(strip_ansi(b"a\nb\n"), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn ansi_callback_cancel_discards_the_partial_result() {
+        let mut visits = 0;
+        let (text, spans, state) = extract_color(
+            b"a\x1b[32mb\x1b[0mc",
+            None,
+            Some(&mut |_, _| {
+                visits += 1;
+                visits < 2
+            }),
+        );
+        assert_eq!(visits, 2);
+        assert!(text.is_empty());
+        assert!(spans.is_empty());
+        assert!(state.is_none());
     }
 }

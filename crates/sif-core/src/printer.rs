@@ -66,7 +66,13 @@ impl Printer {
                 out,
                 separator,
                 pending,
-            } => print_record(&mut StreamWriter(out.as_mut()), pending, record, *separator, CAPACITY),
+            } => print_record(
+                &mut StreamWriter(out.as_mut()),
+                pending,
+                record,
+                *separator,
+                CAPACITY,
+            ),
         }
     }
 
@@ -80,7 +86,13 @@ impl Printer {
         else {
             return self.print(runes.iter().collect::<String>().as_bytes());
         };
-        print_rune_record(&mut StreamWriter(out.as_mut()), pending, runes, *separator, CAPACITY);
+        print_rune_record(
+            &mut StreamWriter(out.as_mut()),
+            pending,
+            runes,
+            *separator,
+            CAPACITY,
+        );
     }
 
     /// Write out every record printed so far. Errors are ignored, as in fzf.

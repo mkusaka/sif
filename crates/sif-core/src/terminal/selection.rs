@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use crate::kernels::{
     SelectedItem, SelectionRun as Run, SelectionSource, materialize_selection, new_run_mask,
-    run_length_eligible, run_next, run_order, run_position, run_remove, run_removed, selection_insert,
-    selection_remove, selection_toggle,
+    run_length_eligible, run_next, run_order, run_position, run_remove, run_removed,
+    selection_insert, selection_remove, selection_toggle,
 };
 use crate::{ItemRef, Merger};
 
@@ -93,7 +93,14 @@ impl Selections {
 
     pub fn toggle(&mut self, item: OwnedItemRef, version: &mut i64, limit: usize) -> bool {
         let index = item.as_ref().index();
-        selection_toggle(&mut self.run, &mut self.singles, index, item, version, limit)
+        selection_toggle(
+            &mut self.run,
+            &mut self.singles,
+            index,
+            item,
+            version,
+            limit,
+        )
     }
 
     /// A restored selection can replace a newer item and carry an order that

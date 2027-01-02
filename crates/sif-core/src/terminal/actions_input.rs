@@ -2,7 +2,8 @@ use regex::Regex;
 
 use crate::actions::{Action, ActionType};
 use crate::kernels::{
-    query_cut, query_delete, query_insert, query_kill_line, query_yank, word_begin, word_end,
+    query_cut, query_delete, query_insert, query_kill_line, query_put, query_yank, word_begin,
+    word_end,
 };
 
 use super::event_loop::EventLoop;
@@ -138,9 +139,7 @@ impl EventLoop<'_> {
                         input.cx = query_insert(&mut input.text, cx, self.event.char);
                     }
                     Put => {
-                        let chars = action.a.chars();
-                        input.cx += chars.clone().count();
-                        input.text.splice(cx..cx, chars);
+                        input.cx = query_put(&mut input.text, &action.a, cx);
                     }
                     PrevHistory | NextHistory => {
                         if let Some(history) = &mut input.history {

@@ -249,7 +249,7 @@ mod matching;
 #[path = "../crates/sif-core/src/kernel_bodies.rs"]
 mod engine;
 mod kernels {
-    pub(crate) use crate::screen::{OscTerminator, ansi_escape, sgr_number};
+    pub(crate) use crate::screen::{FieldOffsets, ItemLineCounts, OscTerminator, ansi_escape, constrain_list, sgr_number};
     pub(crate) use crate::engine::list_viewport;
     pub(crate) use crate::terminal::mouse_sub;
 }

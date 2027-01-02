@@ -464,7 +464,14 @@ impl PreviewMeasure<'_> {
         if n == 0 || n as usize >= lines.len() {
             return (0, 0);
         }
-        let Some(rows) = preview_header(&mut MeasuredPreviewLines { measure: self, lines }, n, height) else {
+        let Some(rows) = preview_header(
+            &mut MeasuredPreviewLines {
+                measure: self,
+                lines,
+            },
+            n,
+            height,
+        ) else {
             return (0, 0);
         };
         if contains_image(&lines[..n as usize]) {
@@ -510,7 +517,10 @@ impl PreviewMeasure<'_> {
         cycle: bool,
     ) -> i32 {
         preview_page(
-            &mut MeasuredPreviewLines { measure: self, lines },
+            &mut MeasuredPreviewLines {
+                measure: self,
+                lines,
+            },
             scroll.header_lines,
             scroll.body_lines,
             start,

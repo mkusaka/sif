@@ -12,7 +12,10 @@ use sif_util::util::runes_width_with;
 use sif_util::width::AmbiguousWidth;
 
 use crate::constants::PROGRESS_MIN_DURATION;
-use crate::kernels::{ItemLineCounts, constrain_list, list_move, list_scrollbar, list_set};
+use crate::kernels::{
+    ItemLineCounts, PageGeometry, constrain_list, list_move, list_scrollbar, list_set,
+    wrapped_page_move,
+};
 use crate::options::{LayoutType, Options, TRACK_DISABLED};
 use crate::pattern::Pattern;
 use crate::tokenizer::{join_tokens, strip_last_delimiter, tokenize, transform};
@@ -593,6 +596,28 @@ impl State {
         let (at, moved) = list_set(i64::from(offset), self.list.merger.len() as i32);
         self.list.cy = at;
         moved
+    }
+
+    pub fn move_wrapped_page(&mut self, height: i32, forward: bool, half: bool) {
+        let measure = self.line_measure();
+        let mut lines = CachedLineCounts {
+            cache: &mut self.list_cache,
+            merger: &self.list.merger,
+            measure,
+        };
+        (self.list.offset, self.list.cy) = wrapped_page_move(
+            &mut lines,
+            self.list.offset,
+            self.list.cy,
+            PageGeometry {
+                count: self.list.merger.len() as i32,
+                height,
+                gap: measure.gap,
+                scroll_off: self.decorations.scroll_off,
+            },
+            forward,
+            half,
+        );
     }
 
     pub fn prompt_lines(&self) -> i32 {

@@ -1,5 +1,11 @@
 //! Executable view kernels shared with Verus. Ordinary Rust erases contracts and proof steps.
 
+use std::collections::{HashMap, VecDeque, hash_map::Entry};
+
+use crate::kernels::{
+    FieldOffsets, ItemLineCounts, OscTerminator, ansi_escape, constrain_list, sgr_number,
+};
+
 order_imports! {
     use crate::lemmas_pview::*;
     use vstd::std_specs::{hash::hash_map_wf, iter::IteratorSpec};
@@ -124,7 +130,7 @@ verified_kernel! {
         yanked.clear();
         yanked.extend_from_slice(&text[lo..hi]);
         kernel_proof! { append_copy(Seq::<char>::empty(), yanked@, old(text)@.subrange(lo as int, hi as int)); }
-        text.as_mut_slice().copy_within(hi..end, lo);
+        text.copy_within(hi..end, lo);
         text.truncate(end - (hi - lo));
         kernel_proof! { assert(text@ =~= cut(old(text)@, lo as int, hi as int)); }
         lo
@@ -159,7 +165,7 @@ verified_kernel! {
         let end = text.len();
         let next = at + part.len();
         text.resize(end + part.len(), '\0');
-        text.as_mut_slice().copy_within(at..end, next);
+        text.copy_within(at..end, next);
         text.as_mut_slice()[at..next].copy_from_slice(part);
         kernel_proof! {
             assert(text@ =~= old(text)@.take(at as int) + part@ + old(text)@.skip(at as int));
@@ -201,8 +207,11 @@ verified_kernel! {
         if !pending.is_empty() {
             writer.write_block(pending.as_slice());
             pending.clear();
-        } else {
-            kernel_proof! { assert(old(writer).blocks() =~= old(writer).blocks() + old(pending)@); }
+        }
+        kernel_proof! {
+            if old(pending)@.len() == 0 {
+                assert(old(writer).blocks() =~= old(writer).blocks() + old(pending)@);
+            }
         }
     }
 }
@@ -684,8 +693,6 @@ order_structs! {
     }
 }
 
-use std::collections::{HashMap, hash_map::Entry};
-
 verified_kernel! {
     #[inline]
     fn new_run_mask(first_index: i32, reversed: bool, len: usize, first_order: i64) -> [mask: RunMask]
@@ -818,10 +825,11 @@ verified_kernel! {
         forall |key: i32| #[trigger] selected_order(run, final(singles)@, key) ==
             if inserted && key == index { Some(order as int) } else { selected_order(run, old(singles)@, key) },
     ] {
-        if let Some(run) = run {
-            if run_position(&run.mask, index).is_some() {
-                return false;
-            }
+        if match run {
+            Some(run) => run_position(&run.mask, index).is_some(),
+            None => false,
+        } {
+            return false;
         }
         if let Entry::Vacant(entry) = singles.entry(index) {
             entry.insert(SelectedItem { order, item });
@@ -845,20 +853,17 @@ verified_kernel! {
         forall |key: i32| #[trigger] selected_order(final(run), final(singles)@, key) ==
             if key == index { None } else { selected_order(old(run), old(singles)@, key) },
     ] {
-        if let Some(active) = run {
-            if let Some(pos) = run_position(&active.mask, index) {
-                run_remove(&mut active.mask, pos);
-                if active.mask.len == 0 {
-                    kernel_proof! { zero_run_is_empty(&active.mask); }
-                    *run = None;
-                }
-                kernel_proof! {
-                    selection_remove_run(old(run), run, old(singles)@, index);
-                }
-                return true;
-            }
+        let Some(active) = run else { return singles.remove(&index).is_some(); };
+        let Some(pos) = run_position(&active.mask, index) else { return singles.remove(&index).is_some(); };
+        run_remove(&mut active.mask, pos);
+        if active.mask.len == 0 {
+            kernel_proof! { zero_run_is_empty(&active.mask); }
+            *run = None;
         }
-        singles.remove(&index).is_some()
+        kernel_proof! {
+            selection_remove_run(old(run), run, old(singles)@, index);
+        }
+        true
     }
 }
 
@@ -958,8 +963,6 @@ verified_kernel! {
     }
 }
 
-use crate::kernels::{OscTerminator, ansi_escape, sgr_number};
-
 order_structs! {
     #[derive(Clone, Copy)]
     pub(crate) struct SgrStyle {
@@ -994,101 +997,94 @@ verified_kernel! {
 
 verified_kernel! {
     #[inline]
-    fn sgr_set(style: &mut SgrStyle, target: i64, color: i32) -> [unit: ()]
+    fn sgr_color(style: &mut SgrStyle, target: i64) -> [channel: &mut i32]
     requires [target == 38 || target == 48 || target == 58]
-    ensures [*final(style) == sgr_assign(*old(style), target, color)] {
+    ensures [*channel == sgr_channel(*old(style), target),
+        *final(style) == sgr_assign(*old(style), target, *final(channel))]
+    {
         match target {
-            38 => style.fg = color,
-            48 => style.bg = color,
-            _ => style.ul = color,
+            38 => &mut style.fg,
+            48 => &mut style.bg,
+            _ => &mut style.ul,
         }
     }
 }
 
 verified_kernel! {
     #[inline]
-    fn sgr_get(style: &SgrStyle, target: i64) -> [color: i32]
-    requires [target == 38 || target == 48 || target == 58]
-    ensures [color == sgr_channel(*style, target)] {
-        match target {
-            38 => style.fg,
-            48 => style.bg,
-            _ => style.ul,
-        }
-    }
-}
-
-verified_kernel! {
-    #[inline]
-    fn sgr_masks(num: i64, sub: Option<i64>) -> [flags: (i32, i32)]
-    requires []
-    ensures [flags == sgr_flags(num, sub)] {
+    fn sgr_step(style: &mut SgrStyle, mode: i32, target: i64, num: i64, sep: Option<u8>, tail: &mut &[u8])
+        -> [next: (i32, i64)]
+    requires [valid_sgr_state(mode, target), num != -1]
+    ensures [
+        valid_sgr_state(next.0, next.1),
+        final(tail)@.len() <= old(tail)@.len(),
+        {
+            let extra = mode == 0 && num == 4 && sep == Some(b':');
+            let sub = if extra { Some(sgr_comp(old(tail)@).0) } else { None };
+            &&& (*final(style), next.0, next.1) == sgr_transition(*old(style), mode, target, num, sub)
+            &&& final(tail)@ == if extra { sgr_comp(old(tail)@).2 } else { old(tail)@ }
+        },
+    ] {
+        let n = num as i32;
         kernel_proof! {
+            let attr = old(style).attr;
+            assert(attr & !0i32 == attr) by (bit_vector);
+            assert(forall|x: i32| #[trigger] (x | 0i32) == x) by (bit_vector);
             assert((SGR_BOLD | SGR_DIM) == 17i32) by (bit_vector);
             assert((SGR_UL_MASK | SGR_UNDERLINE) == (SGR_UNDERLINE | SGR_UL_MASK)) by (bit_vector);
         }
-        match num {
-            1 => (SGR_BOLD, 0),
-            2 => (SGR_DIM, 0),
-            3 => (SGR_ITALIC, 0),
-            4 => match sub {
-                None => (SGR_UNDERLINE, 0),
-                Some(0) => (0, SGR_UNDERLINE | SGR_UL_MASK),
-                Some(n) => {
-                    let style = if (2..=5).contains(&n) { (n - 1) as i32 } else { 0 };
-                    (SGR_UNDERLINE | (style << SGR_UL_SHIFT), SGR_UL_MASK)
-                }
-            },
-            5 => (SGR_BLINK, 0),
-            7 => (SGR_REVERSE, 0),
-            9 => (SGR_STRIKE, 0),
-            22 => (0, SGR_BOLD | SGR_DIM),
-            23 => (0, SGR_ITALIC),
-            24 => (0, SGR_UNDERLINE | SGR_UL_MASK),
-            25 => (0, SGR_BLINK),
-            27 => (0, SGR_REVERSE),
-            29 => (0, SGR_STRIKE),
-            _ => (0, 0),
-        }
-    }
-}
-
-verified_kernel! {
-    #[inline]
-    fn sgr_step(style: &mut SgrStyle, mode: u8, target: i64, num: i64, sub: Option<i64>) -> [next: (u8, i64)]
-    requires [valid_sgr_state(mode, target), num != -1]
-    ensures [valid_sgr_state(next.0, next.1),
-        (*final(style), next.0, next.1) == sgr_transition(*old(style), mode, target, num, sub),
-    ] {
-        let n = num as i32;
         match mode {
             1 => (match num { 2 => 10, 5 => 2, _ => 0 }, target),
             2 => {
-                sgr_set(style, target, n);
+                *sgr_color(style, target) = n;
                 (0, target)
             }
             10 => {
-                sgr_set(style, target, (1 << 24) | n.wrapping_shl(16));
+                *sgr_color(style, target) = (1 << 24) | n.wrapping_shl(16);
                 (11, target)
             }
-            11 | 12 => {
-                let color = sgr_get(style, target) | if mode == 11 { n.wrapping_shl(8) } else { n };
-                sgr_set(style, target, color);
-                (if mode == 11 { 12 } else { 0 }, target)
+            11 => {
+                *sgr_color(style, target) |= n.wrapping_shl(8);
+                (12, target)
+            }
+            12 => {
+                *sgr_color(style, target) |= n;
+                (0, target)
             }
             _ => {
                 match num {
                     38 | 48 | 58 => return (1, num),
-                    39 | 49 | 59 => sgr_set(style, num - 1, -1),
+                    39 | 49 | 59 => *sgr_color(style, num - 1) = -1,
+                    1 => style.attr |= SGR_BOLD,
+                    2 => style.attr |= SGR_DIM,
+                    3 => style.attr |= SGR_ITALIC,
+                    4 if sep == Some(b':') => {
+                        let (sub, _sep, next) = sgr_number(tail);
+                        kernel_proof! { sgr_parse_exact(old(tail)@, sub, _sep, next@); }
+                        *tail = next;
+                        if sub == 0 {
+                            style.attr &= !(SGR_UNDERLINE | SGR_UL_MASK);
+                        } else {
+                            let ul = if (2..=5).contains(&sub) { (sub - 1) as i32 } else { 0 };
+                            style.attr = (style.attr & !SGR_UL_MASK) | (SGR_UNDERLINE | (ul << SGR_UL_SHIFT));
+                        }
+                    }
+                    4 => style.attr |= SGR_UNDERLINE,
+                    5 => style.attr |= SGR_BLINK,
+                    7 => style.attr |= SGR_REVERSE,
+                    9 => style.attr |= SGR_STRIKE,
+                    22 => style.attr &= !(SGR_BOLD | SGR_DIM),
+                    23 => style.attr &= !SGR_ITALIC,
+                    24 => style.attr &= !(SGR_UNDERLINE | SGR_UL_MASK),
+                    25 => style.attr &= !SGR_BLINK,
+                    27 => style.attr &= !SGR_REVERSE,
+                    29 => style.attr &= !SGR_STRIKE,
                     0 => *style = sgr_reset(),
                     30..=37 => style.fg = n - 30,
                     40..=47 => style.bg = n - 40,
                     90..=97 => style.fg = n - 82,
                     100..=107 => style.bg = n - 92,
-                    _ => {
-                        let (set, clear) = sgr_masks(num, sub);
-                        style.attr = (style.attr & !clear) | set;
-                    },
+                    _ => (),
                 }
                 (0, target)
             }
@@ -1122,14 +1118,8 @@ verified_kernel! {
                     kernel_proof! { sgr_fold_step(input, before, mode, target, seen); }
                     continue;
                 }
-                let sub = if mode == 0 && num == 4 && sep == Some(b':') {
-                    let (sub, _sep, after) = sgr_number(rest);
-                    kernel_proof! { sgr_parse_exact(rest@, sub, _sep, after@); }
-                    rest = after;
-                    Some(sub)
-                } else { None };
                 kernel_proof! { sgr_fold_step(input, before, mode, target, seen); }
-                (mode, target) = sgr_step(&mut style, mode, target, num, sub);
+                (mode, target) = sgr_step(&mut style, mode, target, num, sep, &mut rest);
                 seen = true;
             }
         }
@@ -1138,7 +1128,7 @@ verified_kernel! {
             style = sgr_reset();
         }
         if mode != 0 {
-            sgr_set(&mut style, target, -1);
+            *sgr_color(&mut style, target) = -1;
         }
         style
     }
@@ -1166,7 +1156,7 @@ order_trait! {
 
 verified_kernel! {
     #[inline]
-    fn ansi_close<S: Sized>(offsets: &mut Vec<ColoredSpan<S>>, end: i32) -> [unit: ()]
+    fn ansi_close<S: Sized>(offsets: &mut [ColoredSpan<S>], end: i32) -> [unit: ()]
     requires [0 < old(offsets)@.len(),
         ordered_spans(old(offsets)@, end as int),
     ]
@@ -1245,9 +1235,10 @@ verified_kernel! {
                         order_ghost! { let last = count as int }
                         count += observer.rune_count(rest) as i32;
                         kernel_proof! { widen_spans(offsets@, last, count as int); }
-                        ansi_close(&mut offsets, count);
-                    } else {
-                        kernel_proof! {
+                        ansi_close(offsets.as_mut_slice(), count);
+                    }
+                    kernel_proof! {
+                        if state.is_none() {
                             let tail = crate::lemmas_ptext::decoded_count(rest@);
                             decoded_nonnegative(rest@);
                             widen_spans(offsets@, count as int, count as int + tail);
@@ -1288,7 +1279,7 @@ verified_kernel! {
                 rest = &rest[end..];
                 if let Some((marker, next)) = observer.transition(code, state.as_ref(), newline) {
                     if state.is_some() {
-                        ansi_close(&mut offsets, count);
+                        ansi_close(offsets.as_mut_slice(), count);
                     }
                     if newline {
                         output.push(b'\n');
@@ -1382,8 +1373,6 @@ verified_kernel! {
     }
 }
 
-use std::collections::VecDeque;
-
 verified_kernel! {
     #[inline]
     fn trim_ascii_left(len: usize, width: i32, ellipsis: i32) -> [skip: usize]
@@ -1463,9 +1452,9 @@ verified_kernel! {
         !first ==> bands.0 == origin && bands.0 as int + bands.2 == bands.1,
         // Includes the sticky scrollbar column only if the caller has actually
         // budgeted that column in the enclosing frame.
-        forall|bound: int| #[trigger] adjoining_bands(origin as int, bound,
+        forall|parent: int, bound: int| #[trigger] adjoining_bands(parent, bound,
             bands.0 as int, bands.2 as int, bands.1 as int, span as int) ==
-            (span <= extent as int + (if extra { 1int } else { 0int })
+            (parent <= origin && span <= extent as int + (if extra { 1int } else { 0int })
                 && origin as int + extent + (if extra { 1int } else { 0int }) <= bound),
     ] {
         let remaining = extent - span + if extra { 1 } else { 0 };
@@ -1478,7 +1467,7 @@ verified_kernel! {
     #[inline]
     fn section_axis(origin: i32, extent: i32, near: i32, far: i32, cap: i32) -> [axis: (i32, i32)]
     requires [
-        extent >= 0, near >= 0, far >= 0, origin as int + near <= i32::MAX,
+        near >= 0, far >= 0, origin as int + near <= i32::MAX,
         extent as int - near - far >= i32::MIN,
     ]
     ensures [axis.0 == origin as int + near, axis.1 == vstd::math::min(cap as int, extent as int - near - far),
@@ -1519,3 +1508,209 @@ verified_kernel! {
         }
     }
 }
+
+order_structs! {
+    #[derive(Clone, Copy)]
+    pub(crate) struct PageGeometry {
+        pub(crate) count: i32,
+        pub(crate) height: i32,
+        pub(crate) gap: i32,
+        pub(crate) scroll_off: i32,
+    }
+}
+
+verified_kernel! {
+    #[inline]
+    fn wrapped_page_edge<M: ItemLineCounts>(measure: &mut M, offset: i32, geometry: PageGeometry,
+        forward: bool) -> [edge: i32]
+    requires [0 <= offset <= geometry.count, 0 <= geometry.height <= 65536, 0 <= geometry.gap <= 16383]
+    ensures [-1 <= edge <= geometry.count, page_edge(offset as int, geometry, forward, edge as int)] {
+        let mut edge = offset;
+        let mut rows = 0i64;
+        let count = geometry.count;
+        let height = geometry.height;
+        let direction = if forward { 1 } else { -1 };
+        order_ghost! { let mut measured = Seq::<i32>::empty() }
+        kernel_proof! { edge_start(measured, height as int); }
+        kernel_while! {
+            [0 <= edge && edge < count]
+            invariant [
+                0 <= offset <= count == geometry.count, 0 <= height == geometry.height <= 65536,
+                0 <= geometry.gap <= 16383, -1 <= edge <= count,
+                edge == offset as int + (if forward { measured.len() as int } else { -(measured.len() as int) }),
+                direction == if forward { 1 } else { -1 },
+                rows == page_rows(measured, 0, 1, measured.len() as int),
+                0 <= rows, measured.len() == 0 && rows == 0 || rows < height,
+                edge_prefix(measured, offset as int, geometry, forward),
+            ]
+            decreases [if forward { count as int - edge } else { edge as int + 1 }]
+            {
+                let (lines, _) = measure.lines(edge, height, count, geometry.gap);
+                rows += i64::from(lines);
+                kernel_proof! {
+                    edge_step(measured, lines, offset as int, geometry, forward);
+                    measured = measured.push(lines);
+                }
+                if rows >= i64::from(height) {
+                    if !forward && rows > i64::from(height) {
+                        edge += 1;
+                    }
+                    kernel_proof! { edge_stop(measured, offset as int, geometry, forward, edge as int); }
+                    return edge;
+                }
+                edge += direction;
+            }
+        }
+        kernel_proof! { edge_stop(measured, offset as int, geometry, forward, edge as int); }
+        edge
+    }
+}
+
+verified_kernel! {
+    #[inline]
+    fn wrapped_page_move<M: ItemLineCounts>(measure: &mut M, offset: i32, cursor: i32,
+        geometry: PageGeometry, forward: bool, half: bool) -> [pos: (i32,i32)]
+    requires [0 <= geometry.count, 0 <= geometry.height <= 65536, 0 <= geometry.gap <= 16383]
+    ensures [
+        0 <= pos.0 <= geometry.count, 0 <= pos.1 < vstd::math::max(1, geometry.count as int),
+        geometry.height > 0 ==> pos.0 <= pos.1 && pos.1 as int - pos.0 < geometry.height,
+        // After constraining the initial viewport, paging accepts one legal
+        // item step before it tests crossing the measured page edge.
+        geometry.height > 0 || cursor == cursor_at(cursor as int, geometry.count as int) ==> {
+            let start = cursor_at(cursor as int, geometry.count as int);
+            let delta = if forward { pos.1 as int - start } else { start - pos.1 as int };
+            let room = if forward { vstd::math::max(0, geometry.count as int - 1) - start } else { start };
+            0 <= delta <= vstd::math::max(1, if half { geometry.height as int / 2 } else { geometry.height as int - 1 })
+                && (room == 0 ==> delta == 0) && (room > 0 ==> delta > 0)
+        },
+    ] {
+        let count = geometry.count;
+        let height = geometry.height;
+        let gap = geometry.gap;
+        let margin = geometry.scroll_off;
+        let (mut offset, mut cy) = constrain_list(measure, offset, cursor, count, height, gap, margin, true);
+        order_ghost! { let initial = cy as int }
+        order_ghost! { let valid_start = initial == cursor_at(cursor as int, count as int) }
+        let edge = wrapped_page_edge(measure, offset, geometry, forward);
+        let steps = list_page_steps(height, half);
+        let direction = if forward { 1 } else { -1 };
+        verified_for! {
+            i in 0..steps, iter,
+            invariant [
+                0 <= count == geometry.count, 0 <= height == geometry.height <= 65536,
+                0 <= gap <= 16383, 0 <= offset <= count,
+                valid_start || iter.index() > 0 ==> 0 <= cy < vstd::math::max(1, count as int),
+                height > 0 ==> offset <= cy && cy as int - offset < height,
+                initial == (if height == 0 { cursor as int } else { cursor_at(cursor as int, count as int) }),
+                valid_start == (initial == cursor_at(cursor as int, count as int)),
+                direction == if forward { 1 } else { -1 },
+                0 < steps == vstd::math::max(1, if half { height as int / 2 } else { height as int - 1 }),
+                valid_start ==> cy as int == initial + (if forward { iter.index() } else { -iter.index() }),
+            ] {
+                let dest = list_set(i64::from(cy) + i64::from(direction), count).0;
+                let (next_offset, next_cy) = constrain_list(measure, offset, dest, count, height, gap, margin, true);
+                if cy == next_cy {
+                    return (next_offset, cy);
+                }
+                if i > 0 && (if forward { next_offset > edge } else { next_offset < edge }) {
+                    return (offset, cy);
+                }
+                offset = next_offset;
+                cy = next_cy;
+            }
+        }
+        (offset, cy)
+    }
+}
+
+verified_kernel! {
+    #[inline]
+    fn query_put(text: &mut Vec<char>, insert: &str, at: usize) -> [cx: usize]
+    requires [at <= old(text)@.len(), old(text)@.len() + insert@.len() <= usize::MAX]
+    ensures [cx == at as int + insert@.len(), cx <= final(text)@.len(),
+        final(text)@ == old(text)@.take(at as int) + insert@ + old(text)@.skip(at as int),
+    ] {
+        let count = insert.chars().count();
+        if count == 0 {
+            kernel_proof! { assert(old(text)@ =~= old(text)@.take(at as int) + insert@ + old(text)@.skip(at as int)); }
+            return at;
+        }
+        let end = text.len();
+        let next = at + count;
+        text.resize(end + count, '\0');
+        text.copy_within(at..end, next);
+        verified_for! {
+            (i, ch) in insert.chars().enumerate(), iter,
+            invariant [
+                count == insert@.len(),
+                text@.len() == end as int + count, next == at as int + count, end == old(text)@.len(),
+                at as int + iter.index() <= next <= text@.len(),
+                text@.take(at as int + iter.index()) == old(text)@.take(at as int) + insert@.take(iter.index()),
+                text@.skip(next as int) == old(text)@.skip(at as int),
+            ] {
+                kernel_proof! { assert(i == iter.index() && ch == insert@[iter.index()]); }
+                let pos = at + i;
+                order_ghost! { let before = text@ }
+                text[pos] = ch;
+                kernel_proof! {
+                    assert(text@.take(pos as int + 1) =~= before.take(pos as int).push(ch));
+                    assert(insert@.take(iter.index() + 1) =~= insert@.take(iter.index()).push(ch));
+                    assert(text@.take(pos as int + 1) =~= old(text)@.take(at as int) + insert@.take(iter.index() + 1));
+                    assert(text@.skip(next as int) =~= old(text)@.skip(at as int));
+                }
+            }
+        }
+        kernel_proof! {
+            assert(insert@.take(insert@.len() as int) =~= insert@);
+            assert(text@ =~= old(text)@.take(at as int) + insert@ + old(text)@.skip(at as int));
+        }
+        next
+    }
+}
+
+order_trait! {
+    trait RecordRanges {
+        spec [spec fn slots(&self) -> Seq<(usize, usize)>; spec fn limit(&self) -> usize;]
+        fn emit(&mut self, begin: usize, end: usize) -> [unit: ()]
+        requires [begin <= end < old(self).limit()]
+        ensures [final(self).limit() == old(self).limit(), final(self).slots() == old(self).slots().push((begin, end))];
+    }
+}
+
+verified_kernel! {
+    #[inline]
+    fn dispatch_records<S: RecordRanges, E: FieldOffsets>(sink: &mut S, ends: &mut E) -> [unit: ()]
+    requires [old(sink).slots().len() == 0, strict_ends(old(ends).ends(), old(sink).limit() as int)]
+    ensures [
+        final(sink).limit() == old(sink).limit(), final(ends).ends().len() == 0,
+        final(sink).slots() == record_ranges(old(ends).ends()),
+    ] {
+        let mut start = 0;
+        kernel_proof! { records_start(old(ends).ends(), sink.slots()); }
+        kernel_while! {
+            [true]
+            invariant [
+                sink.limit() == old(sink).limit(), strict_ends(old(ends).ends(), sink.limit() as int),
+                record_frontier(old(ends).ends(), ends.ends(), sink.slots(), start as int),
+            ]
+            decreases [ends.ends().len()]
+            {
+                let Some(end) = ends.next_end() else {
+                    kernel_proof! { assert(old(ends).ends().take(sink.slots().len() as int) =~= old(ends).ends()); }
+                    return;
+                };
+                order_ghost! { let before = sink.slots() }
+                sink.emit(start, end);
+                start = end + 1;
+                kernel_proof! {
+                    assert(sink.slots().drop_last() =~= before);
+                    records_advance(old(ends).ends(), ends.ends(), sink.slots(), start as int);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "view_tests.rs"]
+mod tests;

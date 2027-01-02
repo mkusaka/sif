@@ -1376,7 +1376,10 @@ impl State {
                 (WindowPosition::Left, Some(_))
             ) {
                 width += 1;
-                if !matches!((position, preview_geometry), (WindowPosition::Right, Some(_))) {
+                if !matches!(
+                    (position, preview_geometry),
+                    (WindowPosition::Right, Some(_))
+                ) {
                     list_width += 1;
                 }
             }

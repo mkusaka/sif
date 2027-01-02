@@ -310,39 +310,19 @@ impl EventLoop<'_> {
 
     fn move_page(&mut self, direction: i32, half: bool) {
         let max = self.locked.max_items();
-        let steps = list_page_steps(max, half);
         if !self.locked.decorations.can_span_multi_lines() {
+            let steps = list_page_steps(max, half);
             let list = &mut self.locked.list;
-            list.cy = list_move(list.cy, steps, list.merger.len() as i32, direction < 0, false).0;
+            list.cy = list_move(
+                list.cy,
+                steps,
+                list.merger.len() as i32,
+                direction < 0,
+                false,
+            )
+            .0;
         } else {
-            self.locked.constrain();
-            let measure = self.locked.line_measure();
-            let state = &mut *self.locked;
-            let mut edge = state.list.offset;
-            let mut sum = 0;
-            while let Some(item) = state.list.merger.get(edge as usize) {
-                sum += state.list_cache.num_item_lines(item, max, measure).0;
-                if sum >= max {
-                    if direction < 0 && sum > max {
-                        edge += 1;
-                    }
-                    break;
-                }
-                edge += direction;
-            }
-            for i in 0..steps {
-                let (cy, offset) = (self.locked.list.cy, self.locked.list.offset);
-                self.locked.vset(cy + direction);
-                self.locked.constrain();
-                if cy == self.locked.list.cy {
-                    break;
-                }
-                if i > 0 && (self.locked.list.offset - edge) * direction > 0 {
-                    self.locked.list.cy = cy;
-                    self.locked.list.offset = offset;
-                    break;
-                }
-            }
+            self.locked.move_wrapped_page(max, direction > 0, half);
         }
         self.req(&[Req::List]);
     }
