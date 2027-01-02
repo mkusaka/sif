@@ -23,6 +23,7 @@ use crate::{
         score_split, v2_allowed,
     },
     normalize::normalize_rune,
+    runeindex::{index_ascii_rune, index_rune, last_index_ascii_rune, last_index_rune},
     unicode::{category, scorer_class, to_lower, to_upper},
 };
 
@@ -572,23 +573,153 @@ fn exact_match(
     if m > n {
         return None;
     }
-    ascii_fuzzy_index(
-        text,
-        query.pattern,
-        query.case_sensitive,
-        disable_rune_prefilter,
-    )?;
-    // Choose the representation once, outside the scan. ASCII needs no normalization.
-    let (start, end, score) = match (text.bytes(), text.runes()) {
-        (Some(bytes), _) => {
-            let mut query = query;
-            query.normalize = false;
-            exact_match_by(scheme, query, n, boundary, |i| char::from(bytes[i]))
+    // Pick the text representation and the byte scan direction once.
+    let (start, end, score) = if let Some(bytes) = text.bytes() {
+        if query.forward {
+            exact_bytes::<true>(scheme, query, bytes, boundary)
+        } else {
+            exact_bytes::<false>(scheme, query, bytes, boundary)
         }
-        (_, Some(runes)) => exact_match_by(scheme, query, n, boundary, |i| runes[i]),
-        _ => unreachable!("text is bytes or runes"),
+    } else {
+        let scope = ascii_fuzzy_index(
+            text,
+            query.pattern,
+            query.case_sensitive,
+            disable_rune_prefilter,
+        )?;
+        let offset = if query.forward {
+            scope.start
+        } else {
+            n - scope.end
+        };
+        let runes = text.runes().unwrap();
+        let get = |i| runes[i];
+        let fold = |i| query.fold(get(i));
+        // A bypassed rune prefilter returns a full-width scope, so we never
+        // jump when folding could hide a raw hit.
+        let head = || query.pattern[if query.forward { 0 } else { m - 1 }];
+        let find = |runes: &[char], head: char, from| {
+            if head.is_ascii() {
+                index_ascii_rune(runes, query.case_sensitive, head as u8, from)
+            } else {
+                index_rune(runes, head, from)
+            }
+        };
+        let first = offset + usize::from(query.forward && offset != 0);
+        let seek = n >= 64
+            && offset >= 16
+            && (first / 2 >= n - first || {
+                let lo = first + 1;
+                let hi = (lo + 8).min(n);
+                let sample = if query.forward {
+                    &runes[lo..hi]
+                } else {
+                    &runes[n - hi..n - lo]
+                };
+                find(sample, head(), 0).is_none()
+            });
+        if seek {
+            let head = head();
+            exact_match_by(scheme, query, n, boundary, get, fold, |i| {
+                if i == 0 {
+                    Some(first)
+                } else if query.forward {
+                    find(runes, head, i)
+                } else {
+                    let prefix = &runes[..n - i];
+                    let last = if head.is_ascii() {
+                        last_index_ascii_rune(prefix, query.case_sensitive, head as u8, 0)
+                    } else {
+                        last_index_rune(prefix, head, 0)
+                    };
+                    last.map(|at| n - 1 - at)
+                }
+            })
+        } else {
+            exact_match_by(scheme, query, n, boundary, get, fold, Some)
+        }
     }?;
     matched(start, end, score, None)
+}
+
+fn exact_bytes<const FORWARD: bool>(
+    scheme: &Scheme,
+    q: Query<'_>,
+    bytes: &[u8],
+    boundary: bool,
+) -> Option<(usize, usize, i32)> {
+    let query = Query {
+        forward: FORWARD,
+        ..q
+    };
+    let (n, m) = (bytes.len(), query.pattern.len());
+    if !query.pattern.iter().all(char::is_ascii) {
+        return None;
+    }
+    let head = query.pattern[if FORWARD { 0 } else { m - 1 }] as u8;
+    let find = |b, i| try_skip(&bytes[i..], query.case_sensitive, b).map(|at| i + at);
+    let next = |i| {
+        if FORWARD {
+            find(head, i)
+        } else {
+            try_skip_backwards(&bytes[..n - i], query.case_sensitive, head).map(|at| n - 1 - at)
+        }
+    };
+    let first = if m == 1 {
+        // One directional search already answers feasibility for a singleton.
+        next(0)?
+    } else {
+        let scope = fuzzy_index(
+            n,
+            query.pattern,
+            |c, i| find(c as u8, i),
+            |c, i| try_skip_backwards(&bytes[i..], query.case_sensitive, c as u8).map(|at| i + at),
+        )?;
+        // The forward scope includes the predecessor when there is one;
+        // zero is conservative if the first candidate is at byte one.
+        if FORWARD {
+            scope.start + usize::from(scope.start != 0)
+        } else {
+            n - scope.end
+        }
+    };
+    let get = |i| char::from(bytes[i]);
+    // Byte storage is ASCII only, so normalization and Unicode case mapping
+    // are unnecessary here, including during scoring.
+    let fold = |i: usize| {
+        let b = bytes[i];
+        char::from(if query.case_sensitive {
+            b
+        } else {
+            b.to_ascii_lowercase()
+        })
+    };
+    let seek = first / 2 >= n - first || {
+        let early = if n < 64 {
+            first < 4
+        } else {
+            m == 1 && first < 16
+        };
+        !early && {
+            // Frequent heads make repeated search calls costlier than
+            // stepping. Probe the neighborhood on the scanning side.
+            let lo = first + 1;
+            let hi = (lo + 8).min(n);
+            let sample = if FORWARD {
+                &bytes[lo..hi]
+            } else {
+                &bytes[n - hi..n - lo]
+            };
+            try_skip(sample, query.case_sensitive, head).is_none()
+        }
+    };
+    if seek {
+        exact_match_by(scheme, query, n, boundary, get, fold, |i| {
+            if i == 0 { Some(first) } else { next(i) }
+        })
+    } else {
+        exact_match_by(scheme, query, n, boundary, get, fold, Some)
+    }
 }
 
 #[inline]
@@ -598,6 +729,8 @@ fn exact_match_by(
     len: usize,
     boundary: bool,
     get: impl Fn(usize) -> char,
+    fold: impl Fn(usize) -> char,
+    next: impl Fn(usize) -> Option<usize>,
 ) -> Option<(usize, usize, i32)> {
     exact_scored(
         len,
@@ -606,11 +739,9 @@ fn exact_match_by(
         boundary,
         scheme.initial,
         scheme.white,
-        |i| query.fold(get(i)),
-        |i| {
-            let c = get(i);
-            (query.fold(c), scheme.class(c))
-        },
+        &fold,
+        next,
+        |i| (fold(i), scheme.class(get(i))),
         |i| scheme.class(get(i)),
         |prev, class| scheme.bonus(prev, class),
         |i| {

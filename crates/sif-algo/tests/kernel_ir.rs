@@ -79,6 +79,25 @@ fn rune_chunk_compares_all_lanes_together() {
     );
 }
 
+fn exact_without_candidates(text: &[u8]) -> Option<(usize, usize, i16)> {
+    kernels::scans::exact_scan(text.len(), 1, true, |i, _| text[i] == b'x', |_| None, |_| 8)
+}
+
+#[test]
+#[ignore = "rebuilds with LLVM IR; run with the pinned compiler"]
+fn exact_exhaustion_does_not_visit_the_skipped_text() {
+    // A no-hit search ends exact matching outright. Re-entering the old
+    // per-position loop would leave a load, control flow and indexing checks.
+    assert_ir!(
+        no_panic
+            & calls.len().eq(0)
+            & allocas.len().eq(0)
+            & branches.len().eq(0)
+            & instructions.len().le(4),
+        exact_without_candidates,
+    );
+}
+
 #[allow(clippy::too_many_arguments)]
 fn last_row(
     h: &mut [i16],

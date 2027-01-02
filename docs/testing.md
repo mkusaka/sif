@@ -130,9 +130,10 @@ and `count_runes`. Both orientations of the directional index and their
 hand-written equivalents must be branch-free. The eight-rune mask builder
 must also be branch-free and fit an IR size bound that rules out scalarized
 lane comparisons. The decoded field's ASCII check also has an IR size budget
-for the eight-lane OR reduction and its scalar tail. These are structural
-checks, not exact machine-instruction
-counts, and do not rely on unsafe in the library.
+for the eight-lane OR reduction and its scalar tail. An exhausted
+exact-candidate callback must not enter the scalar exact loop or load its text.
+These are structural checks, not exact machine-instruction counts, and do not
+rely on unsafe in the library.
 
 ## Profile assertions
 

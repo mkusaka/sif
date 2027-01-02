@@ -1161,14 +1161,204 @@ fn exact_restart_keeps_improving_overlaps_but_stops_at_the_boundary_threshold() 
         assert_eq!((m.start, m.end, m.score, pos), (2, 4, 53, None));
     }
     assert_eq!(
-        exact_scan(5, 2, true, |_, _| true, |i| [0, 8, 10, 10, 0][i]),
+        exact_scan(5, 2, true, |_, _| true, Some, |i| [0, 8, 10, 10, 0][i]),
         Some((1, 3, 8))
     );
     assert_eq!(
-        exact_scan(5, 2, false, |_, _| true, |i| [10, 8, 7, 0, 0][i]),
+        exact_scan(5, 2, false, |_, _| true, Some, |i| [10, 8, 7, 0, 0][i]),
         Some((1, 3, 8))
     );
-    assert_eq!(exact_scan(5, 2, true, |i, p| i == 4 && p == 0, |_| 0), None);
+    let hit = |i, p| i == 4 && p == 0;
+    assert_eq!(exact_scan(5, 2, true, hit, Some, |_| 0), None);
+    assert_eq!(exact_scan(5, 2, true, hit, |_| Some(4), |_| 0), None);
+}
+
+// Exact matching before the skip callback: check every position when no prefix
+// is pending. Keep its physical indexing, bonus update and restart independent.
+fn scalar_exact(scheme: &Scheme, q: Query<'_>, text: &Chars, boundary: bool) -> MatchResult {
+    use crate::kernels::scans::{boundary_score, calculate_score};
+
+    let (n, m) = (text.len(), q.pattern.len());
+    if m == 0 {
+        return matched(0, 0, 0, None);
+    }
+    if m > n {
+        return None;
+    }
+    ascii_fuzzy_index(text, q.pattern, q.case_sensitive, false)?;
+    let class = |i| scheme.class(text.get(i));
+    let bonus = |i| {
+        if i == 0 {
+            scheme.white
+        } else {
+            scheme.bonus(class(i - 1), class(i))
+        }
+    };
+    let (mut i, mut p, mut raw) = (0, 0, 0);
+    let (mut best, mut best_bonus) = (None, -1);
+    while i < n {
+        let (t, k) = if q.forward {
+            (i, p)
+        } else {
+            (n - 1 - i, m - 1 - p)
+        };
+        if q.fold(text.get(t)) == q.pattern[k]
+            && (!boundary
+                || (k != 0 || t == 0 || class(t - 1) <= Delimiter)
+                    && (k != m - 1 || t == n - 1 || class(t + 1) <= Delimiter))
+        {
+            if k == 0 {
+                raw = bonus(t);
+            }
+            p += 1;
+            if p == m {
+                if raw > best_bonus {
+                    (best, best_bonus) = (Some(i), raw);
+                }
+                if raw >= BONUS_BOUNDARY {
+                    break;
+                }
+                i -= p - 1;
+                (p, raw) = (0, 0);
+            }
+        } else {
+            i -= p;
+            (p, raw) = (0, 0);
+        }
+        i += 1;
+    }
+    let end = best? + 1;
+    let (s, e) = if q.forward {
+        (end - m, end)
+    } else {
+        (n - end, n - end + m)
+    };
+    let score = if boundary {
+        boundary_score(
+            m,
+            scheme.white,
+            best_bonus,
+            s != 0 && text.get(s - 1) == '_',
+            e != n && text.get(e) == '_',
+        )
+    } else {
+        calculate_score(
+            s,
+            e,
+            q.pattern,
+            false,
+            scheme.initial,
+            |i| (q.fold(text.get(i)), class(i)),
+            class,
+            |prev, c| scheme.bonus(prev, c),
+        )
+        .0
+    };
+    matched(s, e, score, None)
+}
+
+#[test]
+fn exact_rune_jump_gate_covers_non_ascii_fold_preimages() {
+    use sif_util::chars::to_chars;
+
+    let clean = to_chars("漢字");
+    for raw in (128..=0x10ffff).filter_map(char::from_u32) {
+        for case_sensitive in [true, false] {
+            for normalize in [true, false] {
+                let q = Query {
+                    case_sensitive,
+                    normalize,
+                    forward: true,
+                    pattern: &[],
+                    with_pos: false,
+                };
+                let folded = q.fold(raw);
+                if folded.is_ascii() {
+                    assert!(may_fold_to_ascii(raw), "{raw:?} folds to {folded:?}");
+                } else if folded != raw {
+                    assert!(
+                        !rune_prefilterable(&clean, &[folded], case_sensitive),
+                        "raw rune {raw:?} folds to jump-eligible {folded:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn exact_candidate_search_matches_the_scalar_loop() {
+    fn words(alphabet: &[char], max_len: usize) -> Vec<Vec<char>> {
+        let mut words = vec![Vec::new()];
+        let (mut start, mut end) = (0, 1);
+        for _ in 0..max_len {
+            for i in start..end {
+                for &c in alphabet {
+                    let mut w = words[i].clone();
+                    w.push(c);
+                    words.push(w);
+                }
+            }
+            (start, end) = (end, words.len());
+        }
+        words
+    }
+
+    let scheme = Scheme::default();
+    let check = |text: &Chars, inputs: &[Vec<char>]| {
+        for pattern in inputs {
+            for case_sensitive in [true, false] {
+                for normalize in [true, false] {
+                    let fold = Query {
+                        pattern: &[],
+                        case_sensitive,
+                        normalize,
+                        forward: true,
+                        with_pos: false,
+                    };
+                    let pattern: Vec<_> = pattern.iter().map(|&c| fold.fold(c)).collect();
+                    for forward in [true, false] {
+                        let query = Query {
+                            pattern: &pattern,
+                            forward,
+                            ..fold
+                        };
+                        for boundary in [true, false] {
+                            assert_eq!(
+                                exact_match(&scheme, query, text, boundary, false),
+                                scalar_exact(&scheme, query, text, boundary),
+                                "{pattern:?} {case_sensitive} {normalize} {forward} {boundary}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    };
+    let inputs = words(&['a', 'A', 'b', 'é', 'É', 'カ', '_'], 2);
+    for runes in words(&['a', 'A', 'b', 'é', 'É', 'カ', '/', '_'], 4) {
+        check(
+            &sif_util::chars::to_chars(runes.iter().collect::<String>()),
+            &inputs,
+        );
+    }
+    // Exercise the accelerated adapters beyond the short-line cutover, at
+    // every alignment of the forward and backward rune chunks.
+    let inputs = words(&['a', 'b', 'é', 'カ'], 3);
+    for offset in 0..8 {
+        for prefix in ["x", "漢", "K", "á"] {
+            let before = prefix.repeat(128 + offset);
+            let after = prefix.repeat(128);
+            for middle in ["xaAa/ab_", "カé_カÉ/a", "aaba_aaab", "aAba_aa"] {
+                for (left, right) in [(&*before, &*after), (&*before, ""), ("", &*after)] {
+                    check(
+                        &sif_util::chars::to_chars(format!("{left}{middle}{right}")),
+                        &inputs,
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[test]

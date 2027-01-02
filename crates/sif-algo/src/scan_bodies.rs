@@ -390,17 +390,21 @@ verified_kernel! {
     #[inline]
     fn exact_scan(
         n: usize, m: usize, forward: bool, hit: impl Fn(usize, usize) -> bool,
-        bonus_at: impl Fn(usize) -> i16
+        next: impl Fn(usize) -> Option<usize>, bonus_at: impl Fn(usize) -> i16
     ) -> [found: Option<(usize, usize, i16)>]
-    ghost [r: spec_fn(int, int) -> bool, raw: spec_fn(usize) -> i16, dir: spec_fn(int, int) -> bool, gain: spec_fn(int) -> i16]
+    ghost [r: spec_fn(int, int) -> bool, raw: spec_fn(usize) -> i16, dir: spec_fn(int, int) -> bool,
+        heads: spec_fn(int, int) -> bool, gain: spec_fn(int) -> i16]
     requires [
         0 < m <= n,
         dir =~= oriented(r, n as int, m as int, forward),
+        forall |j: int| 0 <= j < n && #[trigger] dir(j, 0) ==> heads(j, 0),
         gain =~= candidate_bonus(raw, n as int, m as int, forward),
         forall |t: usize, p: usize| t < n && p < m ==> hit.requires((t,p)),
         forall |t: usize, p: usize, b: bool| t < n && p < m && #[trigger] hit.ensures((t,p), b)
             ==> b == r(t as int, p as int),
-        forall |i: usize| i < n ==> bonus_at.requires((i,)),
+        forall |i: usize| i < n ==> next.requires((i,)) && bonus_at.requires((i,)),
+        forall |i: usize, at: Option<usize>| i < n && #[trigger] next.ensures((i,), at)
+            ==> skip_head(heads, n, i, at),
         forall |i: usize, b: i16| i < n && #[trigger] bonus_at.ensures((i,), b) ==> b == raw(i) && 0 <= b <= MAX_BONUS,
     ]
     ensures [
@@ -419,11 +423,14 @@ verified_kernel! {
         scan_while!([i < n] invariant [
             0 < m <= n, p < m, p <= i <= n,
             dir =~= oriented(r, n as int, m as int, forward),
+            forall |j: int| 0 <= j < n && #[trigger] dir(j, 0) ==> heads(j, 0),
             gain =~= candidate_bonus(raw, n as int, m as int, forward),
             forall |t: usize, q: usize| t < n && q < m ==> hit.requires((t,q)),
             forall |t: usize, q: usize, b: bool| t < n && q < m && #[trigger] hit.ensures((t,q), b)
                 ==> b == r(t as int, q as int),
-            forall |t: usize| t < n ==> bonus_at.requires((t,)),
+            forall |t: usize| t < n ==> next.requires((t,)) && bonus_at.requires((t,)),
+            forall |t: usize, at: Option<usize>| t < n && #[trigger] next.ensures((t,), at)
+                ==> skip_head(heads, n, t, at),
             forall |t: usize, b: i16| t < n && #[trigger] bonus_at.ensures((t,), b) ==> b == raw(t) && 0 <= b <= MAX_BONUS,
             forall |q: int| 0 <= q < p ==> #[trigger] dir(i - p + q, q),
             forward && p != 0 ==> bonus == gain(i - p) && 0 <= bonus <= MAX_BONUS,
@@ -445,6 +452,20 @@ verified_kernel! {
                 exact_selection(dir, gain, n as int, m as int, best.unwrap(), best_bonus),
             best.is_none() ==> exact_log(dir, n as int, m as int, n as int).len() == 0,
         ] decreases [n - (i - p), n - i] {
+            // Only skip between candidates; never interrupt a pending prefix.
+            if p == 0 {
+                let candidate = next(i);
+                kernel_proof! {
+                    assert(skip_head(heads, n, i, candidate));
+                    let end = candidate.unwrap_or(n);
+                    assert forall |j: int| i <= j < end implies !(#[trigger] dir(j, 0)) by {
+                        assert(!heads(j, 0));
+                    }
+                    log_without_head(dir, n as int, m as int, i as int, end as int);
+                }
+                let Some(at) = candidate else { break };
+                i = at;
+            }
             let t = index_at(i, n, forward);
             let pi = index_at(p, m, forward);
             if hit(t, pi) {
@@ -749,8 +770,8 @@ verified_kernel! {
     #[inline]
     fn exact_scored generics [C: Copy](
         n: usize, pattern: &[char], forward: bool, boundary: bool, initial: C, white: i16,
-        fold: impl Fn(usize) -> char, read: impl Fn(usize) -> (char, C),
-        class_at: impl Fn(usize) -> C, bonus: impl Fn(C, C) -> i16,
+        fold: impl Fn(usize) -> char, next: impl Fn(usize) -> Option<usize>,
+        read: impl Fn(usize) -> (char, C), class_at: impl Fn(usize) -> C, bonus: impl Fn(C, C) -> i16,
         bonus_at: impl Fn(usize) -> i16, separator: impl Fn(usize) -> bool, underscore: impl Fn(usize) -> bool
     ) -> [result: Option<(usize, usize, i32)>]
     ghost [folded: spec_fn(usize) -> char, kind: spec_fn(usize) -> C, bonuses: spec_fn(C, C) -> i16,
@@ -761,6 +782,9 @@ verified_kernel! {
         26 * pattern.len() as int + 20 <= i32::MAX,
         r =~= rune_relation(pattern@, folded),
         accept =~= exact_relation(r, sep, n as int, pattern.len() as int, boundary),
+        forall |i: usize| i < n ==> next.requires((i,)),
+        forall |i: usize, at: Option<usize>| i < n && #[trigger] next.ensures((i,), at)
+            ==> skip_head(oriented(r, n as int, pattern.len() as int, forward), n, i, at),
         forall |i: usize| i < n ==> fold.requires((i,)) && read.requires((i,)) && class_at.requires((i,)),
         forall |i: usize, c: char| i < n && #[trigger] fold.ensures((i,), c) ==> c == folded(i),
         forall |i: usize, value: (char, C)| i < n && #[trigger] read.ensures((i,), value)
@@ -797,9 +821,16 @@ verified_kernel! {
             requires [t < n, p < m] ensures [ok == accept(t as int, p as int)] {
                 fold(t) == pattern[p] && (!boundary || scan_call!(boundary_ok(n, m, t, p, &separator) ghost [Ghost(|i: usize| sep(i))]))
             });
-        let (s, e, raw) = scan_call!(exact_scan(n, m, forward, hit, bonus_at)
+        kernel_proof! {
+            let dir = oriented(accept, n as int, m as int, forward);
+            let heads = oriented(r, n as int, m as int, forward);
+            assert forall |j: int| 0 <= j < n && #[trigger] dir(j, 0) implies heads(j, 0) by {
+                assert(accept(if forward { j } else { n - 1 - j }, if forward { 0 } else { m - 1 }));
+            }
+        }
+        let (s, e, raw) = scan_call!(exact_scan(n, m, forward, hit, next, bonus_at)
             ghost [Ghost(accept), Ghost(exact_bonus), Ghost(oriented(accept, n as int, m as int, forward)),
-            Ghost(candidate_bonus(exact_bonus, n as int, m as int, forward))])?;
+            Ghost(oriented(r, n as int, m as int, forward)), Ghost(candidate_bonus(exact_bonus, n as int, m as int, forward))])?;
         kernel_proof! {
             assert forall |p: int| 0 <= p < m implies #[trigger] r(s as int + p, p) by {
                 assert(accept(s as int + p, p));

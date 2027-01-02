@@ -945,3 +945,68 @@ sub-percent differences on these controls as unresolved on the shared host.
 
 See [field splitting proofs](../verification/terminal.md) and
 [decode proofs](../verification/pglyph.md).
+
+## Round five: exact candidate jumps
+
+Exact matching keeps its subsequence feasibility test for multi-rune queries.
+When no prefix is pending, the jumping path advances to the next possible
+head instead of stepping through misses. ASCII uses
+`memchr`/`memchr2` and their reverse forms, and seed the jump from the
+already-computed feasibility scope. A one-byte pattern needs only a directional
+head search to establish feasibility. The ASCII loops specialize by direction
+and fold bytes directly. A small lookahead prefers scalar stepping for dense
+heads unless the initial jump already covers most of the line. On decoded
+lines the jump is restricted to long lines whose fold-safe prefilter already
+found a distant first candidate; the lookahead and subsequent jumps reuse the
+eight-rune chunk searches.
+
+The instruction series compares against `c303238` on Apple Silicon with Rust
+1.101.0, `--threads=1`, and output discarded. The [full table](exact-scan-results.md)
+includes both directions, every workload, and the rejected experiments. Run a
+corpus at a time to keep repetitions bounded:
+
+```sh
+python3 benches/exact-scan.py "$BASE" "$SIF" --corpus long --rounds 7
+python3 benches/exact-scan.py "$BASE" "$SIF" --corpus dense --rounds 7
+```
+
+| Corpus / query / direction | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| Short paths / `'main` / forward | 226,918,758 | 190,819,023 | -15.91% |
+| Accents and kana / `'main` / forward | 435,045,477 | 412,520,019 | -5.18% |
+| 800-byte ASCII / `'main` / forward | 542,164,224 | 148,547,553 | -72.60% |
+| 800-byte ASCII / `'main` / backward | 158,233,466 | 156,926,339 | -0.83% |
+| 800-byte ASCII / `'aaab` / forward | 126,363,446 | 124,687,300 | -1.33% |
+| 800-rune mixed / `'日本` / forward | 4,455,243,792 | 3,916,147,552 | -12.10% |
+| 800-rune dense CJK / `'漢字` / forward | 4,555,544,105 | 4,594,786,099 | +0.86% |
+
+No final workload exceeded 1% more retired instructions across 124
+corpus/query/direction combinations. The largest increase was the dense CJK
+row above; the largest reduction was 85.40% on `dense-offset` / `'ea` backward.
+
+Eager byte/rune searches saved work on sparse heads but regressed repeated
+hits. Gating on length and distance alone did not fix regressions in the
+scalar byte loop. Seeding and sampling helped discriminate sparse heads from
+dense ones, but direction specialization and direct byte folding were needed
+for the scalar path. Removing the multi-rune byte prefilter cut some setup
+cost, but raised the forward long `'aaab` case from 131M to 7,647M instructions:
+a missing `b` otherwise rejects the record before trying repeated `a` heads.
+A distant first rune on its own also proved insufficient: dense CJK after a
+miss run needed the same neighborhood check as the byte path.
+
+A rarest-character anchor was not implemented: its frequency ranking and
+candidate translation would add per-record setup, and rejecting by an interior
+character would need a different skip contract. `memmem` or slice comparison
+was not implemented: the byte text and scalar pattern do not have the same
+representation, and byte comparison alone does not cover case-insensitive or
+normalized matching. For the short patterns measured here the useful change
+was avoiding misses, not widening the verification of each surviving prefix.
+
+The skip intervals advance monotonically in scan order. Fixed-width lookahead
+does not change the worst case of O(text length × pattern length) or the
+constant extra search space. Overlaps, threshold exits and exact scores use
+[the same selection proof](../verification/scans.md). Assembly from the two
+baseline targets (command above) shows `pcmpeqd`/`pmovmskb` on x86-64 and
+`cmeq.4s` with lane narrowing on AArch64 in the decoded candidate searches.
+The exact-scan IR assertion additionally checks that an exhausted callback
+eliminates the scalar scan entirely.
