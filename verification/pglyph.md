@@ -9,7 +9,7 @@ iterator contracts.
 | Production path | Checked by Verus |
 | --- | --- |
 | `ascii_prefix` | Exactly the maximal ASCII prefix. Each SWAR high bit corresponds to its input byte, and the first set bit picks the first non-ASCII lane. The scalar tail completes the same predicate. |
-| `decode_runes`, `append_widened` | The result is the Go decode of the entire input, including one U+FFFD per malformed byte. The ASCII block appends the exact byte-to-char widenings in order. The flags give the existence of a bitmap hit and of a malformed start. A literal, well-formed U+FFFD does not set the malformed flag. |
+| `decode_runes`, `append_widened` | The result is the Go decode of the entire input, including one U+FFFD per malformed byte. The ASCII block appends the exact byte-to-char widenings in order. The flags still give the existence of a bitmap hit and of a malformed start: an earlier hit or a zero bitmap region makes another lookup unnecessary, and a one-byte step from a non-ASCII start is always malformed. A well-formed U+FFFD does not set the flag. |
 | `runes_are_ascii` | The reduction and its scalar tail accept exactly slices in which every scalar fits ASCII. This preserves the byte representation when selecting a field from an otherwise decoded record. |
 | `view_get`, `view_len`, `widen_runes`, `prefix_slice`, `decoded_byte_prefix`, `prepend_runes`, `prepend_bytes` | Index and length use the same mathematical rune sequence. Widening preserves that sequence. A byte prefix at a decoded offset represents exactly the requested rune prefix, including on malformed input. A valid UTF-8 prefix prepended to arbitrary bytes contributes exactly its own runes and cannot change the decoding of the old bytes. The raw and cached-rune branches use these kernels. |
 | `resize_scratch` | Both typed workspaces obey the strict-fit budgeting rule; a rejected index request leaves the full budget to the rune request. Live prefixes survive resize and all newly exposed entries are zero. This is a logical element budget, not a claim about the allocator's physical capacity. |
@@ -58,7 +58,9 @@ iterator contracts.
   retain their prior API requirements. The malformed slice branch receives
   the old bytes and an end bounded by the paired rune cache; decode and the
   prepend/prefix kernels establish the sequence relation. The fold bitmap
-  starts above ASCII and ends below `u32::MAX`, and two allocated slices have a
+  starts above ASCII and ends below `u32::MAX`. Const evaluation checks the
+  bitmap base alignment and all zero bytes covering `[U+3000, U+A000)` in
+  the actual table passed to the decoder. Two allocated slices have a
   combined length no greater than `usize::MAX`. Vec/Box allocation failure,
   Arc ownership and atomic cache freshness are outside the Verus model.
 - `esc_sequence` starts on ESC after `get_char` dispatches. A successful tty
@@ -73,6 +75,15 @@ iterator contracts.
   caller-supplied geometry or replace the existing tab calculation.
 
 ## Falsification and code generation
+
+The field and decode follow-up rejected dropping an ASCII reduction lane,
+excluding a foldable block from the bitmap lookup, and dropping the malformed
+flag update. Separate mutations of the rune splitter rejected the wrong AWK
+whitespace, a repeated mask lane, the wrong in-chunk offset, inverted
+whitespace skipping, and omission of the final literal field. There are no
+new trusted declarations. The decoder's test oracle is the previous scalar
+loop; it compares exact scalars and both flags over short byte strings and
+boundary cases. See [the instruction counts](../docs/performance.md#decoded-fields-and-record-building).
 
 Temporary mutations rejected by Verus (all reverted): change the first ASCII
 lane or invert the lowercase stride guard; start a regional indicator in the

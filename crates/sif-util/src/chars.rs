@@ -234,6 +234,17 @@ static FOLDABLE: [u8; FOLD_BYTES] = {
     bits
 };
 
+// The decoder bypasses the bitmap in this interval. Check the actual table,
+// not a second copy of its ranges.
+const _: () = {
+    assert!(FOLD_LO % 8 == 0);
+    let mut i = ((0x3000 - FOLD_LO) / 8) as usize;
+    while i < ((0xa000 - FOLD_LO) / 8) as usize {
+        assert!(FOLDABLE[i] == 0);
+        i += 1;
+    }
+};
+
 pub fn may_fold_to_ascii(r: char) -> bool {
     bitmap_contains(&FOLDABLE, FOLD_LO, r as u32)
 }
@@ -1720,6 +1731,62 @@ mod tests {
             let i = rng(bytes.len());
             bytes[i] |= 0x80;
             check(&bytes, false);
+        }
+    }
+
+    // The pre-optimization loop is an oracle for the fold and invalid flags,
+    // as well as the scalars and malformed-byte advancement.
+    fn previous_decode(bytes: &[u8]) -> (Vec<char>, bool, bool) {
+        use crate::kernels::{append_widened, ascii_prefix, decode_scalar};
+        let mut out = Vec::with_capacity(count_runes(bytes));
+        let (mut fold, mut invalid) = (false, false);
+        let mut rest = bytes;
+        while let Some(&first) = rest.first() {
+            if first.is_ascii() {
+                let (ascii, tail) = rest.split_at(ascii_prefix(rest));
+                append_widened(&mut out, ascii);
+                rest = tail;
+            } else {
+                let (ch, n) = decode_scalar(rest);
+                fold |= may_fold_to_ascii(ch);
+                invalid |= ch == '\u{fffd}' && n == 1;
+                out.push(ch);
+                rest = &rest[n..];
+            }
+        }
+        (out, fold, invalid)
+    }
+
+    #[test]
+    fn decoding_and_fold_hint_match_the_previous_loop() {
+        let alphabet = [
+            b' ', b'a', 0x80, 0x83, 0x9f, 0xa0, 0xbf, 0xc3, 0xe2, 0xe3, 0xe9, 0xea, 0xed, 0xef,
+            0xff,
+        ];
+        let check = |bytes: &[u8]| {
+            assert_eq!(
+                decode_runes(bytes, &FOLDABLE, FOLD_LO),
+                previous_decode(bytes),
+                "{bytes:x?}"
+            )
+        };
+        for len in 0..=4 {
+            for mut code in 0..alphabet.len().pow(len) {
+                let mut bytes = [0; 4];
+                for b in &mut bytes[..len as usize] {
+                    *b = alphabet[code % alphabet.len()];
+                    code /= alphabet.len();
+                }
+                check(&bytes[..len as usize]);
+            }
+        }
+        for text in [
+            "é東京\u{fffd}",
+            "東京Ａａ",
+            "かなéASCII",
+            "abc\u{2fff}\u{3000}\u{9fff}\u{a000}",
+        ] {
+            check(text.repeat(17).as_bytes());
         }
     }
 

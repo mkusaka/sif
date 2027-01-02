@@ -860,3 +860,88 @@ control-dense input: the shift-only pilot went from 393.45M to 440.04M, and
 still took 421.48M after removing the duplicate dispatch. The minimum
 reduction avoids those per-byte tests on ordinary blocks. The final
 shift-only fixture is the closest to the 1% regression limit (+0.95%).
+
+### Decoded fields and record building
+
+- `--nth`: AWK and one-scalar literals split decoded records in eight-rune
+  chunks and locate the first separator only in a matching chunk. For longer
+  literals, `memmem` searches one UTF-8 encoding and the tokenizer counts
+  scalars at match ends to recover rune spans. Both paths copy only selected
+  spans, preserving byte storage for ASCII-only fields. Regex and malformed
+  literal needles retain the encoded path. Byte-backed records no longer
+  validate known ASCII as UTF-8 before tokenizing. `Chars` remains 32 bytes on
+  64-bit targets; no record retains an extra UTF-8 copy or a shared rune
+  allocation. The temporary field table on decoded records uses two `usize`s
+  per field, not a `Chars` per field. Worst-case splitting is still linear.
+- `--with-nth`: reuse the token vector and template output. For AWK and valid
+  literal needles, field decoding supplies the malformed-byte information
+  without a separate whole-record validity scan. A byte regex reuses one
+  whole-record validity decision. Standalone short ASCII records now need
+  three allocations instead of five; the retained input can be shared in
+  reader batches. Capacities persist across records, including ANSI rebuilds.
+- Decode: once any rune may fold to ASCII, stop consulting the fold bitmap.
+  Before that, skip the bitmap for U+3000 through U+9FFF, a zero region checked
+  against the actual table at compile time. A one-byte decode from a non-ASCII
+  start already implies malformed input, so no replacement-rune comparison is
+  needed. The allocation estimate and retained rune storage are unchanged.
+
+An initial multi-scalar splitter that validated each encoded field and used a
+scalar ASCII test regressed the long adversarial case from 646.67M to 708.11M
+instructions (+9.50%, 20k rows). It was not retained. The splitter now counts
+through the known `str` and uses the chunked ASCII reduction; see the `multi`
+rows below. SSE2 uses `pcmpeqd`/`pmovmskb` for separator masks and `por` for
+ASCII reduction. NEON uses `cmeq.4s` and `orr`, respectively. The decode change
+removes work from the existing scalar loop rather than changing UTF-8 dispatch.
+
+Apple Silicon, Rust 1.101.0, baseline `ea47879`. Each pair is the median before
+and after in millions of retired instructions including ingestion, matching,
+output to `/dev/null` and kernel work. The workload driver uses `/usr/bin/time -l`
+and `--threads=1`. There are 100k short paths, mixed accent/kana, or CJK records
+per short corpus and 50k 800-scalar records per long corpus. The frequent query is
+`main`, `かな` or `日本`, as appropriate; `'rareq` hits one record in 101, `zzzz`
+misses, and the adversarial query `aaab` misses a field filled with `a`s. `nth`
+uses a tab literal, `awk` the default delimiter, `multi` a `::` literal, and
+`with-nth` the tab-delimited template `{2} {1}`.
+
+```sh
+python3 benches/field-instructions.py "$BASE" "$SIF" target/fields --rounds 5
+```
+
+| Mode | Corpus | Frequent hit | Rare hit | Miss |
+| --- | --- | ---: | ---: | ---: |
+| plain | paths | 376.96 → 375.35 | 98.16 → 98.19 | 55.32 → 55.89 |
+| plain | mixed | 489.86 → 479.35 | 462.74 → 453.00 | 317.29 → 306.94 |
+| plain | CJK | 673.64 → 665.53 | 343.67 → 334.73 | 335.32 → 327.54 |
+| plain | long | 255.80 → 252.00 | 138.16 → 139.30 | 125.41 → 124.09 |
+| plain | adversarial | — | — | 437.45 → 436.69 |
+| nth | paths | 437.58 → 419.90 | 264.96 → 246.75 | 260.15 → 240.98 |
+| nth | mixed | 1,385.84 → 647.21 | 1,228.36 → 488.37 | 1,179.91 → 438.24 |
+| nth | CJK | 1,695.41 → 724.49 | 1,478.48 → 509.40 | 1,478.67 → 511.48 |
+| nth | long | 379.03 → 347.51 | 262.94 → 233.13 | 249.29 → 219.66 |
+| nth | adversarial | — | — | 1,593.32 → 665.32 |
+| awk | paths | 437.55 → 418.69 | 266.69 → 247.99 | 262.78 → 245.11 |
+| awk | mixed | 1,182.30 → 646.23 | 1,023.23 → 488.67 | 971.39 → 437.46 |
+| awk | CJK | 1,388.84 → 725.69 | 1,165.99 → 511.31 | 1,163.59 → 506.94 |
+| awk | long | 666.80 → 639.21 | 557.04 → 528.44 | 543.60 → 513.76 |
+| awk | adversarial | — | — | 1,838.43 → 695.47 |
+| multi | paths | 454.43 → 433.34 | 281.35 → 262.31 | 277.30 → 259.49 |
+| multi | mixed | 1,416.88 → 923.48 | 1,255.52 → 761.26 | 1,206.75 → 708.79 |
+| multi | CJK | 1,723.85 → 1,070.42 | 1,491.39 → 849.35 | 1,496.35 → 851.22 |
+| multi | long | 399.33 → 374.02 | 287.81 → 259.08 | 274.30 → 245.44 |
+| multi | adversarial | — | — | 1,629.97 → 1,582.02 |
+| with-nth | paths | 745.47 → 676.52 | 307.89 → 239.68 | 297.17 → 229.23 |
+| with-nth | mixed | 1,309.77 → 1,082.62 | 1,336.17 → 1,109.93 | 1,204.12 → 979.34 |
+| with-nth | CJK | 1,842.67 → 1,523.75 | 1,518.20 → 1,200.14 | 1,508.59 → 1,191.90 |
+| with-nth | long | 424.04 → 384.04 | 338.98 → 289.80 | 323.22 → 275.98 |
+| with-nth | adversarial | — | — | 790.35 → 702.80 |
+
+The plain ASCII controls do not enter the changed field or decode kernels.
+Plain and `with-nth` used seven trials; the field scans used five. The plain
+path miss initially read +1.02%; a 19-trial repeat gave 56.41M → 55.64M.
+In that repeat plain long rare/miss read +1.12%/+3.08% (141.55M → 143.13M and
+122.91M → 126.69M). At four times the input size, 11-trial medians were
+476.12M → 474.06M and 430.75M → 428.31M; neither increase repeated. Treat
+sub-percent differences on these controls as unresolved on the shared host.
+
+See [field splitting proofs](../verification/terminal.md) and
+[decode proofs](../verification/pglyph.md).

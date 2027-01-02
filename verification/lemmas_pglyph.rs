@@ -694,6 +694,26 @@ pub open spec fn fold_bit(bits: Seq<u8>, base: u32, c: char) -> bool {
         && bits[offset / 8] & (1u8 << (offset % 8) as u8) != 0
 }
 
+pub open spec fn foldless_cjk(bits: Seq<u8>, base: u32) -> bool {
+    forall|i: int| 0 <= i < bits.len() && 0x3000 <= base + i * 8 < 0xa000 ==> #[trigger] bits[i] == 0
+}
+
+pub proof fn cjk_cannot_fold(bits: Seq<u8>, base: u32, ch: char)
+    requires base % 8 == 0, foldless_cjk(bits, base), 0x3000 <= (ch as int) < 0xa000,
+    ensures !fold_bit(bits, base, ch),
+{
+    let off = ch as int - base;
+    if 0 <= off < bits.len() * 8 {
+        vstd::arithmetic::div_mod::lemma_fundamental_div_mod(off, 8);
+        vstd::arithmetic::div_mod::lemma_fundamental_div_mod(base as int, 8);
+        assert(0x3000 <= base + (off / 8) * 8 < 0xa000);
+        assert(bits[off / 8] == 0);
+        let shift = (off % 8) as u8;
+        let mask = 1u8 << shift;
+        assert(0u8 & mask == 0) by (bit_vector);
+    }
+}
+
 pub open spec fn fold_present(bits: Seq<u8>, base: u32, runes: Seq<char>) -> bool {
     exists|i: int| 0 <= i < runes.len() && fold_bit(bits, base, #[trigger] runes[i])
 }

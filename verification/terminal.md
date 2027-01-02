@@ -342,6 +342,14 @@ SGR transitions, stripping and span ordering are checked in [view](pview.md). Th
 
 ### `crates/sif-core/src/tokenizer.rs`
 
+The decoded AWK and single-scalar literal paths pass rune spans to the existing
+field-range selector. Multi-scalar literals use the verified offset splitter
+and `memmem` on one encoding; the sink counts scalars between adjacent match
+ends. Valid UTF-8 needles cannot match across scalar boundaries, which is the
+adapter's slicing condition. Regex and raw byte needles retain the encoded
+path. The ordinary parity test checks both storage modes, malformed input,
+selected text and prefixes, and the resulting scores, offsets and positions.
+
 Regex/Unicode origin mapping and empty-literal decode are outside the byte partition theorem. Range parsing and printing are covered by [the options proofs](popts.md). `push_field` and `next_end` are reviewed adapters. The [view field theorem](pview.md) connects join and append to the exact slices used by transform; the `Chars` ownership adapter remains unchecked.
 
 - `is_full`, `is_awk`, `regex_matches`, `tokenize`

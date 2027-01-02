@@ -500,7 +500,8 @@ verified_kernel! {
     /// Decode exactly one replacement scalar per invalid byte.
     #[inline]
     fn decode_runes(bytes: &[u8], bits: &[u8], base: u32) -> [decoded: (Vec<char>, bool, bool)]
-    requires [128 <= base, base as int + bits.len() * 8 <= 0x1_0000_0000int]
+    requires [128 <= base, base as int + bits.len() * 8 <= 0x1_0000_0000int,
+        base % 8 == 0, crate::lemmas_pglyph::foldless_cjk(bits@, base)]
     ensures [
         decoded.0@ == crate::lemmas_pglyph::go_scalars(bytes@),
         decoded.1 == crate::lemmas_pglyph::fold_present(bits@, base, decoded.0@),
@@ -512,6 +513,7 @@ verified_kernel! {
         let mut rest = bytes;
         kernel_while!([!rest.is_empty()] invariant [
             128 <= base, base as int + bits.len() * 8 <= 0x1_0000_0000int,
+            base % 8 == 0, crate::lemmas_pglyph::foldless_cjk(bits@, base),
             runes@.len() + rest.len() <= bytes.len(),
             crate::lemmas_pglyph::go_scalars(bytes@) == runes@ + crate::lemmas_pglyph::go_scalars(rest@),
             fold == crate::lemmas_pglyph::fold_present(bits@, base, runes@),
@@ -534,12 +536,18 @@ verified_kernel! {
                 } else {
                     let (ch, n) = super::decode_scalar(rest);
                     let tail = &rest[n..];
-                    fold |= super::bitmap_contains(bits, base, ch as u32);
-                    invalid |= ch == '\u{fffd}' && n == 1;
+                    let cp = ch as u32;
+                    if !fold && !(0x3000..0xa000).contains(&cp) {
+                        fold = super::bitmap_contains(bits, base, cp);
+                    }
+                    invalid |= n == 1;
                     runes.push(ch);
                     kernel_proof! {
                         use crate::lemmas_pglyph::*;
+                        if 0x3000 <= cp < 0xa000 { cjk_cannot_fold(bits@, base, ch); }
                         single_invalid_byte(rest@);
+                        crate::lemmas_ptext::utf8_prefix(rest@);
+                        assert(n == 1 ==> !vstd::utf8::valid_first_scalar(rest@));
                         fold_present_single(bits@, base, ch);
                         fold_present_append(bits@, base, prefix, seq![ch]);
                         assert(prefix.push(ch) =~= prefix + seq![ch]);

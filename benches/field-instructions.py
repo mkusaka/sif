@@ -13,8 +13,8 @@ CORPORA = {
     "paths": ("src/module/component", "main.test.rs", "main", 100_000),
     "mixed": ("src/módulo/コンポーネント", "caféかな試験.rs", "かな", 100_000),
     "cjk": ("東京都港区/日本語の文書", "日本語検索対象のファイル", "日本", 100_000),
-    "long": ("path", "main" + "a" * 770, "main", 20_000),
-    "adversarial": ("界", "a" * 790, None, 20_000),
+    "long": ("path", "main", "main", 50_000),
+    "adversarial": ("界", "", None, 50_000),
 }
 
 
@@ -38,9 +38,13 @@ def main():
             path = args.directory / f"{mode}-{corpus}"
             with path.open("w", encoding="utf-8") as out:
                 for i in range(rows):
-                    rare = " rareq" if i % 101 == 0 and common else ""
+                    rare = "rareq" if i % 101 == 0 and common else ""
                     # Keep the rare marker within the searched AWK field.
-                    out.write(f"{prefix}/{i}{sep}{field}{rare.strip()}{sep}tail\n")
+                    row = f"{prefix}/{i}{sep}{field}"
+                    suffix = f"{rare}{sep}tail"
+                    if corpus in ("long", "adversarial"):
+                        row += "a" * (800 - len(row) - len(suffix))
+                    out.write(row + suffix + "\n")
             queries = (("frequent", common), ("rare", "'rareq"), ("miss", "zzzz")) if common else (("adversarial", "aaab"),)
             for label, query in queries:
                 counts = [[], []]
