@@ -183,6 +183,10 @@ fn shell_words_handles_operators_and_unclosed_quotes() {
             r#"sh 'a(b' "c)d" `printf(x)`"#,
             &["sh", "a(b", "c)d", "`printf(x)`"][..],
         ),
+        (
+            r#"sh 'a"b' "c'd" $(d"e'f)"#,
+            &["sh", "a\"b", "c'd", "$(d\"e'f)"][..],
+        ),
         ("sh | unused", &["sh"][..]),
     ] {
         assert_eq!(shell_words(text).unwrap(), expected);
