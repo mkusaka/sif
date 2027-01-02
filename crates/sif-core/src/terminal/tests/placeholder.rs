@@ -217,6 +217,15 @@ fn replace_placeholder() {
         "echo {{.O}}foo{{.I}}bar baz{{.O}}",
     );
     check(
+        "echo {q:2} {q:s2} {q:-1} {q:9} {q:0}",
+        false,
+        Delimiter::Literal(b":".to_vec()),
+        false,
+        "  α forest  lake ",
+        &empty,
+        "echo 'forest' 'forest  ' 'lake' '' {q:0}",
+    );
+    check(
         "echo {} {q}",
         true,
         Delimiter::Awk,

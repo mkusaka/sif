@@ -1,3 +1,6 @@
+#[cfg(test)]
+mod tests;
+
 use std::sync::Arc;
 
 use regex::bytes::Regex;
@@ -251,6 +254,7 @@ pub fn join_tokens(tokens: &[Token]) -> Vec<u8> {
 
 pub fn transform(tokens: &[Token], with_nth: &[Range]) -> Vec<Token> {
     let n = tokens.len() as i64;
+    // All calls to ordinal are for explicit (nonzero) ordinals.
     let ordinal = |i| if i < 0 { i + n + 1 } else { i };
     with_nth
         .iter()
@@ -267,11 +271,7 @@ pub fn transform(tokens: &[Token], with_nth: &[Range]) -> Vec<Token> {
             };
             let begin = start.max(1) - 1;
             let end = end.min(n);
-            let parts = if begin < end {
-                &tokens[begin as usize..end as usize]
-            } else {
-                &[]
-            };
+            let parts = tokens.get(begin as usize..end as usize).unwrap_or(&[]);
             let text = match parts {
                 [part] if !r.is_full() => Arc::clone(&part.text),
                 _ => Arc::new(to_chars(join_tokens(parts))),

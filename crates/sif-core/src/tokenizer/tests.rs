@@ -1,0 +1,40 @@
+use super::*;
+
+#[test]
+fn transform_preserves_field_prefixes_and_open_range_order() {
+    let tokens = tokenize("  α β g ".as_bytes(), &Delimiter::Awk);
+    for (expression, text, prefix) in [
+        ("2", "β ", 4),
+        ("-1", "g ", 6),
+        ("-2..", "β g ", 4),
+        ("3..2", "", 6),
+        ("-8..-5", "", 2),
+        ("-8", "", 2),
+        ("..", "α β g ", 2),
+    ] {
+        let [field] = transform(&tokens, &[parse_range(expression).unwrap()])
+            .try_into()
+            .unwrap();
+        assert_eq!(field.text.to_str(), text, "{expression}");
+        assert_eq!(field.prefix_length, prefix, "{expression}");
+    }
+}
+
+#[test]
+fn selecting_one_field_reuses_it_but_full_range_rebuilds_text() {
+    // Go copies one selected Chars (including its index). The full range
+    // retokenizes the joined text even if there is only one input token.
+    let mut text = to_chars("sole");
+    text.index = 7;
+    let token = Token {
+        text: Arc::new(text),
+        prefix_length: 2,
+    };
+    let fields = transform(&[token], &[Range::new(1, 1), Range::default()]);
+    assert_eq!(fields[0].text.index, 7);
+    assert_eq!(fields[1].text.index, 0);
+    for field in fields {
+        assert_eq!(field.text.to_str(), "sole");
+        assert_eq!(field.prefix_length, 2);
+    }
+}

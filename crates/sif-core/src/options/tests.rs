@@ -762,6 +762,100 @@ fn go_float_and_signed_duration() {
 }
 
 #[test]
+fn invalid_options_report_the_fzf_diagnostic() {
+    // Captured with fzf --filter='' so parsing is exercised without a terminal.
+    for (option, expected) in [
+        (
+            "--tiebreak=length,index,begin",
+            "index should be the last criterion",
+        ),
+        (
+            "--tiebreak=length,LENGTH",
+            "duplicate sort criteria: length",
+        ),
+        (
+            "--tiebreak=pathname,begin,end,chunk",
+            "at most 3 tiebreaks are allowed: pathname,begin,end,chunk",
+        ),
+        (
+            "--walker=hidden,follow",
+            "at least one of 'file' or 'dir' should be specified",
+        ),
+        ("--walker=dir,symlink", "invalid walker option: symlink"),
+        ("--height=101%", "height too large (max: 100%)"),
+        (
+            "--height=3.5",
+            "height (without %) must be a non-negative integer",
+        ),
+        (
+            "--layout=REVERSE",
+            "invalid layout (expected: default / reverse / reverse-list)",
+        ),
+    ] {
+        assert_eq!(
+            parse(&[option]).err().as_deref(),
+            Some(expected),
+            "{option}"
+        );
+    }
+}
+
+#[test]
+fn height_walker_and_tiebreak_keep_fzf_modifiers() {
+    assert_eq!(
+        parse_height("~-35%", 42),
+        Ok(HeightSpec {
+            size: 35.0,
+            percent: true,
+            auto: true,
+            inverse: true,
+            index: 42
+        })
+    );
+    for (arg, expected) in [
+        (
+            "FiLe,hidden,",
+            WalkerOpts {
+                file: true,
+                hidden: true,
+                ..WalkerOpts::default()
+            },
+        ),
+        (
+            "DIR,FOLLOW",
+            WalkerOpts {
+                dir: true,
+                follow: true,
+                ..WalkerOpts::default()
+            },
+        ),
+    ] {
+        assert_eq!(parse_walker_opts(arg), Ok(expected));
+    }
+    assert_eq!(
+        parse_tiebreak("End,length,index"),
+        Ok(vec![Criterion::Score, Criterion::End, Criterion::Length])
+    );
+    assert_eq!(
+        parse_info_style("inline-right:x\ny"),
+        Ok((InfoStyle::InlineRight, "x y".into()))
+    );
+}
+
+#[test]
+fn label_and_header_lines_only_discard_their_documented_newline() {
+    for (input, label, lines) in [
+        ("one", "one", &["one"][..]),
+        ("one\n\n", "one", &["one", ""][..]),
+        ("\nlast\n", "", &["", "last"][..]),
+        ("first\r\nsecond", "first\r", &["first\r", "second"][..]),
+    ] {
+        assert_eq!(first_line(input), label);
+        assert_eq!(str_lines(input), lines);
+    }
+}
+
+#[test]
 fn transforms_and_timers_are_not_limited_to_unicode() {
     let delim = delimiter_regexp(",");
     let transform = nth_transformer("{2}|{1}|{n}").unwrap()(&delim);

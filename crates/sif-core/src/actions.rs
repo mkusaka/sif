@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 
 mod helpers;
+#[cfg(test)]
+mod tests;
 pub use helpers::{
     calculate_size, evaluate_height, key_match, make_spinner, may_trigger_preview, next_value,
     parse_spinner, trim_query,
