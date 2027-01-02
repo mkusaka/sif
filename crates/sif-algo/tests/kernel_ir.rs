@@ -64,6 +64,21 @@ fn slab_split_has_no_allocation_or_panic() {
     );
 }
 
+#[test]
+#[ignore = "rebuilds with LLVM IR; run with the pinned compiler"]
+fn rune_chunk_compares_all_lanes_together() {
+    // A scalarized mask needs eight loads and per-lane compares and packing.
+    // Leave LLVM room to change its vector packing without allowing that.
+    assert_ir!(
+        no_panic
+            & calls.len().eq(0)
+            & allocas.len().eq(0)
+            & branches.len().eq(0)
+            & instructions.len().le(22),
+        kernels::text::rune_chunk_hits,
+    );
+}
+
 #[allow(clippy::too_many_arguments)]
 fn last_row(
     h: &mut [i16],

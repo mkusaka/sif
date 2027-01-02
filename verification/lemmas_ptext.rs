@@ -149,6 +149,42 @@ pub proof fn popcount_chunk(chunk: Seq<u8>, word: u64, mask: u64)
     pop_lanes(mask, chunk, 8);
 }
 
+pub open spec fn rune_hit_mask(lanes: Seq<bool>) -> u16
+    recommends lanes.len() == 8,
+{
+    (lanes[0] as u16) | ((lanes[1] as u16) << 1) | ((lanes[2] as u16) << 2) | ((lanes[3] as u16) << 3)
+        | ((lanes[4] as u16) << 4) | ((lanes[5] as u16) << 5) | ((lanes[6] as u16) << 6) | ((lanes[7] as u16) << 7)
+}
+
+pub proof fn unpack_rune_hit_mask(lanes: Seq<bool>, mask: u16)
+    requires lanes.len() == 8, mask == rune_hit_mask(lanes),
+    ensures mask < 256, forall|i: u16| i < 8 ==> (#[trigger] (mask >> i) & 1 == 1) == lanes[i as int],
+{
+    let m0 = lanes[0] as u16;
+    let m1 = lanes[1] as u16;
+    let m2 = lanes[2] as u16;
+    let m3 = lanes[3] as u16;
+    let m4 = lanes[4] as u16;
+    let m5 = lanes[5] as u16;
+    let m6 = lanes[6] as u16;
+    let m7 = lanes[7] as u16;
+    let packed = m0 | (m1 << 1) | (m2 << 2) | (m3 << 3) | (m4 << 4) | (m5 << 5) | (m6 << 6) | (m7 << 7);
+    assert(packed < 256) by (bit_vector)
+        requires packed == m0 | (m1 << 1) | (m2 << 2) | (m3 << 3) | (m4 << 4) | (m5 << 5) | (m6 << 6) | (m7 << 7),
+            m0 <= 1, m1 <= 1, m2 <= 1, m3 <= 1, m4 <= 1, m5 <= 1, m6 <= 1, m7 <= 1;
+    assert forall|i: u16| i < 8 implies (#[trigger] (mask >> i) & 1 == 1) == lanes[i as int] by {
+        let m = lanes[i as int] as u16;
+        let selected = if i == 0 { m0 } else if i == 1 { m1 } else if i == 2 { m2 } else if i == 3 { m3 }
+            else if i == 4 { m4 } else if i == 5 { m5 } else if i == 6 { m6 } else { m7 };
+        assert(m == selected);
+        assert((mask >> i) & 1 == selected) by (bit_vector)
+            requires i < 8, mask == m0 | (m1 << 1) | (m2 << 2) | (m3 << 3) | (m4 << 4) | (m5 << 5) | (m6 << 6) | (m7 << 7),
+                m0 <= 1, m1 <= 1, m2 <= 1, m3 <= 1, m4 <= 1, m5 <= 1, m6 <= 1, m7 <= 1,
+                selected == if i == 0 { m0 } else if i == 1 { m1 } else if i == 2 { m2 } else if i == 3 { m3 }
+                    else if i == 4 { m4 } else if i == 5 { m5 } else if i == 6 { m6 } else { m7 };
+    }
+}
+
 pub open spec fn ascii_match(c: char, case_sensitive: bool, b: u8) -> bool {
     c as int == b as int || !case_sensitive && b'a' <= b <= b'z' && c as int == b as int - 32
 }
