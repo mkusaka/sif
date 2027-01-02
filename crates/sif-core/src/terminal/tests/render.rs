@@ -348,3 +348,26 @@ fn an_overlong_middle_without_colors_is_cut_on_the_left() {
     // Same cells as fzf.
     assert_eq!(screen.rows()[2], "> tab     separated..line");
 }
+
+#[test]
+fn a_huge_gap_does_not_overflow_row_counts() {
+    for (wrap, scroll_off) in [(false, 0), (true, 0), (false, 5), (true, 5)] {
+        let (term, _output) = terminal(
+            Options {
+                gap: i32::MAX,
+                wrap,
+                scroll_off,
+                ..Options::default()
+            },
+            20,
+            5,
+        );
+        publish(&term, &[b"a", b"b", b"c"]);
+        let mut state = term.0.state.lock().unwrap();
+        for cursor in [2, 0, 1] {
+            state.list.cy = cursor;
+            state.constrain();
+            assert_eq!((state.list.cy, state.list.offset), (cursor, cursor));
+        }
+    }
+}

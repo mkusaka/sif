@@ -198,6 +198,10 @@ pub(super) fn decode_runes(input: &[u8]) -> Vec<char> {
         .collect()
 }
 
+/// Larger gaps look the same, as no more than one item fits on the screen.
+/// The bound keeps sums of row counts within `i32`.
+pub(super) const MAX_GAP: i32 = 16383;
+
 pub(super) struct Decorations {
     pub wrap: bool,
     pub wrap_word: bool,
@@ -278,7 +282,7 @@ impl Decorations {
             scroll_off: opts.scroll_off,
             cycle: opts.cycle,
             highlight_line: opts.cursor_line,
-            gap: opts.gap,
+            gap: opts.gap.min(MAX_GAP),
             gap_line: (opts.gap > 0)
                 .then(|| {
                     ansi_label_printer(
