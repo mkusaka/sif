@@ -10,7 +10,7 @@ use std::sync::{
 };
 
 use crate::kernels::{
-    continuation_bits, raw_span_end, shared_trim_end, trim_right_end, trimmed_len,
+    count_runes, raw_span_end, shared_trim_end, trim_right_end, trimmed_len,
 };
 
 #[derive(Clone, Debug)]
@@ -214,19 +214,6 @@ pub fn may_fold_to_ascii(r: char) -> bool {
     FOLDABLE
         .get(i >> 3)
         .is_some_and(|b| b & (1 << (i & 7)) != 0)
-}
-
-fn count_runes(bytes: &[u8]) -> usize {
-    let (chunks, remainder) = bytes.as_chunks::<8>();
-    let count: usize = chunks
-        .iter()
-        .map(|&chunk| {
-            let word = u64::from_ne_bytes(chunk);
-            // Count the bytes that are not continuation bytes. Invalid UTF-8 can undercount.
-            8 - continuation_bits(word).count_ones() as usize
-        })
-        .sum();
-    count + remainder.iter().filter(|&&b| b & 0xc0 != 0x80).count()
 }
 
 pub fn to_chars(bytes: impl AsRef<[u8]>) -> Chars {

@@ -4,6 +4,7 @@ verified_kernel! {
     by bit_vector
     requires []
     ensures [
+        mask == word & !(word << 1u64) & 0x8080_8080_8080_8080u64,
         mask & !0x8080_8080_8080_8080u64 == 0,
         // Lane order does not matter to the caller's popcount. Native endian
         // loading can permute whole lanes, not the bits inside a lane.

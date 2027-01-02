@@ -78,9 +78,15 @@ macro_rules! kernel_proof {
 mod lemmas_algo;
 mod lemmas_core;
 mod lemmas_util;
+mod lemmas_ptext;
 
 #[path = "../crates/sif-util/src/kernel_bodies.rs"]
 mod text;
+use text::continuation_bits;
+#[path = "../crates/sif-util/src/text_bodies.rs"]
+mod text_loops;
+#[path = "../crates/sif-algo/src/table_bodies.rs"]
+mod text_search;
 #[path = "../crates/sif-algo/src/kernel_bodies.rs"]
 mod matching;
 #[path = "../crates/sif-core/src/kernel_bodies.rs"]

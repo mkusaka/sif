@@ -18,6 +18,14 @@ macro_rules! kernel_proof {
     ($($proof:tt)*) => {};
 }
 
+macro_rules! verified_for {
+    ($pat:pat in $iter:expr, $ghost:ident, invariant [$($inv:tt)*] $body:block) => {
+        for $pat in $iter $body
+    };
+}
+
 #[path = "kernel_bodies.rs"]
 mod bodies;
-pub(crate) use bodies::*;
+#[path = "text_bodies.rs"]
+mod text;
+pub(crate) use {bodies::*, text::*};
