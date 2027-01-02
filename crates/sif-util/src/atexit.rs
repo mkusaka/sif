@@ -1,3 +1,6 @@
+// Unused by sif: fzf writes its pprof files from these callbacks, while sif has a tracing session
+// that its entry point closes. Kept for its Go test; see the note in the crate root.
+
 /// An owned registry of exit callbacks. The application explicitly runs this
 /// registry on shutdown; registering a callback does not install a libc hook.
 #[derive(Default)]

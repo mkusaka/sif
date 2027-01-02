@@ -165,6 +165,8 @@ pub fn next_ansi_escape_sequence(s: &[u8]) -> Option<std::ops::Range<usize>> {
     crate::kernels::ansi_escape(&mut OscSearch, s).map(|(start, end)| start..end)
 }
 
+// Unused by sif: `interpret_code` runs in a verified body that calls the kernel directly. Kept for
+// its Go test; see the note in `sif_util`.
 pub fn parse_ansi_code(code: &[u8]) -> (i64, Option<u8>, &[u8]) {
     crate::kernels::sgr_number(code)
 }

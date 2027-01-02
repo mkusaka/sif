@@ -134,6 +134,8 @@ impl<E: Event> EventBox<E> {
         self.state.lock().unwrap().ignored.extend(keys);
     }
 
+    // Unused by sif: fzf waits here for the reader in filter mode, while sif reads on the calling
+    // thread. Kept for the Go test of the reader.
     /// Wait for a key without consuming it or clearing any other events.
     pub fn wait_for(&self, key: E::Key) {
         while !self.wait(|events| events.contains_key(&key)) {}

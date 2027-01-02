@@ -16,6 +16,8 @@ pub fn string_width_with(input: impl AsRef<[u8]>, ambiguous: AmbiguousWidth) -> 
     string_width_mode::<true>(input.as_ref(), ambiguous)
 }
 
+// Unused by sif, which passes the width of ambiguous characters to `runes_width_with`. This is the
+// signature of the Go function and of its test.
 /// Width including tabs, and the scalar index of the first cluster over the
 /// limit, if any. The returned width includes that overflowing cluster.
 pub fn runes_width(
@@ -38,6 +40,8 @@ pub fn runes_width_with(
     (overflow.unwrap_or(width), overflow.map(|_| end))
 }
 
+// Unused by sif, which calls `strings_width_with`. This is the signature of the Go function, which
+// has no test of its own; the tests here are ours.
 /// Like [`runes_width`], but on UTF-8 bytes. Invalid UTF-8 counts as one
 /// replacement scalar per invalid byte.
 pub fn strings_width(
@@ -152,6 +156,7 @@ pub fn constrain<T: ConstrainValue>(val: T, minimum: T, maximum: T) -> T {
     val.constrained(minimum, maximum)
 }
 
+// Unused by sif: rank points saturate in the verified `saturated_point`. Kept for its Go test.
 pub fn as_uint16(val: i32) -> u16 {
     crate::kernels::score_as_u16(val)
 }
@@ -160,6 +165,8 @@ pub fn is_tty(file: &impl std::io::IsTerminal) -> bool {
     file.is_terminal()
 }
 
+// Unused by sif, which passes the width of ambiguous characters to `repeat_to_fill_with`. This is
+// the signature of the Go function and of its test.
 /// Repeat a string of the supplied display width without splitting the final
 /// grapheme cluster. As in Go, `length` must not be zero.
 pub fn repeat_to_fill(input: &str, length: i32, limit: i32) -> String {
@@ -192,6 +199,8 @@ pub fn repeat_to_fill_with(
     output
 }
 
+// Unused by sif: fzf derives the names of actions and events from Go identifiers, while sif spells
+// them out. There is no Go test; the tests here are our own.
 pub fn to_kebab_case(input: &str) -> String {
     // Go uses simple lowercase, not contextual or multi-scalar mapping.
     kernels::kebab_case(input, simple_lowercase)
@@ -245,6 +254,7 @@ fn simple_lowercase_table_matches_go_15() {
     assert_eq!(hash, 0x6cb4_860d_cb97_926d);
 }
 
+// Unused by sif: fzf checks the version of a Windows terminal with it. Kept for its Go test.
 /// Compare dotted decimal fields as Go `int`s. Invalid/missing fields are zero.
 pub fn compare_versions(v1: &str, v2: &str) -> i32 {
     kernels::compare_version_fields(v1.as_bytes(), v2.as_bytes())

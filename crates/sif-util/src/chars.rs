@@ -463,6 +463,7 @@ impl Chars {
         ));
     }
 
+    // Unused by sif, and without a caller in fzf as well. Kept as part of the ported type.
     pub fn trim_suffix(&mut self, suffix: &[char]) {
         let start = if let Some(bytes) = self.bytes() {
             suffix_bytes(bytes, suffix)

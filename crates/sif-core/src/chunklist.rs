@@ -117,6 +117,8 @@ pub fn count_items(chunks: &[Arc<Chunk>]) -> usize {
     count_chunks(chunks, |chunk| chunk.items.len())
 }
 
+// Unused by sif, and called only by tests in fzf as well. Kept for its Go test; see the note in
+// `sif_util`.
 pub fn get_items(chunks: &[Arc<Chunk>], n: usize) -> Vec<Item> {
     take_items(chunks, n, |c| c.items(), Item::uncached_copy)
 }

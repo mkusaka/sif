@@ -452,6 +452,7 @@ pub fn observe_exit(pid: u32) -> io::Result<()> {
     }
 }
 
+// Unused by sif, which only supports Unix. Kept because the Go tests branch on it.
 pub const fn is_windows() -> bool {
     false
 }
@@ -508,6 +509,8 @@ pub fn wait_readable(
     }
 }
 
+// Unused by sif: fzf switches the terminal to nonblocking reads, while sif waits with
+// `wait_readable`. There is no Go test; the tests here are our own.
 pub fn set_nonblock(file: &impl AsFd, nonblock: bool) -> io::Result<()> {
     let fd = file.as_fd();
     let flags = unix_fs::fcntl_getfl(fd)?;

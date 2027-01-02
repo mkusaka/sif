@@ -207,6 +207,8 @@ impl Color {
     pub fn is_default(self) -> bool {
         self == Self::DEFAULT
     }
+    // Unused by sif: colors are formatted by the verified `sgr_color`. Kept for a Go test of the
+    // theme; see the note in `sif_util`.
     pub fn is_24(self) -> bool {
         self.0 > 0 && self.0 & (1 << 24) != 0
     }
@@ -1175,6 +1177,8 @@ pub struct WrappedLine {
     pub display_width: i32,
 }
 
+// Unused by sif, which passes the width of ambiguous characters to `wrap_line_with`. This is the
+// signature of the Go function and of its test; see the note in `sif_util`.
 pub fn wrap_line(
     input: impl AsRef<[u8]>,
     prefix_length: i32,
@@ -1212,6 +1216,8 @@ pub(crate) fn wrap_line_with(
     .0
 }
 
+// Unused by sif: the preview counts rows in a verified loop. Kept for its Go test; see the note in
+// `sif_util`.
 pub fn wrapped_line_count(
     input: impl AsRef<[u8]>,
     prefix_length: i32,

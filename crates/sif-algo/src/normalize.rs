@@ -19,6 +19,8 @@ pub(crate) fn normalize_unchecked(r: char) -> char {
     normalize_at(&PAGES, &DATA, r)
 }
 
+// Unused by sif: fzf normalizes whole queries with it, while sif folds character by character. Kept
+// for the Go tests that call it; see the note in `sif_util`.
 pub fn normalize_runes(runes: &[char]) -> Vec<char> {
     normalize_all(runes, &PAGES, &DATA)
 }

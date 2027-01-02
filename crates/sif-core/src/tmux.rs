@@ -57,6 +57,8 @@ pub fn tmux_floating_pane_info() -> Option<(i32, i32, bool)> {
     Some((width, height, over_zoom))
 }
 
+// Unused by sif: `escape_tmux_format` escapes the separator in the same pass. Kept for its Go test;
+// see the note in `sif_util`.
 /// tmux ends a command at an argument ending in ';', so escape that separator.
 pub fn escape_tmux_separator(text: &str) -> String {
     text.strip_suffix(';')

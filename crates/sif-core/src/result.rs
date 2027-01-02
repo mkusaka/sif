@@ -41,6 +41,8 @@ impl RankedItem {
         crate::kernels::order_key(self)
     }
 
+    // Unused by sif: sorting uses `compare` or the key, and merging uses the priority of the heap.
+    // Kept for its Go test; see the note in `sif_util`.
     /// Go's rank predicate treats equal keys and indices as preceding in normal order.
     pub fn precedes(self, other: Self, tac: bool) -> bool {
         crate::kernels::rank_precedes(self, other, tac)
