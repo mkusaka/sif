@@ -14,6 +14,8 @@ the formula rendered from `packaging/homebrew/sif.rb` to `mkusaka/homebrew-tap`.
 The last step needs the secret `HOMEBREW_TAP_TOKEN` in the `release` environment:
 a fine-grained token for the tap repository with write access to its contents.
 
-`sif --version` prints the fzf version that the port follows, then its own:
-`0.77 (sif 0.1.0)`. The Linux binaries are built on the oldest runner image; the
+`sif --version` prints the version of sif only. The fzf version and revision that
+the port follows are in the [porting guide](porting.md).
+
+The Linux binaries are built on the oldest runner image; the
 workflow fails if they need a glibc newer than 2.35.

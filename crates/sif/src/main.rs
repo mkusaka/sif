@@ -13,9 +13,8 @@ use sif_core::{
     zellij::run_zellij,
 };
 
-/// The fzf version whose behavior this port follows; scripts parse it.
-const VERSION: &str = "0.77";
-const REVISION: &str = concat!("sif ", env!("CARGO_PKG_VERSION"));
+// The fzf revision that this port follows is recorded in docs/porting.md.
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAN_PAGE: &str = include_str!("../man/man1/fzf.1");
 
 fn print_script(label: &str, content: &str) {
@@ -85,7 +84,7 @@ fn run() -> Result<i32, String> {
         return Ok(EXIT_OK);
     }
     if opts.version {
-        println!("{VERSION} ({REVISION})");
+        println!("{VERSION}");
         return Ok(EXIT_OK);
     }
     if opts.man {

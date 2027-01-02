@@ -28,8 +28,10 @@ bundled fzf manual; `sif --help` lists the options.
 
 ## Compatibility with fzf
 
-sif targets the fzf 0.77 command line and terminal behavior at the revision
-listed in the [porting guide](docs/porting.md). It uses fzf's environment
+sif targets the command line and terminal behavior of fzf 0.77 (v0.77.0-4, commit
+`f344eab2`; see the [porting guide](docs/porting.md)). `sif --version` prints the
+version of sif instead, so a script or editor plugin that requires a minimum fzf
+version can reject sif when it is installed under the name `fzf`. It uses fzf's environment
 variable names, not `SIF_*`: `FZF_DEFAULT_COMMAND` supplies candidates on a
 TTY, `FZF_DEFAULT_OPTS_FILE` and `FZF_DEFAULT_OPTS` set defaults, and
 `FZF_API_KEY` configures the optional HTTP listener. Child commands see the
