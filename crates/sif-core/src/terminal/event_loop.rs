@@ -32,6 +32,9 @@ use super::{
 #[path = "tests/list_actions.rs"]
 mod list_actions_tests;
 #[cfg(test)]
+#[path = "tests/list_updates.rs"]
+mod list_updates_tests;
+#[cfg(test)]
 #[path = "tests/event_loop.rs"]
 mod tests;
 

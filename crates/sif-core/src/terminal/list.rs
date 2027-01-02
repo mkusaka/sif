@@ -5,7 +5,7 @@ mod tests;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use sif_tui::{EventType, Renderer, Window};
 use sif_util::util::runes_width_with;
@@ -556,7 +556,7 @@ impl State {
             && self
                 .wait
                 .blocked_at
-                .is_some_and(|at| at.elapsed() > PROGRESS_MIN_DURATION)
+                .is_some_and(|at| feedback_due(at.elapsed()))
     }
 
     pub fn constrain(&mut self) {
@@ -646,6 +646,11 @@ pub(super) fn track_key_for(item: ItemRef<'_>, nth: &[Range], config: &Config) -
     let tokens = tokenize(&item.as_bytes(config.ansi), &config.delimiter);
     let joined = join_tokens(&transform(&tokens, nth));
     strip_last_delimiter(&joined, &config.delimiter).to_vec()
+}
+
+/// A short wait ends before its feedback would be noticed.
+pub(super) fn feedback_due(elapsed: Duration) -> bool {
+    elapsed > PROGRESS_MIN_DURATION
 }
 
 pub(super) fn block_wait(shared: &Shared, state: &mut State, pending: &[Invocation]) {
