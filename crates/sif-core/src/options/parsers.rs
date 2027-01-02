@@ -8,7 +8,12 @@ use sif_tui::tui::BorderShape;
 use sif_util::width::{AmbiguousWidth, graphemes, string_width};
 
 use super::*;
-use crate::tokenizer::{append_fields, parse_range, strip_last_delimiter};
+use crate::kernels::{
+    BorderCode, border_code, float_lexeme, margin_slots, parse_i64, parse_nth,
+    parse_option_integer, preview_alternative, preview_header_token, preview_offset_token,
+    preview_sep_at, preview_size_token,
+};
+use crate::tokenizer::{append_fields, strip_last_delimiter};
 
 pub(super) static SPLIT: LazyLock<Regex> = LazyLock::new(|| Regex::new("[,:]+").unwrap());
 
@@ -17,39 +22,30 @@ pub(crate) fn go_lower(input: &str) -> String {
 }
 
 pub(super) fn atoi(input: &str) -> Result<i32, String> {
-    input
-        .parse::<i64>()
-        .map(|n| n.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32)
-        .map_err(|_| format!("not a valid integer: {input}"))
+    parse_option_integer(input.as_bytes()).ok_or_else(|| format!("not a valid integer: {input}"))
 }
 
 /// Parse the decimal and hexadecimal floating-point syntax accepted by Go.
 pub(crate) fn parse_float(input: &str) -> Result<f64, ()> {
-    static FLOAT: LazyLock<Regex> = LazyLock::new(|| {
-        let d = r"[0-9](?:_?[0-9])*";
-        let h = r"[0-9a-f](?:_?[0-9a-f])*";
-        Regex::new(&format!(r"(?i)^[+-]?(?:({d}(?:\.(?:{d})?)?|\.{d})(?:e[+-]?{d})?|0x(_?{h}(?:\.(?:{h})?)?|\.{h})p([+-]?{d}))$")).unwrap()
-    });
     match input.to_ascii_lowercase().as_str() {
         "nan" => return Ok(f64::NAN),
         "inf" | "+inf" | "infinity" | "+infinity" => return Ok(f64::INFINITY),
         "-inf" | "-infinity" => return Ok(f64::NEG_INFINITY),
         _ => {}
     }
-    let caps = FLOAT.captures(input).ok_or(())?;
-    let value = if let (Some(mantissa), Some(exp)) = (caps.get(2), caps.get(3)) {
-        let exp = exp.as_str().replace('_', "");
+    let value = if let Some((start, end, exp)) = float_lexeme(input.as_bytes()).ok_or(())? {
+        let exp = input[exp..].replace('_', "");
         let exp = exp.parse::<i32>().unwrap_or(if exp.starts_with('-') {
             i32::MIN
         } else {
             i32::MAX
         });
-        let mut mantissa = mantissa.as_str().bytes().filter(|&b| b != b'_');
+        let mantissa = input.as_bytes()[start..end].iter().copied().filter(|&b| b != b'_');
         let mut value = 0_u64;
         let mut shift = 0_i32;
         let mut after_dot = false;
         let mut sticky = false;
-        for b in &mut mantissa {
+        for b in mantissa {
             if b == b'.' {
                 after_dot = true;
                 continue;
@@ -118,12 +114,7 @@ fn is_nth(input: &str) -> bool {
 }
 
 pub fn split_nth(input: &str) -> Result<Vec<Range>, String> {
-    if is_nth(input)
-        && let Some(ranges) = input.split(',').map(parse_range).collect::<Option<_>>()
-    {
-        return Ok(ranges);
-    }
-    Err(format!("invalid format: {input}"))
+    parse_nth(input.as_bytes()).ok_or_else(|| format!("invalid format: {input}"))
 }
 
 pub fn nth_transformer(input: &str) -> Result<NthTransformer, String> {
@@ -404,13 +395,27 @@ pub(super) fn parse_border_with_default(
     default: BorderShape,
 ) -> Result<BorderShape, String> {
     use BorderShape::*;
-    Ok(match s {
-        "line" => Line, "inline" => Inline, "rounded" => Rounded, "sharp" => Sharp, "bold" => Bold,
-        "block" => Block, "thinblock" => ThinBlock, "double" => Double, "dashed" => Dashed,
-        "horizontal" => Horizontal, "vertical" => Vertical, "top" => Top, "bottom" => Bottom,
-        "left" => Left, "right" => Right, "none" => None,
-        "" if optional => default,
-        _ => return Err("invalid border style (expected: rounded|sharp|bold|block|thinblock|double|dashed|horizontal|vertical|top|bottom|left|right|line|inline|none)".into()),
+    let Some(code) = border_code(s, optional) else {
+        return Err("invalid border style (expected: rounded|sharp|bold|block|thinblock|double|dashed|horizontal|vertical|top|bottom|left|right|line|inline|none)".into());
+    };
+    Ok(match code {
+        BorderCode::Line => Line,
+        BorderCode::Inline => Inline,
+        BorderCode::Rounded => Rounded,
+        BorderCode::Sharp => Sharp,
+        BorderCode::Bold => Bold,
+        BorderCode::Block => Block,
+        BorderCode::ThinBlock => ThinBlock,
+        BorderCode::Double => Double,
+        BorderCode::Dashed => Dashed,
+        BorderCode::Horizontal => Horizontal,
+        BorderCode::Vertical => Vertical,
+        BorderCode::Top => Top,
+        BorderCode::Bottom => Bottom,
+        BorderCode::Left => Left,
+        BorderCode::Right => Right,
+        BorderCode::NoBorder => None,
+        BorderCode::Default => default,
     })
 }
 
@@ -506,9 +511,7 @@ pub fn parse_size(input: &str, max_percent: f64, label: &str) -> Result<SizeSpec
                 "{label} (without %) must be a non-negative integer"
             ));
         }
-        input
-            .parse::<i64>()
-            .map_err(|_| format!("not a valid integer: {input}"))? as f64
+        parse_i64(input.as_bytes()).ok_or_else(|| format!("not a valid integer: {input}"))? as f64
     };
     if size < 0.0 {
         return Err(format!("{label} must be non-negative"));
@@ -652,15 +655,14 @@ pub fn parse_label_position(opts: &mut LabelOpts, arg: &str) -> Result<(), Strin
 
 pub fn parse_margin(name: &str, input: &str) -> Result<[SizeSpec; 4], String> {
     let tokens: Vec<_> = input.split(',').collect();
-    if tokens.len() > 4 {
+    let Some(slots) = margin_slots(tokens.len()) else {
         return Err(format!("invalid {name}: {input}"));
+    };
+    let mut sizes = [parse_size(tokens[0], 49.0, name)?; 4];
+    for (slot, token) in sizes[1..].iter_mut().zip(&tokens[1..]) {
+        *slot = parse_size(token, 49.0, name)?;
     }
-    let mut sizes = tokens.into_iter().map(|s| parse_size(s, 49.0, name));
-    let t = sizes.next().unwrap()?;
-    let r = sizes.next().transpose()?.unwrap_or(t);
-    let b = sizes.next().transpose()?.unwrap_or(t);
-    let l = sizes.next().transpose()?.unwrap_or(r);
-    Ok([t, r, b, l])
+    Ok(slots.map(|slot| sizes[slot]))
 }
 
 pub fn parse_marker_multi_line(input: &str) -> Result<[String; 3], String> {
@@ -730,24 +732,25 @@ fn parse_preview_window_impl(
     default_border: BorderShape,
     inherits_alternative: &mut bool,
 ) -> Result<(), String> {
-    static TOKEN: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"[:,]*(<([1-9][0-9]*)\(([^)<]+)\)|[^,:]+)").unwrap());
-    static SIZE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[0-9]+%?$").unwrap());
-    static OFFSET: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^(\+\{(-?[0-9]+|n)\})?([+-][0-9]+)*(-?/[1-9][0-9]*)?$").unwrap()
-    });
-    static HEADER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^~(0|[1-9][0-9]*)$").unwrap());
     let mut alternative = None;
-    for caps in TOKEN.captures_iter(input) {
-        if let Some(threshold) = caps.get(2) {
+    let bytes = input.as_bytes();
+    let mut end = 0;
+    while end < bytes.len() {
+        let start = preview_sep_at(bytes, end, false);
+        if start == bytes.len() {
+            break;
+        }
+        if let Some((open, close)) = preview_alternative(bytes, start) {
             if secondary {
                 return Err("preview2 does not support alternative layouts".into());
             }
-            opts.threshold = atoi(threshold.as_str())?;
-            alternative = caps.get(3).map(|m| m.as_str());
+            opts.threshold = atoi(&input[start + 1..open])?;
+            alternative = Some(&input[open + 1..close]);
+            end = close + 1;
             continue;
         }
-        let token = &caps[1];
+        end = preview_sep_at(bytes, start, true);
+        let token = &input[start..end];
         if secondary
             && matches!(
                 token,
@@ -756,7 +759,6 @@ fn parse_preview_window_impl(
         {
             return Err("preview2 position is determined by the primary preview".into());
         }
-        // TOKEN always captures at least one non-separator byte.
         match token {
             "default" => {
                 *inherits_alternative = false;
@@ -859,9 +861,9 @@ fn parse_preview_window_impl(
             "noinfo" => {
                 opts.info = false;
             }
-            _ if HEADER.is_match(token) => opts.header_lines = atoi(&token[1..])?,
-            _ if SIZE.is_match(token) => opts.size = parse_size(token, 99.0, "window size")?,
-            _ if OFFSET.is_match(token) => opts.scroll = token.into(),
+            _ if preview_header_token(token.as_bytes()) => opts.header_lines = atoi(&token[1..])?,
+            _ if preview_size_token(token.as_bytes()) => opts.size = parse_size(token, 99.0, "window size")?,
+            _ if preview_offset_token(token.as_bytes()) => opts.scroll = token.into(),
             _ => return Err(format!("invalid preview window option: {token}")),
         }
     }

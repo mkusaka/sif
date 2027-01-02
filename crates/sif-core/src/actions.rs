@@ -834,29 +834,19 @@ pub fn mask_action_contents(mut input: &str) -> String {
         let Some(&open) = input.as_bytes().first() else {
             break;
         };
-        let close = match open {
-            b':' => {
-                masked.extend(std::iter::repeat_n(' ', input.len()));
-                input = "";
-                break;
-            }
-            b'(' => b')',
-            b'{' => b'}',
-            b'[' => b']',
-            b'<' => b'>',
-            b'~' | b'!' | b'@' | b'#' | b'$' | b'%' | b'^' | b'&' | b'*' | b';' | b'/' | b'|' => {
-                open
-            }
-            _ => continue,
+        if open == b':' {
+            masked.extend(std::iter::repeat_n(' ', input.len()));
+            input = "";
+            break;
+        }
+        let Some(close) = crate::kernels::action_closing_byte(open) else {
+            continue;
         };
-        let bytes = input.as_bytes();
-        let Some(end) = (1..bytes.len())
-            .find(|&i| bytes[i] == close && matches!(bytes.get(i + 1), None | Some(b'+' | b',')))
-        else {
+        let Some(end) = crate::kernels::action_argument_end(input.as_bytes(), close) else {
             break;
         };
-        masked.extend(std::iter::repeat_n(' ', end + 1));
-        input = &input[end + 1..];
+        masked.extend(std::iter::repeat_n(' ', end));
+        input = &input[end..];
     }
     masked.push_str(input);
     masked

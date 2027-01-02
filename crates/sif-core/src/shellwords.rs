@@ -102,6 +102,12 @@ impl Parser<'_> {
     }
 
     pub fn parse(&mut self, line: &str) -> Result<Vec<String>, Error> {
+        if !self.parse_env
+            && let Some(word) = sif_util::scan_posix_quoted_word(line)
+        {
+            self.position = None;
+            return Ok(vec![word]);
+        }
         let mut args = vec![];
         let mut buf = String::new();
         let mut backtick = String::new();

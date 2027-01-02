@@ -6,24 +6,13 @@ use std::sync::Arc;
 use regex::bytes::Regex;
 use sif_util::chars::{Chars, runes_to_chars, to_chars};
 
-use crate::kernels::{FieldOffsets, FieldOutput, split_awk, split_offsets};
+use crate::kernels::{FieldOffsets, FieldOutput, format_range_list, normalize_range, parse_range_bytes, split_awk, split_offsets};
 
-/// One-based, inclusive field bounds; zero denotes an open bound.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct Range {
-    pub begin: i64,
-    pub end: i64,
-}
+pub use crate::kernels::Range;
 
 impl Range {
-    pub fn new(mut begin: i64, mut end: i64) -> Self {
-        if begin == 1 && end != 1 {
-            begin = 0;
-        }
-        if end == -1 {
-            end = 0;
-        }
-        Self { begin, end }
+    pub fn new(begin: i64, end: i64) -> Self {
+        normalize_range(begin, end)
     }
 
     pub fn is_full(self) -> bool {
@@ -32,33 +21,11 @@ impl Range {
 }
 
 pub fn ranges_to_string(ranges: &[Range]) -> String {
-    ranges
-        .iter()
-        .map(|r| {
-            let bound = |n: i64| if n == 0 { String::new() } else { n.to_string() };
-            if r.begin == -1 || (r.begin == r.end && r.begin != 0) {
-                r.begin.to_string()
-            } else {
-                format!("{}..{}", bound(r.begin), bound(r.end))
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(",")
+    format_range_list(ranges)
 }
 
 pub fn parse_range(expression: &str) -> Option<Range> {
-    let number = |s: &str| s.parse::<i64>().ok().filter(|&i| i != 0);
-    if let Some((begin, end)) = expression.split_once("..") {
-        let begin = if begin.is_empty() { 0 } else { number(begin)? };
-        let end = if end.is_empty() { 0 } else { number(end)? };
-        if begin < 0 && end > 0 {
-            return None;
-        }
-        Some(Range::new(begin, end))
-    } else {
-        let n = number(expression)?;
-        Some(Range::new(n, n))
-    }
+    parse_range_bytes(expression.as_bytes())
 }
 
 #[derive(Clone, Debug, Default)]

@@ -2,6 +2,7 @@
 #[path = "pattern_tests.rs"]
 mod tests;
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -18,7 +19,7 @@ use crate::{
     item::Item,
     kernels::{
         AsciiBatchRun, AsciiHits, AsciiNeedle, ChunkDriver, MatchDecision, ascii_pair, ascii_run,
-        scan_items,
+        query_piece, query_unescape, scan_items, term_group, term_operands,
     },
     merger::Revision,
     options::{Case, Criterion, FuzzyAlgo},
@@ -26,15 +27,7 @@ use crate::{
     tokenizer::{Delimiter, Range, Token, strip_last_delimiter, tokenize, transform},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TermType {
-    Fuzzy,
-    Exact,
-    ExactBoundary,
-    Prefix,
-    Suffix,
-    Equal,
-}
+pub use crate::kernels::TermType;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Term {
@@ -81,56 +74,40 @@ fn make_term(text: &str, case: Case, normalize: bool, alt: bool) -> Term {
 }
 
 pub fn parse_terms(fuzzy: bool, case: Case, normalize: bool, query: &str) -> Vec<TermSet> {
-    use TermType::*;
     let (query, alt) = if normalize {
-        nfc_query(query)
+        let (query, alt) = nfc_query(query);
+        (Cow::Owned(query), alt)
     } else {
-        (query.into(), false)
+        (Cow::Borrowed(query), false)
     };
-    let query = query.replace("\\ ", "\t");
+    let mut rest = query.trim_start_matches(' ');
     let mut sets = Vec::new();
     let mut set = Vec::new();
     let mut switch_set = false;
     let mut after_bar = false;
-    for token in query.split(' ').filter(|s| !s.is_empty()) {
-        let token = token.replace('\t', " ");
+    while !rest.is_empty() {
+        let (end, changed) = query_piece(rest.as_bytes());
+        let token = &rest[..end];
+        rest = rest[end..].trim_start_matches(' ');
+        // Only ASCII syntax is removed or replaced; UTF-8 boundaries are unchanged.
+        let token = if changed {
+            Cow::Owned(String::from_utf8(query_unescape(token.as_bytes())).unwrap())
+        } else {
+            Cow::Borrowed(token)
+        };
         // Case and normalization are determined before removing term operators.
         let lower: String = token.chars().map(algo::to_lower).collect();
         let case_sensitive = case == Case::Respect || case == Case::Smart && token != lower;
         let normalize = normalize && lower.chars().all(|c| algo::normalize_rune(c) == c);
-        let mut text = if case_sensitive {
-            token.as_str()
-        } else {
-            lower.as_str()
-        };
-        let mut typ = if fuzzy { Fuzzy } else { Exact };
-        if !set.is_empty() && !after_bar && text == "|" {
-            switch_set = false;
-            after_bar = true;
-            continue;
-        }
-        after_bar = false;
-        let inv = text.starts_with('!');
-        if inv {
-            text = &text[1..];
-            typ = Exact;
-        }
-        if text != "$" && text.ends_with('$') {
-            text = &text[..text.len() - 1];
-            typ = Suffix;
-        }
-        if text.len() > 2 && text.starts_with('\'') && text.ends_with('\'') {
-            text = &text[1..text.len() - 1];
-            typ = ExactBoundary;
-        } else if let Some(rest) = text.strip_prefix('\'') {
-            text = rest;
-            typ = if fuzzy && !inv { Exact } else { Fuzzy };
-        } else if let Some(rest) = text.strip_prefix('^') {
-            text = rest;
-            typ = if typ == Suffix { Equal } else { Prefix };
-        }
-        if !text.is_empty() {
-            if switch_set {
+        let text = if case_sensitive { token.as_ref() } else { lower.as_str() };
+        let (start, end, typ, inv) = term_operands(text.as_bytes(), fuzzy);
+        let (append, split, bar, next_split) =
+            term_group(!set.is_empty(), after_bar, switch_set, text == "|", start == end);
+        after_bar = bar;
+        switch_set = next_split;
+        if append {
+            let text = &text[start..end];
+            if split {
                 sets.push(std::mem::take(&mut set));
             }
             let chars = if normalize {
@@ -146,7 +123,6 @@ pub fn parse_terms(fuzzy: bool, case: Case, normalize: bool, query: &str) -> Vec
                 case_sensitive,
                 normalize,
             });
-            switch_set = true;
         }
     }
     if !set.is_empty() {

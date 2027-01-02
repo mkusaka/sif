@@ -260,3 +260,24 @@ macro_rules! shared_rank {
 }
 #[path = "../crates/sif-core/src/ranked_item.rs"]
 mod result;
+
+mod lemmas_popts;
+#[path = "../crates/sif-core/src/parse_bodies.rs"]
+mod parse;
+macro_rules! env_sink {
+    (trait $trait:ident<$lt:lifetime> { views [$($views:tt)*]
+        $(fn $name:ident(&mut $self:ident $(, $arg:ident: $ty:ty)*) -> [$out:ident: $ret:ty]
+        requires [$($pre:tt)*] ensures [$($post:tt)*];)* }) => {
+        vstd::prelude::verus! {
+            pub(crate) trait $trait<$lt> {
+                $($views)*
+                $(fn $name(&mut $self $(, $arg: $ty)*) -> ($out: $ret)
+                    requires $($pre)*
+                    ensures $($post)*;)*
+            }
+        }
+    };
+}
+
+#[path = "../crates/sif-util/src/quote_bodies.rs"]
+mod quote;

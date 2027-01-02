@@ -1,5 +1,4 @@
 use std::fs;
-use std::hint::black_box;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::os::fd::{AsFd, BorrowedFd};
@@ -403,15 +402,6 @@ fn header_is(name: &[u8], expected: &str) -> bool {
     })
 }
 
-fn key_matches(expected: &[u8], actual: &[u8]) -> bool {
-    expected.len() == actual.len()
-        && expected
-            .iter()
-            .zip(actual)
-            .fold(0, |diff, (a, b)| black_box(diff | (a ^ b)))
-            == 0
-}
-
 // Like the Go scanner, split at CRLF first; if no CRLF is buffered, the
 // remaining bytes become a final token as soon as content-length is satisfied.
 struct Scanner<'a, C> {
@@ -445,7 +435,7 @@ impl<'a, C: Connection> Scanner<'a, C> {
                 let start = std::mem::replace(&mut self.start, end);
                 return Some(&self.data[start..end]);
             }
-            if self.eof || (!data.is_empty() && body_size + data.len() >= content_length) {
+            if crate::kernels::request_buffer_done(self.eof, data.len(), body_size, content_length) {
                 self.done = true;
                 return Some(&self.data[self.start..self.end]);
             }
@@ -459,7 +449,7 @@ impl<'a, C: Connection> Scanner<'a, C> {
                     self.done = true;
                     break;
                 }
-                self.data.resize((2 * self.end).min(MAX_TOKEN_SIZE), 0);
+                self.data.resize(crate::kernels::scanner_capacity(self.end, MAX_TOKEN_SIZE), 0);
             }
             let left = self.deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -511,25 +501,22 @@ impl<A, G: Fn(GetParams) -> String, P: Fn(&[u8]) -> Result<Vec<A>, String>> Http
                         let name = &line[..i];
                         let value = trim_space(&line[i + 1..]);
                         if header_is(name, "content-length") {
-                            match std::str::from_utf8(value)
-                                .ok()
-                                .and_then(|v| v.parse::<usize>().ok())
-                            {
-                                Some(n) if (1..=MAX_CONTENT_LENGTH).contains(&n) => {
-                                    content_length = n
-                                }
-                                _ => return bad("invalid content length"),
-                            }
+                            let Some(n) = crate::kernels::content_length(value, MAX_CONTENT_LENGTH) else {
+                                return bad("invalid content length");
+                            };
+                            content_length = n;
                         } else if header_is(name, "x-api-key") {
                             api_key.clear();
                             api_key.extend_from_slice(value);
                         }
                     }
                 }
-                _ => body.extend_from_slice(line),
+                // Keep only bytes that can reach the action parser. Scanner
+                // still sees CRLF before treating a satisfied length as EOF.
+                _ => crate::kernels::append_http_body(&mut body, line, content_length),
             }
         }
-        if !self.api_key.is_empty() && !key_matches(&self.api_key, &api_key) {
+        if !self.api_key.is_empty() && !crate::kernels::key_matches(&self.api_key, &api_key) {
             return answer(HTTP_UNAUTHORIZED, "", "invalid api key");
         }
         if let Some(query) = query {
@@ -547,13 +534,7 @@ impl<A, G: Fn(GetParams) -> String, P: Fn(&[u8]) -> Result<Vec<A>, String>> Http
         if body.len() < content_length {
             return bad("incomplete request");
         }
-        let mut body = &body[..content_length];
-        while body.first().is_some_and(|b| matches!(b, b'\r' | b'\n')) {
-            body = &body[1..];
-        }
-        while body.last().is_some_and(|b| matches!(b, b'\r' | b'\n')) {
-            body = &body[..body.len() - 1];
-        }
+        let body = crate::kernels::trim_http_body(&body[..content_length]);
         let actions = match (self.parse_actions)(body) {
             Ok(actions) if actions.is_empty() => return bad("no action specified"),
             Ok(actions) => actions,

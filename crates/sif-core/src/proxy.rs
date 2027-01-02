@@ -4,7 +4,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, IsTerminal, Write};
 use std::os::fd::AsFd;
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -48,20 +48,11 @@ pub fn become_records<T: AsRef<[u8]>>(command: impl AsRef<[u8]>, environ: &[T]) 
 }
 
 pub fn escape_single_quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "'\\''"))
+    shell_quote(OsStr::new(text)).into_string().unwrap()
 }
 
 pub(crate) fn shell_quote(text: &OsStr) -> OsString {
-    let mut out = vec![b'\''];
-    for &byte in text.as_bytes() {
-        if byte == b'\'' {
-            out.extend_from_slice(b"'\\''");
-        } else {
-            out.push(byte);
-        }
-    }
-    out.push(b'\'');
-    OsString::from_vec(out)
+    sif_util::quote_posix(text.as_bytes())
 }
 
 /// Startup values for the native border and zoom. Do not pass them to child commands.
