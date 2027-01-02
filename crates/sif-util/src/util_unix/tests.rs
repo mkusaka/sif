@@ -283,8 +283,9 @@ fn wait_readable_distinguishes_input_cancellation_and_timeout() {
 
 #[test]
 fn a_canonical_quoted_word_is_read_back() {
-    assert_eq!(
-        scan_posix_quoted_word("'猫'\\''犬'").as_deref(),
-        Some("猫'犬")
-    );
+    for (word, quoted) in [("", "''"), ("猫'犬", "'猫'\\''犬'"), ("$a b", "'$a b'")] {
+        assert_eq!(quote_posix(word.as_bytes()), quoted);
+        assert_eq!(scan_posix_quoted_word(quoted).as_deref(), Some(word));
+    }
+    assert_eq!(quote_posix(b"a\xff'").as_bytes(), b"'a\xff'\\'''");
 }

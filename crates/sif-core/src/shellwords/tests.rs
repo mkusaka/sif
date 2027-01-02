@@ -156,6 +156,8 @@ fn env() {
         ..Default::default()
     };
     assert_eq!(parser.parse("echo $FOO").unwrap(), ["echo", "bar"]);
+    // Shellwords expands variables in quoted words, even in single quotes.
+    assert_eq!(parser.parse("'$FOO'").unwrap(), ["bar"]);
 }
 
 #[test]

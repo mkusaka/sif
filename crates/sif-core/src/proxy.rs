@@ -529,6 +529,37 @@ mod tests {
     }
 
     #[test]
+    fn popup_arguments_quote_literal_shell_words() {
+        for (text, quoted) in [
+            ("", "''"),
+            ("one two", "'one two'"),
+            ("it's $HOME", r"'it'\''s $HOME'"),
+        ] {
+            assert_eq!(escape_single_quote(text), quoted);
+        }
+    }
+
+    #[test]
+    fn replay_clears_pane_defaults_before_exporting_parent_values() {
+        let (lines, _) = replay_environment();
+        let defaults = [
+            ("FZF_DEFAULT_COMMAND", b"FZF_DEFAULT_COMMAND=".as_slice()),
+            ("FZF_DEFAULT_OPTS", b"FZF_DEFAULT_OPTS=".as_slice()),
+            (
+                "FZF_DEFAULT_OPTS_FILE",
+                b"FZF_DEFAULT_OPTS_FILE=".as_slice(),
+            ),
+        ];
+        for (index, (key, unset)) in defaults.into_iter().enumerate() {
+            assert_eq!(lines.get(index).map(Vec::as_slice), Some(unset));
+            let prefix = [b"export ", unset].concat();
+            let restored = lines.iter().find_map(|line| line.strip_prefix(&*prefix));
+            let parent = std::env::var_os(key).map(|value| shell_quote(&value));
+            assert_eq!(restored, parent.as_deref().map(OsStrExt::as_bytes));
+        }
+    }
+
+    #[test]
     fn transports_binary_records_and_reaps_proxy() {
         let dir = TestDir::new();
         let folder = dir.0.join("path with 'quotes' and $symbols");

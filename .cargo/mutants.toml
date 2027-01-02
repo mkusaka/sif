@@ -55,6 +55,9 @@ exclude_re = [
     "util\\.rs:\\d+:16: replace - with \\+ in simple_lowercase",
     # At max_col no half-open ANSI, nth, or match span can be active.
     "result\\.rs:\\d+:16: replace > with >= in color_offsets",
+    # At end of input, preview_sep_at returns the length without reading a byte;
+    # the extra loop iteration breaks before modifying any options.
+    "options/parsers\\.rs:\\d+:15: replace < with <= in parse_preview_window_impl$",
     # At -1022 both formulas encode the same smallest normal float.
     "options/parsers\\.rs:\\d+:12: replace < with <= in power_of_two",
     # Equal offsets contribute an empty literal to the field template.

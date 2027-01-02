@@ -366,6 +366,7 @@ fn run_tmux_floating_pane(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
 
     #[test]
     fn escape_tmux_format() {
@@ -381,6 +382,25 @@ mod tests {
             ("C#;", r"C##\;"),
         ] {
             assert_eq!(super::escape_tmux_format(given), expected);
+            assert_eq!(escape_tmux_path(Path::new(given)), expected);
+        }
+        // Unix paths can contain non-UTF-8 bytes, which Go passes through.
+        let path = Path::new(OsStr::from_bytes(b"notes/\xff#{pane_id};"));
+        assert_eq!(
+            escape_tmux_path(path).as_bytes(),
+            b"notes/\xff##{pane_id}\\;"
+        );
+    }
+
+    #[test]
+    fn floating_pane_size_is_clamped_to_the_window_and_has_room_for_borders() {
+        for (size, percent, window, expected) in [
+            (50.0, true, 81, 40),
+            (90.0, false, 81, 81),
+            (40.0, false, 81, 40),
+            (1.0, true, 81, 3),
+        ] {
+            assert_eq!(tmux_dim(SizeSpec { size, percent }, window), expected);
         }
     }
 
