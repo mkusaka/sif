@@ -23,13 +23,11 @@
 
 mod tables;
 
-pub(crate) use crate::kernels::Cluster;
-#[cfg(test)]
-use crate::kernels::width_run;
 use crate::kernels::{
-    byte_cluster, classify, cluster_start, decode_scalar, rune_cluster_tail, sum_cluster_widths,
-    width_prefix,
+    byte_cluster, byte_width_limit, classify, decode_scalar, rune_width_limit, sum_cluster_widths,
 };
+#[cfg(test)]
+use crate::kernels::{cluster_start, rune_cluster_tail, width_run};
 
 /// The width assigned to East Asian Ambiguous characters. Set `Wide` for fzf's
 /// `--ambidouble`. Other widths and segmentation do not depend on this choice.
@@ -63,11 +61,11 @@ fn byte_and_scalar_clusters_pair_controls_and_indicators_and_keep_wide_marks() {
     let expected = [(2, 0), (2, 2), (1, 2), (1, 3), (1, 4), (4, 4)];
     let runes: Vec<_> = text.chars().collect();
     let mut rest = runes.as_slice();
-    let mut cluster = Cluster::new(rest[0], AmbiguousWidth::Narrow);
+    let mut cluster = cluster_start(tables::RUNS, rest[0], 1);
     for ((bytes, w), (len, width)) in
         graphemes(text.as_bytes(), AmbiguousWidth::Narrow).zip(expected)
     {
-        let (end, cells, next) = cluster.tail(&rest[1..], AmbiguousWidth::Narrow);
+        let (end, cells, next) = rune_cluster_tail(tables::RUNS, &rest[1..], cluster, 1);
         assert_eq!((end + 1, cells), (len, width));
         assert_eq!(str::from_utf8(bytes).unwrap().chars().count(), len);
         assert_eq!(w, width);
@@ -92,26 +90,29 @@ pub fn decode(input: &[u8]) -> (char, usize) {
     decode_scalar(input)
 }
 
-impl Cluster {
-    #[inline]
-    pub(crate) fn new(ch: char, ambiguous: AmbiguousWidth) -> Self {
-        cluster_start(tables::RUNS, ch, ambiguous as i32)
-    }
-
-    /// Complete this cluster and retain the lookahead for the next call.
-    #[inline]
-    pub(crate) fn tail(self, input: &[char], ambiguous: AmbiguousWidth) -> (usize, i32, Self) {
-        rune_cluster_tail(tables::RUNS, input, self, ambiguous as i32)
-    }
+#[inline]
+pub(crate) fn scalar_width_limit(
+    input: &[char],
+    ambiguous: AmbiguousWidth,
+    prefix: i32,
+    tabstop: i32,
+    limit: i32,
+) -> (usize, i32, Option<i32>) {
+    rune_width_limit(
+        tables::RUNS,
+        input,
+        ambiguous as i32,
+        prefix,
+        tabstop,
+        limit,
+    )
 }
 
 /// Extract one grapheme cluster: `(cluster, rest, monospace_width)`. Call again
 /// with `rest` for the next cluster. Wrapping needs no word/line-break state:
 /// fzf wraps only at grapheme boundaries. Invalid bytes remain in the slices.
 pub fn step(input: &[u8], ambiguous: AmbiguousWidth) -> Option<(&[u8], &[u8], i32)> {
-    let (end, width) = byte_cluster(tables::RUNS, input, ambiguous as i32)?;
-    let (cluster, rest) = input.split_at(end);
-    Some((cluster, rest, width))
+    byte_cluster(tables::RUNS, input, ambiguous as i32)
 }
 
 /// Iterate over raw grapheme slices and their uniseg widths.
@@ -128,23 +129,37 @@ pub fn graphemes(input: &[u8], ambiguous: AmbiguousWidth) -> impl Iterator<Item 
 /// occupies one column, including both bytes in a CRLF cluster.
 #[inline]
 pub fn truncate_bytes(input: &[u8], limit: i32, ambiguous: AmbiguousWidth) -> (&[u8], i32) {
-    let (end, width, _) = width_prefix(input, limit, (), |text, _, ()| {
-        let (cluster, rest, w) = step(text, ambiguous)?;
-        let width = w + cluster
-            .iter()
-            .filter(|&&b| matches!(b, b'\r' | b'\n'))
-            .count() as i32;
-        Some((rest, width, ()))
-    });
+    let (end, width, _) = width_limit::<false>(input, ambiguous, 0, 0, limit);
     (&input[..end], width)
+}
+
+#[inline]
+pub(crate) fn width_limit<const TABS: bool>(
+    input: &[u8],
+    ambiguous: AmbiguousWidth,
+    prefix: i32,
+    tabstop: i32,
+    limit: i32,
+) -> (usize, i32, Option<i32>) {
+    byte_width_limit::<TABS>(
+        tables::RUNS,
+        input,
+        ambiguous as i32,
+        prefix,
+        tabstop,
+        limit,
+    )
 }
 
 /// Raw uniseg width (CR, LF and tab take zero columns).
 pub fn string_width(input: impl AsRef<[u8]>, ambiguous: AmbiguousWidth) -> i32 {
-    string_width_mode(input.as_ref(), ambiguous, false)
+    string_width_mode::<false>(input.as_ref(), ambiguous)
 }
 
 #[inline]
-pub(crate) fn string_width_mode(input: &[u8], ambiguous: AmbiguousWidth, newlines: bool) -> i32 {
-    sum_cluster_widths(tables::RUNS, input, ambiguous as i32, newlines)
+pub(crate) fn string_width_mode<const NEWLINES: bool>(
+    input: &[u8],
+    ambiguous: AmbiguousWidth,
+) -> i32 {
+    sum_cluster_widths::<NEWLINES>(tables::RUNS, input, ambiguous as i32)
 }

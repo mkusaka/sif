@@ -1,6 +1,12 @@
 // Keep executable bodies in kernel_bodies.rs. Normal builds discard contracts;
 // verification/main.rs reads the same bodies with a Verus-aware macro.
 macro_rules! verified_kernel {
+    ($(#[$attr:meta])* fn $name:ident generics [$($params:tt)*]
+        ($($arg:ident: $ty:ty),*) -> [$out:ident: $ret:ty]
+        requires [$($pre:tt)*] ensures [$($post:tt)*] $body:block) => {
+        $(#[$attr])*
+        pub(crate) fn $name<$($params)*>($($arg: $ty),*) -> $ret $body
+    };
     ($(#[$attr:meta])* fn $name:ident<$($param:ident),+>
         ($($arg:ident: $ty:ty),*) -> [$out:ident: $ret:ty]
         $(ghost [$($witness:ident: $witness_ty:ty),+])?
@@ -8,11 +14,11 @@ macro_rules! verified_kernel {
         $(#[$attr])*
         pub(crate) fn $name<$($param),+>($($arg: $ty),*) -> $ret $body
     };
-    ($(#[$attr:meta])* fn $name:ident($($arg:ident: $ty:ty),*) -> [$out:ident: $ret:ty]
+    ($(#[$attr:meta])* fn $name:ident $(<const $n:ident: $nt:ty>)? ($($arg:ident: $ty:ty),*) -> [$out:ident: $ret:ty]
         $(ghost [$($witness:ident: $witness_ty:ty),+])?
         $(by $method:ident)? requires [$($pre:tt)*] ensures [$($post:tt)*] $body:block) => {
         $(#[$attr])*
-        pub(crate) fn $name($($arg: $ty),*) -> $ret $body
+        pub(crate) fn $name $(<const $n: $nt>)? ($($arg: $ty),*) -> $ret $body
     };
 }
 

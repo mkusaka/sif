@@ -337,25 +337,32 @@ cluster_tail!(rune_cluster_tail, char, rune_tail, first_rune);
 
 verified_kernel! {
     #[inline]
-    fn byte_cluster(runs: &[u32], input: &[u8], ambiguous: i32) -> [piece: Option<(usize, i32)>]
+    fn byte_cluster generics ['a](runs: &[u32], input: &'a [u8], ambiguous: i32)
+        -> [piece: Option<(&'a [u8], &'a [u8], i32)>]
     requires [crate::lemmas_pglyph::valid_width_table(runs), 1 <= ambiguous <= 2]
     ensures [
         input.len() == 0 ==> piece.is_none(),
-        input.len() > 0 ==> piece.is_some() && 0 < piece.unwrap().0 <= input.len()
-            && (piece.unwrap().0 as int, piece.unwrap().1) == crate::lemmas_pglyph::first_byte_cluster(runs@, input@, ambiguous),
+        input.len() > 0 ==> piece.is_some() && {
+            let (prefix, suffix, width) = piece.unwrap();
+            let n = prefix.len() as int;
+            &&& 0 < n <= input.len()
+            &&& prefix@ == input@.take(n) && suffix@ == input@.skip(n)
+            &&& (n, width) == crate::lemmas_pglyph::first_byte_cluster(runs@, input@, ambiguous)
+        },
     ] {
         let (&first, rest) = input.split_first()?;
         if first.is_ascii() && (rest.is_empty() || rest[0].is_ascii()) {
             kernel_proof! { crate::lemmas_pglyph::ascii_cluster(runs@, input@, ambiguous); }
             if first == b'\r' && !rest.is_empty() && rest[0] == b'\n' {
-                return Some((2, 0));
+                return Some((&input[..2], &input[2..], 0));
             }
-            return Some((1, (first >= 32 && first != 127) as i32));
+            return Some((&input[..1], rest, (first >= 32 && first != 127) as i32));
         }
         let (ch, n) = super::decode_scalar(input);
         let initial = cluster_start(runs, ch, ambiguous);
         let (end, width, _) = byte_cluster_tail(runs, &input[n..], initial, ambiguous);
-        Some((n + end, width))
+        let end = n + end;
+        Some((&input[..end], &input[end..], width))
     }
 }
 
@@ -375,24 +382,24 @@ verified_kernel! {
 
 verified_kernel! {
     #[inline]
-    fn sum_cluster_widths(runs: &[u32], input: &[u8], ambiguous: i32, newlines: bool) -> [width: i32]
+    fn sum_cluster_widths<const NEWLINES: bool>(runs: &[u32], input: &[u8], ambiguous: i32) -> [width: i32]
     requires [crate::lemmas_pglyph::valid_width_table(runs), 1 <= ambiguous <= 2]
-    ensures [width == crate::lemmas_pglyph::string_cells(runs@, input@, ambiguous, newlines, 0)] {
+    ensures [width == crate::lemmas_pglyph::string_cells(runs@, input@, ambiguous, NEWLINES, 0)] {
         let mut total = 0i32;
         if ascii_prefix(input) == input.len() {
             kernel_proof! { assert(input@.skip(0) =~= input@); }
             verified_for!(b in input.iter(), seen, invariant [
                 forall|j: int| 0 <= j < input.len() ==> #[trigger] input@[j] < 128,
-                crate::lemmas_pglyph::string_cells(runs@, input@, ambiguous, newlines, 0)
-                    == crate::lemmas_pglyph::string_cells(runs@, input@.skip(seen.index@), ambiguous, newlines, total),
+                crate::lemmas_pglyph::string_cells(runs@, input@, ambiguous, NEWLINES, 0)
+                    == crate::lemmas_pglyph::string_cells(runs@, input@.skip(seen.index@), ambiguous, NEWLINES, total),
             ] {
                 kernel_proof! {
                     let s = input@.skip(seen.index@);
                     assert(*b == s[0]);
-                    crate::lemmas_pglyph::ascii_string_step(runs@, s, ambiguous, newlines, total);
+                    crate::lemmas_pglyph::ascii_string_step(runs@, s, ambiguous, NEWLINES, total);
                     assert(s.skip(1) =~= input@.skip(seen.index@ + 1));
                 }
-                let visible = (*b >= 32 && *b != 127) || (newlines && matches!(*b, b'\r' | b'\n'));
+                let visible = (*b >= 32 && *b != 127) || (NEWLINES && matches!(*b, b'\r' | b'\n'));
                 total = total.wrapping_add(visible as i32);
             });
             return total;
@@ -400,12 +407,11 @@ verified_kernel! {
         let mut rest = input;
         kernel_while!([!rest.is_empty()] invariant [
             crate::lemmas_pglyph::valid_width_table(runs), 1 <= ambiguous <= 2,
-            crate::lemmas_pglyph::string_cells(runs@, input@, ambiguous, newlines, 0)
-                == crate::lemmas_pglyph::string_cells(runs@, rest@, ambiguous, newlines, total),
+            crate::lemmas_pglyph::string_cells(runs@, input@, ambiguous, NEWLINES, 0)
+                == crate::lemmas_pglyph::string_cells(runs@, rest@, ambiguous, NEWLINES, total),
         ] decreases [rest.len()] {
-            let (n, raw) = byte_cluster(runs, rest, ambiguous).unwrap();
-            let (piece, next) = rest.split_at(n);
-            let width = newline_cells(piece, raw, newlines);
+            let (piece, next, raw) = byte_cluster(runs, rest, ambiguous).unwrap();
+            let width = newline_cells(piece, raw, NEWLINES);
             kernel_proof! {
                 reveal_with_fuel(crate::lemmas_pglyph::string_cells, 2);
             }
@@ -416,9 +422,363 @@ verified_kernel! {
     }
 }
 
+verified_kernel! {
+    #[inline]
+    fn append_widened(dest: &mut Vec<char>, ascii: &[u8]) -> [out: ()]
+    requires [old(dest)@.len() + ascii.len() <= usize::MAX]
+    ensures [final(dest)@ == old(dest)@ + crate::lemmas_pglyph::widened(ascii@)] {
+        if ascii.is_empty() { return; }
+        let start = dest.len();
+        dest.resize(start + ascii.len(), '\0');
+        let (_prefix, tail) = dest.split_at_mut(start);
+        kernel_proof! {
+            assert(_prefix@ == old(dest)@);
+            assert(tail.len() == ascii.len());
+        }
+        super::copy_byte_runes(ascii, tail, 0);
+        kernel_proof! {
+            assert(tail@ =~= crate::lemmas_pglyph::widened(ascii@));
+            assert(final(dest)@ =~= _prefix@ + tail@);
+        }
+    }
+}
+
+verified_kernel! {
+    /// Decode exactly one replacement scalar per invalid byte.
+    #[inline]
+    fn decode_runes(bytes: &[u8], bits: &[u8], base: u32) -> [decoded: (Vec<char>, bool, bool)]
+    requires [128 <= base, base as int + bits.len() * 8 <= 0x1_0000_0000int]
+    ensures [
+        decoded.0@ == crate::lemmas_pglyph::go_scalars(bytes@),
+        decoded.1 == crate::lemmas_pglyph::fold_present(bits@, base, decoded.0@),
+        decoded.2 == crate::lemmas_pglyph::invalid_utf8(bytes@),
+    ] {
+        let mut runes = Vec::with_capacity(super::count_runes(bytes));
+        let mut fold = false;
+        let mut invalid = false;
+        let mut rest = bytes;
+        kernel_while!([!rest.is_empty()] invariant [
+            128 <= base, base as int + bits.len() * 8 <= 0x1_0000_0000int,
+            runes@.len() + rest.len() <= bytes.len(),
+            crate::lemmas_pglyph::go_scalars(bytes@) == runes@ + crate::lemmas_pglyph::go_scalars(rest@),
+            fold == crate::lemmas_pglyph::fold_present(bits@, base, runes@),
+            crate::lemmas_pglyph::invalid_utf8(bytes@) == (invalid || crate::lemmas_pglyph::invalid_utf8(rest@)),
+        ] decreases [rest.len()] {
+            kernel_with_snapshot!(prefix = [runes@] {
+                if rest[0].is_ascii() {
+                    let n = ascii_prefix(rest);
+                    let (ascii, tail) = rest.split_at(n);
+                    append_widened(&mut runes, ascii);
+                    kernel_proof! {
+                        use crate::lemmas_pglyph::*;
+                        ascii_decode_prefix(rest@, n as int);
+                        assert(!fold_present(bits@, base, widened(ascii@)));
+                        fold_present_append(bits@, base, prefix, widened(ascii@));
+                        assert((prefix + widened(ascii@)) + go_scalars(tail@)
+                            =~= prefix + (widened(ascii@) + go_scalars(tail@)));
+                    }
+                    rest = tail;
+                } else {
+                    let (ch, n) = super::decode_scalar(rest);
+                    let tail = &rest[n..];
+                    fold |= super::bitmap_contains(bits, base, ch as u32);
+                    invalid |= ch == '\u{fffd}' && n == 1;
+                    runes.push(ch);
+                    kernel_proof! {
+                        use crate::lemmas_pglyph::*;
+                        single_invalid_byte(rest@);
+                        fold_present_single(bits@, base, ch);
+                        fold_present_append(bits@, base, prefix, seq![ch]);
+                        assert(prefix.push(ch) =~= prefix + seq![ch]);
+                        assert(runes@ + go_scalars(tail@) =~= prefix + go_scalars(rest@));
+                    }
+                    rest = tail;
+                }
+            });
+        });
+        (runes, fold, invalid)
+    }
+}
+
+verified_kernel! {
+    #[inline]
+    fn resize_scratch(indices: &mut Vec<usize>, runes: &mut Vec<char>,
+        capacity: usize, index_request: usize, rune_request: usize) -> [out: ()]
+    requires []
+    ensures [
+        final(indices)@.len() == if index_request < capacity { index_request as int } else { 0int },
+        final(runes)@.len() == if rune_request < capacity - final(indices)@.len() { rune_request as int } else { 0int },
+        final(indices)@.len() + final(runes)@.len() <= capacity,
+        forall|i: int| 0 <= i < final(indices)@.len() ==> #[trigger] final(indices)@[i]
+            == if i < old(indices)@.len() { old(indices)@[i] } else { 0usize },
+        forall|i: int| 0 <= i < final(runes)@.len() ==> #[trigger] final(runes)@[i]
+            == if i < old(runes)@.len() { old(runes)@[i] } else { '\0' },
+    ] {
+        let (n_indices, n_runes) = super::slab_lengths(capacity, index_request, rune_request);
+        indices.resize(n_indices, 0);
+        runes.resize(n_runes, '\0');
+    }
+}
+
+verified_constants! {
+    pub(crate) enum RuneView<'a> {
+        Bytes(&'a [u8]),
+        Scalars(&'a [char]),
+    }
+}
+
+verified_kernel! {
+    #[inline]
+    fn view_len(view: RuneView<'_>) -> [len: usize]
+    requires []
+    ensures [len == crate::lemmas_pglyph::rune_view(view).len()] {
+        match view {
+            RuneView::Bytes(bytes) => bytes.len(),
+            RuneView::Scalars(runes) => runes.len(),
+        }
+    }
+}
+
+verified_kernel! {
+    #[inline]
+    fn view_get(view: RuneView<'_>, index: usize) -> [rune: char]
+    requires [index < crate::lemmas_pglyph::rune_view(view).len()]
+    ensures [rune == crate::lemmas_pglyph::rune_view(view)[index as int]] {
+        match view {
+            RuneView::Bytes(bytes) => bytes[index] as char,
+            RuneView::Scalars(runes) => runes[index],
+        }
+    }
+}
+
+verified_kernel! {
+    #[inline]
+    fn widen_byte(b: &u8) -> [r: char]
+    requires []
+    ensures [r == *b as char] {
+        *b as char
+    }
+}
+
+verified_kernel! {
+    #[inline]
+    fn widen_runes(bytes: &[u8]) -> [runes: Vec<char>]
+    requires []
+    ensures [runes@ == crate::lemmas_pglyph::widened(bytes@)] {
+        let iter = bytes.iter();
+        let mapped = iter.map(widen_byte);
+        let result: Vec<char> = mapped.collect();
+        kernel_proof! {
+            use vstd::std_specs::iter::IteratorSpec;
+            broadcast use vstd::std_specs::iter::map_postcondition;
+            assert forall|i: int| 0 <= i < bytes.len() implies #[trigger] result@[i] == bytes@[i] as char by {
+                assert(mapped.produces()[i]);
+                assert(result@[i] == mapped.remaining()[i]);
+                assert(widen_byte.ensures((iter.remaining()[i],), mapped.remaining()[i]));
+            }
+            assert(result@ =~= crate::lemmas_pglyph::widened(bytes@));
+        }
+        result
+    }
+}
+
+verified_kernel! {
+    #[inline]
+    fn prefix_slice<T>(slice: &[T], end: usize) -> [prefix: &[T]]
+    requires [end <= slice.len()]
+    ensures [prefix@ == slice@.take(end as int)] {
+        &slice[..end]
+    }
+}
+
+verified_kernel! {
+    #[inline]
+    fn decoded_byte_prefix(bytes: &[u8], end: usize) -> [prefix: &[u8]]
+    requires [end <= crate::lemmas_pglyph::go_scalars(bytes@).len()]
+    ensures [
+        prefix@ == bytes@.take(crate::lemmas_ptext::go_prefix_offset(bytes@, end as int)),
+        crate::lemmas_pglyph::go_scalars(prefix@) == crate::lemmas_pglyph::go_scalars(bytes@).take(end as int),
+    ] {
+        let offset = super::byte_offset(bytes, end);
+        kernel_proof! { crate::lemmas_pglyph::decoded_prefix(bytes@, end as int); }
+        prefix_slice(bytes, offset)
+    }
+}
+
+verified_kernel! {
+    #[inline]
+    fn prepend_runes(prefix: &str, view: RuneView<'_>) -> [runes: Vec<char>]
+    requires [prefix@.len() + crate::lemmas_pglyph::rune_view(view).len() <= usize::MAX]
+    ensures [runes@ == prefix@ + crate::lemmas_pglyph::rune_view(view)] {
+        let mut runes: Vec<char> = prefix.chars().collect();
+        match view {
+            RuneView::Bytes(bytes) => append_widened(&mut runes, bytes),
+            RuneView::Scalars(scalars) => runes.extend_from_slice(scalars),
+        }
+        runes
+    }
+}
+
+verified_kernel! {
+    #[inline]
+    fn prepend_bytes(prefix: &[u8], suffix: &[u8]) -> [output: Vec<u8>]
+    requires [prefix.len() as int + suffix.len() <= usize::MAX]
+    ensures [
+        output@ == prefix@ + suffix@,
+        vstd::utf8::valid_utf8(prefix@) ==>
+            crate::lemmas_pglyph::go_scalars(output@) == vstd::utf8::decode_utf8(prefix@) + crate::lemmas_pglyph::go_scalars(suffix@),
+    ] {
+        let mut output = Vec::with_capacity(prefix.len() + suffix.len());
+        output.extend_from_slice(prefix);
+        output.extend_from_slice(suffix);
+        kernel_proof! {
+            assert(output@ =~= prefix@ + suffix@);
+            if vstd::utf8::valid_utf8(prefix@) {
+                crate::lemmas_pglyph::valid_prefix_appends(prefix@, suffix@);
+                assert(crate::lemmas_pglyph::go_scalars(output@) == crate::lemmas_pglyph::go_scalars(prefix@ + suffix@));
+            }
+        }
+        output
+    }
+}
+
+verified_kernel! {
+    #[inline]
+    fn byte_width_limit<const TABS: bool>(runs: &[u32], input: &[u8], ambiguous: i32,
+        prefix: i32, tabstop: i32, limit: i32) -> [out: (usize, i32, Option<i32>)]
+    requires [
+        crate::lemmas_pglyph::valid_width_table(runs), 1 <= ambiguous <= 2,
+        crate::lemmas_pglyph::byte_walk_safe(runs@, input@, ambiguous, 0, limit, prefix, tabstop, TABS),
+    ]
+    ensures [
+        out.0 <= input.len(),
+        (out.0 as int, out.1, out.2) == crate::lemmas_pglyph::byte_walk(runs@, input@, ambiguous, 0, limit, prefix, tabstop, TABS),
+        out.2.is_some() ==> out.2.unwrap() > limit,
+    ] {
+        let mut remaining = input;
+        let mut width = 0i32;
+        kernel_while!([!remaining.is_empty()] invariant [
+            crate::lemmas_pglyph::valid_width_table(runs), 1 <= ambiguous <= 2,
+            remaining.len() <= input.len(),
+            crate::lemmas_pglyph::byte_walk_safe(runs@, remaining@, ambiguous, width, limit, prefix, tabstop, TABS),
+            ({
+                let (end, accepted, overflow) = crate::lemmas_pglyph::byte_walk(runs@, remaining@, ambiguous, width, limit, prefix, tabstop, TABS);
+                (input.len() - remaining.len() + end, accepted, overflow)
+                    == crate::lemmas_pglyph::byte_walk(runs@, input@, ambiguous, 0, limit, prefix, tabstop, TABS)
+            }),
+        ] decreases [remaining.len()] {
+            let (piece, rest, raw) = byte_cluster(runs, remaining, ambiguous).unwrap();
+            let w = if TABS && matches!(piece, [b'\t']) {
+                let cells = super::tab_width(width, prefix, tabstop);
+                kernel_proof! {
+                    let x = prefix as int + width;
+                    let d = tabstop as int;
+                    vstd::arithmetic::div_mod::lemma_fundamental_div_mod(x, d);
+                    assert((x / d + 1) * d == (x / d) * d + d) by (nonlinear_arith);
+                    assert(cells == crate::lemmas_pglyph::tab_cells(width, prefix, tabstop));
+                }
+                cells
+            } else {
+                newline_cells(piece, raw, true)
+            };
+            let next = width.wrapping_add(w);
+            kernel_proof! {
+                use crate::lemmas_pglyph::*;
+                reveal_with_fuel(byte_walk, 2);
+                reveal_with_fuel(byte_walk_safe, 2);
+                assert(w == byte_measure(piece@, raw, width, prefix, tabstop, TABS));
+            }
+            if next > limit {
+                return (input.len() - remaining.len(), width, Some(next));
+            }
+            remaining = rest;
+            width = next;
+        });
+        (input.len(), width, None)
+    }
+}
+
+verified_kernel! {
+    #[inline]
+    fn rune_width_limit(runs: &[u32], input: &[char], ambiguous: i32,
+        prefix: i32, tabstop: i32, limit: i32) -> [out: (usize, i32, Option<i32>)]
+    requires [
+        crate::lemmas_pglyph::valid_width_table(runs), 1 <= ambiguous <= 2,
+        input.len() > 0 ==> crate::lemmas_pglyph::rune_walk_safe(runs@, input@,
+            crate::lemmas_pglyph::cluster_initial(runs@, input@[0], ambiguous), ambiguous, 0, limit, prefix, tabstop),
+    ]
+    ensures [
+        out.0 <= input.len(), out.2.is_some() ==> out.2.unwrap() > limit,
+        input.len() == 0 ==> out == (0usize, 0i32, None),
+        input.len() > 0 ==> (out.0 as int, out.1, out.2) == crate::lemmas_pglyph::rune_walk(runs@, input@,
+            crate::lemmas_pglyph::cluster_initial(runs@, input@[0], ambiguous), ambiguous, 0, limit, prefix, tabstop),
+    ] {
+        let Some(&first) = input.first() else { return (0, 0, None); };
+        let mut cluster = cluster_start(runs, first, ambiguous);
+        let mut remaining = input;
+        let mut width = 0i32;
+        kernel_while!([!remaining.is_empty()] invariant [
+            crate::lemmas_pglyph::valid_width_table(runs), 1 <= ambiguous <= 2,
+            0 < input.len(), remaining.len() <= input.len(),
+            crate::lemmas_pglyph::rune_walk_safe(runs@, remaining@, cluster, ambiguous, width, limit, prefix, tabstop),
+            ({
+                let (end, accepted, overflow) = crate::lemmas_pglyph::rune_walk(runs@, remaining@, cluster, ambiguous, width, limit, prefix, tabstop);
+                (input.len() - remaining.len() + end, accepted, overflow) == crate::lemmas_pglyph::rune_walk(runs@, input@,
+                    crate::lemmas_pglyph::cluster_initial(runs@, input@[0], ambiguous), ambiguous, 0, limit, prefix, tabstop)
+            }),
+        ] decreases [remaining.len()] {
+            let (extra, cells, next_cluster) = rune_cluster_tail(runs, &remaining[1..], cluster, ambiguous);
+            let (current, rest) = remaining.split_at(1 + extra);
+            let w = match current {
+                ['\t'] => {
+                    let cells = super::tab_width(width, prefix, tabstop);
+                    kernel_proof! {
+                        let x = prefix as int + width;
+                        let d = tabstop as int;
+                        vstd::arithmetic::div_mod::lemma_fundamental_div_mod(x, d);
+                        assert((x / d + 1) * d == (x / d) * d + d) by (nonlinear_arith);
+                        assert(cells == crate::lemmas_pglyph::tab_cells(width, prefix, tabstop));
+                    }
+                    cells
+                }
+                ['\r', '\n'] => 2,
+                ['\r' | '\n'] => 1,
+                _ => cells,
+            };
+            let next = width.wrapping_add(w);
+            kernel_proof! {
+                use crate::lemmas_pglyph::*;
+                reveal_with_fuel(rune_walk, 2);
+                reveal_with_fuel(rune_walk_safe, 2);
+                assert(w == rune_measure(current@, cells, width, prefix, tabstop));
+            }
+            if next > limit { return (input.len() - remaining.len(), width, Some(next)); }
+            remaining = rest;
+            cluster = next_cluster;
+            width = next;
+        });
+        (input.len(), width, None)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scratch_keeps_the_live_prefix_and_zeroes_new_slots() {
+        let mut slots = vec![4, 5, 6, 7];
+        let mut runes = vec!['a'];
+        resize_scratch(&mut slots, &mut runes, 7, 2, 3);
+        assert_eq!(slots, [4, 5]);
+        assert_eq!(runes, ['a', '\0', '\0']);
+        resize_scratch(&mut slots, &mut runes, 7, 7, 1);
+        assert!(slots.is_empty());
+        assert_eq!(runes, ['a']);
+        resize_scratch(&mut slots, &mut runes, 7, 2, 5);
+        assert_eq!(slots, [0, 0]);
+        assert!(runes.is_empty());
+    }
 
     #[test]
     fn ascii_prefix_finds_every_lane_and_scalar_tail() {

@@ -228,7 +228,7 @@ verified_kernel! {
         reply.is_some() ==> {
             let end = reply.unwrap().0;
             6 <= end <= bytes@.len() && bytes@[0] == 27 && bytes@[1] == b'['
-                && bytes@[end - 1] == b'R'
+                && digit(bytes@[2]) && bytes@[end - 1] == b'R'
                 && (first_column ==> bytes@[end - 2] == b'1' && bytes@[end - 3] == b';')
                 && -1 <= reply.unwrap().1.0 && -1 <= reply.unwrap().1.1
         },

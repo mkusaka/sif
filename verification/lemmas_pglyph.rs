@@ -381,6 +381,17 @@ pub(crate) open spec fn navigation(c: u8, m: int) -> crate::event::EventType {
     }
 }
 
+pub open spec fn escape_prefix(s: Seq<u8>) -> int {
+    if s.len() > 2 && s[1] == 27 { 1 } else { 0 }
+}
+
+pub(crate) open spec fn short_escape(lead: u8, m: int) -> Option<crate::event::EventType> {
+    use crate::event::EventType::*;
+    if b'A' <= lead <= b'D' { Some(navigation(lead, m)) }
+    else if b'P' <= lead <= b'S' { Some(seq![F1, F2, F3, F4][lead as int - b'P']) }
+    else { match lead { b'F' => Some(End), b'H' => Some(Home), b'Z' => Some(ShiftTab), b'<' => Some(Mouse), _ => None } }
+}
+
 pub open spec fn modifier_index(c: u8) -> Option<usize> {
     if b'1' <= c <= b'8' { Some((c as int - b'1') as usize) }
     else if c == b'9' { Some(2) } else { None }
@@ -494,6 +505,256 @@ pub proof fn osc_reply(p: Seq<u8>, run: Option<usize>)
         let n = run.unwrap() as int;
         if i < n { assert(digit(p[i])); }
         if n < i { assert(digit(p[n])); }
+    }
+}
+
+pub(crate) open spec fn rune_view(view: crate::glyph::RuneView<'_>) -> Seq<char> {
+    match view {
+        crate::glyph::RuneView::Bytes(bytes) => widened(bytes@),
+        crate::glyph::RuneView::Scalars(runes) => runes@,
+    }
+}
+
+pub open spec fn widened(s: Seq<u8>) -> Seq<char> {
+    Seq::new(s.len(), |i: int| s[i] as char)
+}
+
+pub open spec fn invalid_utf8(s: Seq<u8>) -> bool
+    decreases s.len(),
+{
+    let n = crate::lemmas_ptext::scalar_step(s);
+    0 < n <= s.len() && (!vstd::utf8::valid_first_scalar(s) || invalid_utf8(s.skip(n)))
+}
+
+pub proof fn ascii_decode_prefix(s: Seq<u8>, n: int)
+    requires 0 <= n <= s.len(), forall|j: int| 0 <= j < n ==> #[trigger] s[j] < 128,
+    ensures go_scalars(s) == widened(s.take(n)) + go_scalars(s.skip(n)),
+        invalid_utf8(s) == invalid_utf8(s.skip(n)),
+    decreases n,
+{
+    if n == 0 {
+        assert(s.skip(0) =~= s);
+        assert(widened(s.take(0)) =~= Seq::<char>::empty());
+    } else {
+        ascii_head(s);
+        let rest = s.skip(1);
+        assert forall|j: int| 0 <= j < n - 1 implies #[trigger] rest[j] < 128 by { assert(rest[j] == s[j + 1]); }
+        ascii_decode_prefix(rest, n - 1);
+        assert(widened(s.take(n)) =~= seq![s[0] as char] + widened(rest.take(n - 1)));
+        assert(rest.skip(n - 1) =~= s.skip(n));
+        assert((seq![s[0] as char] + widened(rest.take(n - 1))) + go_scalars(s.skip(n))
+            =~= seq![s[0] as char] + (widened(rest.take(n - 1)) + go_scalars(s.skip(n))));
+    }
+}
+
+pub open spec fn fold_bit(bits: Seq<u8>, base: u32, c: char) -> bool {
+    let offset = c as int - base;
+    0 <= offset < bits.len() * 8
+        && bits[offset / 8] & (1u8 << (offset % 8) as u8) != 0
+}
+
+pub open spec fn fold_present(bits: Seq<u8>, base: u32, runes: Seq<char>) -> bool {
+    exists|i: int| 0 <= i < runes.len() && fold_bit(bits, base, #[trigger] runes[i])
+}
+
+pub proof fn fold_present_single(bits: Seq<u8>, base: u32, ch: char)
+    ensures fold_present(bits, base, seq![ch]) == fold_bit(bits, base, ch),
+{
+    let s = seq![ch];
+    assert(s[0] == ch);
+    if fold_present(bits, base, s) {
+        let i = choose|i: int| 0 <= i < s.len() && fold_bit(bits, base, #[trigger] s[i]);
+        assert(i == 0);
+    } else if fold_bit(bits, base, ch) {
+        assert(exists|i: int| 0 <= i < s.len() && fold_bit(bits, base, #[trigger] s[i])) by { assert(s[0] == ch); }
+    }
+}
+
+pub proof fn fold_present_append(bits: Seq<u8>, base: u32, a: Seq<char>, b: Seq<char>)
+    ensures fold_present(bits, base, a + b) <==> fold_present(bits, base, a) || fold_present(bits, base, b),
+{
+    let c = a + b;
+    if fold_present(bits, base, c) {
+        let i = choose|i: int| 0 <= i < c.len() && fold_bit(bits, base, #[trigger] c[i]);
+        if i < a.len() { assert(a[i] == c[i]); }
+        else { assert(b[i - a.len()] == c[i]); }
+    } else {
+        if fold_present(bits, base, a) {
+            let i = choose|i: int| 0 <= i < a.len() && fold_bit(bits, base, #[trigger] a[i]);
+            assert(c[i] == a[i]);
+        }
+        if fold_present(bits, base, b) {
+            let i = choose|i: int| 0 <= i < b.len() && fold_bit(bits, base, #[trigger] b[i]);
+            assert(c[a.len() + i] == b[i]);
+        }
+    }
+}
+
+pub proof fn single_invalid_byte(s: Seq<u8>)
+    requires s.len() > 0,
+    ensures !vstd::utf8::valid_first_scalar(s) <==>
+        decode_head(s) == '\u{fffd}' && crate::lemmas_ptext::scalar_step(s) == 1,
+{
+    use crate::lemmas_ptext::*;
+    utf8_prefix(s);
+    if vstd::utf8::valid_first_scalar(s) && scalar_step(s) == 1 { ascii_head(s); }
+}
+
+pub proof fn decode_head_prefix(s: Seq<u8>, n: int)
+    requires 0 < s.len(), crate::lemmas_ptext::scalar_step(s) <= n <= s.len(),
+    ensures
+        crate::lemmas_ptext::scalar_step(s.take(n)) == crate::lemmas_ptext::scalar_step(s),
+        decode_head(s.take(n)) == decode_head(s),
+    {
+        use crate::lemmas_ptext::*;
+        use vstd::utf8::*;
+        let p = s.take(n);
+        scalar_step_bounds(s);
+        utf8_prefix(s);
+        utf8_prefix(p);
+        if valid_first_scalar(s) && s[0] >= 128 {
+            assert(multibyte_width(s[0]) <= n);
+        }
+        assert(valid_first_scalar(p) == valid_first_scalar(s));
+        if valid_first_scalar(s) {
+            if s[0] < 128 { ascii_head(s); ascii_head(p); }
+            else if multibyte_width(s[0]) == 2 {} else if multibyte_width(s[0]) == 3 {} else {}
+            assert(decode_first_scalar(p) == decode_first_scalar(s));
+        }
+    }
+
+pub proof fn decoded_prefix(s: Seq<u8>, count: int)
+    requires 0 <= count <= go_scalars(s).len(),
+    ensures
+        0 <= crate::lemmas_ptext::go_prefix_offset(s, count) <= s.len(),
+        go_scalars(s.take(crate::lemmas_ptext::go_prefix_offset(s, count))) == go_scalars(s).take(count),
+    decreases count,
+{
+    use crate::lemmas_ptext::*;
+    if count == 0 {
+        assert(go_scalars(s).take(0) =~= Seq::<char>::empty());
+    } else {
+        scalar_step_bounds(s);
+        assert(s.len() > 0);
+        let n = scalar_step(s);
+        let tail = s.skip(n);
+        decoded_prefix(tail, count - 1);
+        let offset = go_prefix_offset(s, count);
+        decode_head_prefix(s, offset);
+        assert(s.take(offset).skip(n) =~= tail.take(offset - n));
+        assert(go_scalars(s).take(count) =~= seq![decode_head(s)] + go_scalars(tail).take(count - 1));
+    }
+}
+
+pub proof fn valid_prefix_appends(a: Seq<u8>, rest: Seq<u8>)
+    requires vstd::utf8::valid_utf8(a),
+    ensures go_scalars(a + rest) == vstd::utf8::decode_utf8(a) + go_scalars(rest),
+    decreases a.len(),
+{
+    use crate::lemmas_ptext::*;
+    use vstd::utf8::*;
+    reveal(valid_utf8);
+    reveal(decode_utf8);
+    if a.len() == 0 {
+        assert(a + rest =~= rest);
+    } else {
+        let s = a + rest;
+        let n = scalar_step(a);
+        scalar_step_bounds(a);
+        utf8_prefix(a);
+        utf8_prefix(s);
+        if a[0] >= 128 {
+            assert(n == multibyte_width(a[0]));
+        }
+        assert(valid_first_scalar(s));
+        assert(scalar_step(s) == n);
+        assert(s.take(a.len() as int) =~= a);
+        decode_head_prefix(s, a.len() as int);
+        assert(a.skip(n) =~= pop_first_scalar(a));
+        valid_prefix_appends(a.skip(n), rest);
+        assert(s.skip(n) =~= a.skip(n) + rest);
+        assert((seq![decode_head(a)] + decode_utf8(a.skip(n))) + go_scalars(rest)
+            =~= seq![decode_head(a)] + (decode_utf8(a.skip(n)) + go_scalars(rest)));
+    }
+}
+
+pub open spec fn is_tab(piece: Seq<u8>) -> bool { piece.len() == 1 && piece[0] == b'\t' }
+
+pub open spec fn tab_fits(width: i32, prefix: i32, tabstop: i32) -> bool {
+    0 <= prefix as int + width <= i32::MAX && tabstop > 0
+}
+
+pub open spec fn tab_cells(width: i32, prefix: i32, tabstop: i32) -> i32 {
+    (tabstop as int - (prefix as int + width) % tabstop as int) as i32
+}
+
+pub open spec fn byte_measure(piece: Seq<u8>, raw: i32, width: i32, prefix: i32, tabstop: i32, tabs: bool) -> i32 {
+    if tabs && is_tab(piece) { tab_cells(width, prefix, tabstop) }
+    else { line_cells(piece, raw, true) }
+}
+
+// A tab is measured only if the scan actually reaches it. No constraint on
+// tabstop or prefix is needed to truncate (no tab expansion).
+pub(crate) open spec fn byte_walk_safe(runs: Seq<u32>, s: Seq<u8>, a: i32,
+    width: i32, limit: i32, prefix: i32, tabstop: i32, tabs: bool) -> bool
+    decreases s.len(),
+{
+    let (n, raw) = first_byte_cluster(runs, s, a);
+    let p = s.take(n);
+    let next = add_cells(width, byte_measure(p, raw, width, prefix, tabstop, tabs));
+    !tabs || (0 < n <= s.len() ==> (is_tab(p) ==> tab_fits(width, prefix, tabstop))
+        && (next <= limit ==> byte_walk_safe(runs, s.skip(n), a, next, limit, prefix, tabstop, tabs)))
+}
+
+pub(crate) open spec fn byte_walk(runs: Seq<u32>, s: Seq<u8>, a: i32,
+    width: i32, limit: i32, prefix: i32, tabstop: i32, tabs: bool) -> (int, i32, Option<i32>)
+    decreases s.len(),
+{
+    let (n, raw) = first_byte_cluster(runs, s, a);
+    if !(0 < n <= s.len()) { (0, width, None) }
+    else {
+        let next = add_cells(width, byte_measure(s.take(n), raw, width, prefix, tabstop, tabs));
+        if next > limit { (0, width, Some(next)) }
+        else {
+            let (end, accepted, overflow) = byte_walk(runs, s.skip(n), a, next, limit, prefix, tabstop, tabs);
+            (n + end, accepted, overflow)
+        }
+    }
+}
+
+pub open spec fn rune_tab(s: Seq<char>) -> bool { s.len() == 1 && s[0] == '\t' }
+
+pub open spec fn rune_measure(s: Seq<char>, raw: i32, width: i32, prefix: i32, tabstop: i32) -> i32 {
+    if rune_tab(s) { tab_cells(width, prefix, tabstop) }
+    else if s.len() == 1 && (s[0] == '\r' || s[0] == '\n') { 1 }
+    else if s.len() == 2 && s[0] == '\r' && s[1] == '\n' { 2 }
+    else { raw }
+}
+
+pub(crate) open spec fn rune_walk_safe(runs: Seq<u32>, s: Seq<char>, cluster: Cluster, a: i32,
+    width: i32, limit: i32, prefix: i32, tabstop: i32) -> bool
+    decreases s.len(),
+{
+    let (n, raw, lookahead) = rune_tail(runs, s.skip(1), cluster, a);
+    let p = s.take(n + 1);
+    let next = add_cells(width, rune_measure(p, raw, width, prefix, tabstop));
+    0 < n + 1 <= s.len() ==> (rune_tab(p) ==> tab_fits(width, prefix, tabstop))
+        && (next <= limit ==> rune_walk_safe(runs, s.skip(n + 1), lookahead, a, next, limit, prefix, tabstop))
+}
+
+pub(crate) open spec fn rune_walk(runs: Seq<u32>, s: Seq<char>, cluster: Cluster, a: i32,
+    width: i32, limit: i32, prefix: i32, tabstop: i32) -> (int, i32, Option<i32>)
+    decreases s.len(),
+{
+    let (n, raw, lookahead) = rune_tail(runs, s.skip(1), cluster, a);
+    if !(0 < n + 1 <= s.len()) { (0, width, None) }
+    else {
+        let next = add_cells(width, rune_measure(s.take(n + 1), raw, width, prefix, tabstop));
+        if next > limit { (0, width, Some(next)) }
+        else {
+            let (end, accepted, overflow) = rune_walk(runs, s.skip(n + 1), lookahead, a, next, limit, prefix, tabstop);
+            (n + 1 + end, accepted, overflow)
+        }
     }
 }
 

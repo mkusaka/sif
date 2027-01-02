@@ -673,6 +673,13 @@ verified_kernel! {
         input.len() >= 2 && input@[1] == 8 ==> out == (CtrlAltBackspace, '\0', 2usize, 0usize),
         input.len() >= 2 && 1 <= input@[1] <= 26 && input@[1] != 8 ==>
             out.0 == CtrlAlt && out.1 as int == input@[1] as int + 96 && out.2 == 2 && out.3 == 0,
+        {
+            let skipped = crate::lemmas_pglyph::escape_prefix(input@);
+            let frame = input@.skip(skipped);
+            let short = crate::lemmas_pglyph::short_escape(frame[2], 2 * skipped);
+            frame.len() >= 3 && (frame[1] == b'[' || frame[1] == b'O') && short.is_some()
+                ==> out == (short.unwrap(), '\0', 3usize, skipped as usize)
+        },
     ] {
         if input.len() < 2 { return (Esc, '\0', 1, 0); }
         if let Some((end, _)) = offset_reply(input, false) { return (Invalid, '\0', end, 0); }
@@ -704,13 +711,15 @@ verified_kernel! {
                     _ => None,
                 };
                 if let Some(key) = result { return (key, '\0', size, skipped); }
-                if let Ok(Some(end)) = csi_end(bytes) {
-                    if end > 4 { return (Invalid, '\0', end, skipped); }
+                match csi_end(bytes) {
+                    Ok(Some(end)) if end > 4 => return (Invalid, '\0', end, skipped),
+                    _ => {}
                 }
             }
             b']' | b'P' | b'_' => {
-                if let Some(end) = string_end(bytes) {
-                    if string_reply(bytes) { return (Invalid, '\0', end, skipped); }
+                match string_end(bytes) {
+                    Some(end) if string_reply(bytes) => return (Invalid, '\0', end, skipped),
+                    _ => {}
                 }
             }
             _ => {}
@@ -731,14 +740,11 @@ verified_kernel! {
         replacement.is_some() ==> 3 <= replacement.unwrap() <= bytes.len(),
         replacement.is_some() ==> crate::lemmas_pterm::csi_final(bytes@, replacement.unwrap() as int - 1),
     ] {
-        if bytes.len() >= 3 && csi_introducer(bytes[1]) {
-            if let Ok(Some(end)) = csi_end(bytes) {
-                if end < size && kind == Invalid || end > 4 && end > size {
-                    return Some(end);
-                }
-            }
+        if bytes.len() < 3 || !csi_introducer(bytes[1]) { return None; }
+        match csi_end(bytes) {
+            Ok(Some(end)) if end < size && kind == Invalid || end > 4 && end > size => Some(end),
+            _ => None,
         }
-        None
     }
 }
 

@@ -10,11 +10,11 @@ use std::sync::{
 };
 
 use crate::kernels::{
-    FOLD, KNOWN, ascii_prefix, bitmap_contains, byte_offset, cache_trim, copy_byte_runes,
-    copy_char_runes, count_runes, discard_trim, leading_bytes, leading_runes, num_byte_lines,
-    num_rune_lines, raw_span_end, shared_trim_end, split_lines, suffix_bytes, suffix_runes,
-    trailing_bytes, trailing_runes, trim_right_end, trimmed_bytes, trimmed_runes, width_prefix,
-    wrap_lines,
+    FOLD, KNOWN, RuneView, bitmap_contains, cache_trim, copy_byte_runes, copy_char_runes,
+    decode_runes, decoded_byte_prefix, discard_trim, leading_bytes, leading_runes, num_byte_lines,
+    num_rune_lines, prefix_slice, prepend_bytes, prepend_runes, raw_span_end, shared_trim_end,
+    split_lines, suffix_bytes, suffix_runes, trailing_bytes, trailing_runes, trim_right_end,
+    trimmed_bytes, trimmed_runes, view_get, view_len, widen_runes, width_prefix, wrap_lines,
 };
 
 #[derive(Clone, Debug)]
@@ -223,31 +223,7 @@ pub fn to_chars(bytes: impl AsRef<[u8]>) -> Chars {
 }
 
 fn from_non_ascii(bytes: &[u8]) -> Chars {
-    let mut runes = Vec::with_capacity(count_runes(bytes));
-    let mut fold = false;
-    let mut invalid = false;
-    for chunk in bytes.utf8_chunks() {
-        let mut rest = chunk.valid();
-        while !rest.is_empty() {
-            // Widen each ASCII run as a block; most text mixes long runs of it
-            // with a few wider characters.
-            let ascii = ascii_prefix(rest.as_bytes());
-            runes.extend(rest.as_bytes()[..ascii].iter().map(|&b| char::from(b)));
-            let mut chars = rest[ascii..].chars();
-            while let Some(c) = chars.next() {
-                fold |= may_fold_to_ascii(c);
-                runes.push(c);
-                if chars.as_str().as_bytes().first().is_some_and(u8::is_ascii) {
-                    break;
-                }
-            }
-            rest = chars.as_str();
-        }
-        // Go decodes one replacement rune per invalid byte, not per invalid sequence.
-        let n = chunk.invalid().len();
-        invalid |= n != 0;
-        runes.extend(std::iter::repeat_n(char::REPLACEMENT_CHARACTER, n));
-    }
+    let (runes, fold, invalid) = decode_runes(bytes, &FOLDABLE, FOLD_LO);
     let runes = runes.into_boxed_slice();
     let text = if invalid {
         Text::Invalid(Box::new(InvalidText {
@@ -342,22 +318,27 @@ impl Chars {
     }
 
     #[inline]
-    pub fn get(&self, i: usize) -> char {
+    fn view(&self) -> RuneView<'_> {
         match &self.text {
-            Text::Bytes(bytes) => char::from(bytes[i]),
-            Text::SharedAscii(slice) => char::from(slice.bytes()[i]),
-            Text::Runes(runes) => runes[i],
-            Text::Invalid(invalid) => invalid.runes[i],
+            Text::Bytes(bytes) => RuneView::Bytes(bytes),
+            Text::SharedAscii(slice) => RuneView::Bytes(slice.bytes()),
+            Text::Runes(runes) => RuneView::Scalars(runes),
+            Text::Invalid(invalid) => RuneView::Scalars(&invalid.runes),
         }
+    }
+
+    #[inline]
+    pub fn get(&self, i: usize) -> char {
+        view_get(self.view(), i)
     }
 
     #[inline]
     pub fn len(&self) -> usize {
         match &self.text {
-            Text::Bytes(bytes) => bytes.len(),
+            Text::Bytes(bytes) => view_len(RuneView::Bytes(bytes)),
             Text::SharedAscii(slice) => (slice.end - slice.start) as usize,
-            Text::Runes(runes) => runes.len(),
-            Text::Invalid(invalid) => invalid.runes.len(),
+            Text::Runes(runes) => view_len(RuneView::Scalars(runes)),
+            Text::Invalid(invalid) => view_len(RuneView::Scalars(&invalid.runes)),
         }
     }
 
@@ -428,14 +409,14 @@ impl Chars {
             return;
         }
         match &mut self.text {
-            Text::Bytes(bytes) => *bytes = bytes[..end].into(),
+            Text::Bytes(bytes) => *bytes = prefix_slice(bytes, end).into(),
             Text::SharedAscii(slice) => {
                 slice.end = shared_trim_end(slice.start, slice.end, end);
             }
-            Text::Runes(runes) => *runes = runes[..end].into(),
+            Text::Runes(runes) => *runes = prefix_slice(runes, end).into(),
             Text::Invalid(invalid) => {
-                invalid.runes = invalid.runes[..end].into();
-                invalid.bytes = invalid.bytes[..byte_offset(&invalid.bytes, end)].into();
+                invalid.runes = prefix_slice(&invalid.runes, end).into();
+                invalid.bytes = decoded_byte_prefix(&invalid.bytes, end).into();
             }
         }
         let metadata = self.metadata.get_mut();
@@ -465,15 +446,9 @@ impl Chars {
     }
 
     pub fn to_runes(&self) -> Cow<'_, [char]> {
-        match self.runes() {
-            Some(runes) => Cow::Borrowed(runes),
-            None => Cow::Owned(
-                self.bytes()
-                    .unwrap()
-                    .iter()
-                    .map(|&b| char::from(b))
-                    .collect(),
-            ),
+        match self.view() {
+            RuneView::Bytes(bytes) => Cow::Owned(widen_runes(bytes)),
+            RuneView::Scalars(runes) => Cow::Borrowed(runes),
         }
     }
 
@@ -491,28 +466,20 @@ impl Chars {
         }
         if let Some(bytes) = self.bytes() {
             self.text = if prefix.is_ascii() {
-                Text::Bytes([prefix.as_bytes(), bytes].concat().into_boxed_slice())
+                Text::Bytes(prepend_bytes(prefix.as_bytes(), bytes).into_boxed_slice())
             } else {
-                Text::Runes(
-                    prefix
-                        .chars()
-                        .chain(bytes.iter().copied().map(char::from))
-                        .collect(),
-                )
+                Text::Runes(prepend_runes(prefix, RuneView::Bytes(bytes)).into_boxed_slice())
             };
         } else {
             match &mut self.text {
                 Text::Runes(runes) => {
-                    *runes = prefix.chars().chain(runes.iter().copied()).collect()
+                    *runes = prepend_runes(prefix, RuneView::Scalars(runes)).into_boxed_slice();
                 }
                 Text::Invalid(invalid) => {
-                    invalid.bytes = [prefix.as_bytes(), &invalid.bytes]
-                        .concat()
-                        .into_boxed_slice();
-                    invalid.runes = prefix
-                        .chars()
-                        .chain(invalid.runes.iter().copied())
-                        .collect();
+                    invalid.bytes =
+                        prepend_bytes(prefix.as_bytes(), &invalid.bytes).into_boxed_slice();
+                    invalid.runes =
+                        prepend_runes(prefix, RuneView::Scalars(&invalid.runes)).into_boxed_slice();
                 }
                 Text::Bytes(_) | Text::SharedAscii(_) => unreachable!("handled byte storage"),
             }
@@ -1500,6 +1467,7 @@ const GRAPHEME_INFO: &[(u32, u32, u8)] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kernels::count_runes;
 
     fn random(seed: u64) -> impl FnMut(usize) -> usize {
         let mut state = seed;
@@ -1524,6 +1492,37 @@ mod tests {
             bytes = &bytes[n..];
         }
         out
+    }
+
+    #[test]
+    fn storage_views_prepend_and_cut_keep_the_same_rune_prefix() {
+        let batch = TextArena::new(b"beforeabcafter");
+        let mut values = [
+            (to_chars(b"abc"), b"abc".as_slice()),
+            (batch.view(6..9), b"abc".as_slice()),
+            (to_chars("aÉc"), "aÉc".as_bytes()),
+            (to_chars(b"a\xf0\x9fc"), b"a\xf0\x9fc".as_slice()),
+        ];
+        for (text, raw) in &mut values {
+            let expected = reference_decode(raw);
+            assert_eq!(text.to_runes().as_ref(), expected);
+            assert_eq!(text.len(), expected.len());
+            for (i, ch) in expected.iter().enumerate() {
+                assert_eq!(text.get(i), *ch);
+            }
+            text.prepend("ç");
+            let mut bytes = "ç".as_bytes().to_vec();
+            bytes.extend_from_slice(raw);
+            assert_eq!(text.to_bytes().as_ref(), bytes);
+            text.slice_right(3);
+            assert_eq!(text.to_runes().as_ref(), &reference_decode(&bytes)[..3]);
+            let kept = if raw.starts_with(b"a\xf0") {
+                4
+            } else {
+                bytes.len() - 1
+            };
+            assert_eq!(text.to_bytes().as_ref(), &bytes[..kept]);
+        }
     }
 
     #[test]
