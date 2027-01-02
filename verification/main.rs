@@ -87,7 +87,42 @@ macro_rules! kernel_proof {
     };
 }
 
+macro_rules! v2_specs {
+    ($($tt:tt)*) => { vstd::prelude::verus! { $($tt)* } };
+}
+
+macro_rules! v2_loop {
+    (invariant [$($inv:tt)*] decreases [$($dec:tt)*] $body:block) => {
+        vstd::prelude::verus_exec_expr! { loop invariant $($inv)* decreases $($dec)* $body }
+    };
+}
+
+macro_rules! v2_ghost {
+    ($name:ident : $ty:ty = $value:tt) => {
+        let $name: Ghost<$ty> = vstd::prelude::verus_exec_expr! { Ghost($value) };
+    };
+}
+
+macro_rules! v2_call {
+    ($f:ident $(::<$last:tt>)? ($($arg:expr),*), [$($ghost:tt)*]) => {
+        vstd::prelude::verus_exec_expr! { $f $(::<$last>)? ($($arg,)* $($ghost)*) }
+    };
+}
+
+macro_rules! v2_closure {
+    ([$($args:tt)*] -> [$out:ident: $ty:ty] requires [$($pre:tt)*] ensures [$($post:tt)*] $body:block) => {
+        vstd::prelude::verus_exec_expr! { |$($args)*| -> ($out: $ty)
+            requires $($pre)*
+            ensures $($post)*
+            $body
+        }
+    };
+}
+
 mod lemmas_algo;
+mod lemmas_pv2;
+#[path = "../crates/sif-algo/src/v2_bodies.rs"]
+mod v2;
 mod lemmas_core;
 mod lemmas_util;
 #[macro_use]

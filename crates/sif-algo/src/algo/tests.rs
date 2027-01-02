@@ -1,7 +1,8 @@
 use super::*;
 use crate::kernels::{
     BONUS_CAMEL_123, BONUS_CONSECUTIVE, BONUS_FIRST_CHAR_MULTIPLIER, BONUS_NON_WORD,
-    SCORE_GAP_EXTENSION, SCORE_GAP_START, SCORE_MATCH, gap,
+    SCORE_GAP_EXTENSION, SCORE_GAP_START, SCORE_MATCH, V2_MAX_PATTERN, first_match_score,
+    first_row, gap, matrix_index, score_cell,
 };
 use sif_util::chars::to_chars;
 
