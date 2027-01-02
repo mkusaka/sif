@@ -629,6 +629,22 @@ fn v2_scores_and_backtraces_ambiguous_matches() {
             "{text:?} / {pattern:?}"
         );
     }
+    // The score decays to zero between `a` and `b`. A tie at zero is not a hit,
+    // even if the consecutive tail makes backtracking prefer a hit on ties.
+    let text = to_chars(format!("a{}bc", "x".repeat(36)));
+    assert_eq!(
+        fuzzy_match_v2(
+            &Scheme::default(),
+            true,
+            false,
+            true,
+            &text,
+            &['a', 'b', 'c'],
+            true,
+            &mut slab
+        ),
+        matched(0, 39, 36, Some(vec![38, 37, 0]))
+    );
 }
 
 #[test]

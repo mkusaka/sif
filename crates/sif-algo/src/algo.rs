@@ -970,7 +970,7 @@ fn exact_match(
         query.case_sensitive,
         disable_rune_prefilter,
     )?;
-    let (mut p, mut i, mut bonus, mut bbonus) = (0, 0, 0, 0);
+    let (mut p, mut i, mut bonus) = (0, 0, 0);
     let (mut best, mut best_bonus) = (None, -1);
     while i < n {
         let t = index_at(i, n, query.forward);
@@ -981,17 +981,9 @@ fn exact_match(
                 bonus = scheme.bonus_at(text, t);
             }
             if boundary {
-                if query.forward && pi == 0 {
-                    bbonus = bonus;
-                } else if !query.forward && pi == m - 1 {
-                    bbonus = if t < n - 1 {
-                        scheme.bonus_at(text, t + 1)
-                    } else {
-                        scheme.white
-                    };
-                }
-                ok = bbonus >= BONUS_BOUNDARY
-                    && (pi != 0 || t == 0 || scheme.class(text.get(t - 1)) <= Delimiter)
+                // Every accepted neighboring separator already guarantees at least
+                // BONUS_BOUNDARY, so there is no separate boundary-bonus check.
+                ok = (pi != 0 || t == 0 || scheme.class(text.get(t - 1)) <= Delimiter)
                     && (pi != m - 1 || t == n - 1 || scheme.class(text.get(t + 1)) <= Delimiter);
             }
         }

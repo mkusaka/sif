@@ -135,6 +135,12 @@ fn fuzzy_prefilter_keeps_one_predecessor_and_the_last_suffix_hit() {
         ascii_fuzzy_index(&case, &['a', 'b'], false, false),
         Some(1..8)
     );
+    // An accent elsewhere in the input cannot change where an uncased CJK rune matches.
+    let mixed = to_chars("é界丁界zzz");
+    assert_eq!(
+        ascii_fuzzy_index(&mixed, &['界', '界'], true, false),
+        Some(0..4)
+    );
     let repeated = to_chars("--a-a");
     assert_eq!(
         ascii_fuzzy_index(&repeated, &['a', 'a', 'a'], true, false),
