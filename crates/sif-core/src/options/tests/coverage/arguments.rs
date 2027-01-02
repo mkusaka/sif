@@ -165,6 +165,23 @@ fn invalid_values_report_reference_diagnostics() {
             "invalid total marker width: 2 (expected: 0, 3 or 6)",
         ),
         ("--history-size=0", "history max must be a positive integer"),
+        (
+            "--history=.",
+            "invalid history file: read .: is a directory",
+        ),
+        (
+            "--history=Cargo.toml/subpath",
+            "invalid history file: open Cargo.toml/subpath: not a directory",
+        ),
+        ("--spinner=\x07", r#"invalid spinner character: "\a""#),
+        (
+            "--spinner=\u{301}",
+            "invalid spinner character: \"\u{301}\"",
+        ),
+        (
+            "--spinner=\u{e0001}",
+            r#"invalid spinner character: "\U000e0001""#,
+        ),
         ("--preview-window=100%", "window size too large (max: 99%)"),
         ("--preview-window=bad", "invalid preview window option: bad"),
         (

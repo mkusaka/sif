@@ -429,6 +429,7 @@ fn delimiter_and_nth_effects_match_filter_mode() {
         (r"\1", r"a\1b", "a/b/"),
         (r"\q", r"a\qb", "a/b/"),
         (r"\x61+", "baac", "b/c/"),
+        ("(a)+", "baac", "b/c/"),
         (r"\x{61}+", "baac", "b/c/"),
         (r"\Q[ab]\E+", "z[ab]]x", "z/x/"),
         (r"[\Q]", r"a[\Q]b", "a/b/"),
@@ -473,6 +474,7 @@ fn go_number_syntax_rounding_and_boundaries() {
         ("0x1p-1074", f64::from_bits(1)),
         ("0x1p-1075", 0.0),
         ("0x1.0000000000000001p-1075", f64::from_bits(1)),
+        ("0x1p-1138", 0.0),
         ("0x1p-2000", 0.0),
         ("0x1.fffffffffffffp1023", f64::MAX),
         ("INF", f64::INFINITY),
@@ -516,5 +518,76 @@ fn go_number_syntax_rounding_and_boundaries() {
         ("-9223372036854775808ns", i64::MIN),
     ] {
         assert_eq!(parsed(&["--bench", input]).bench, nanos, "{input}");
+    }
+}
+
+#[test]
+fn style_presets_define_all_pane_borders() {
+    use BorderShape::{Line, Rounded, Sharp, Undefined};
+    for (spec, borders, preview_info, info_style, cursor_line) in [
+        (
+            "default",
+            [
+                Undefined, Undefined, Undefined, Undefined, Undefined, Rounded, Rounded,
+            ],
+            true,
+            InfoStyle::Default,
+            false,
+        ),
+        (
+            "MINIMAL",
+            [Undefined, Undefined, Undefined, Undefined, Line, Line, Line],
+            false,
+            InfoStyle::Default,
+            false,
+        ),
+        (
+            "full",
+            [
+                Undefined, Rounded, Rounded, Rounded, Rounded, Rounded, Rounded,
+            ],
+            true,
+            InfoStyle::InlineRight,
+            true,
+        ),
+        (
+            "full:sharp",
+            [Undefined, Sharp, Sharp, Sharp, Sharp, Sharp, Sharp],
+            true,
+            InfoStyle::InlineRight,
+            true,
+        ),
+        (
+            "full:line",
+            [Line, Undefined, Line, Line, Line, Line, Line],
+            true,
+            InfoStyle::InlineRight,
+            true,
+        ),
+    ] {
+        let opts = parsed(&["--style", spec]);
+        assert_eq!(
+            [
+                opts.border_shape,
+                opts.list_border_shape,
+                opts.input_border_shape,
+                opts.header_border_shape,
+                opts.footer_border_shape,
+                opts.preview.border,
+                opts.preview2.border,
+            ],
+            borders,
+            "{spec}"
+        );
+        assert_eq!(
+            (
+                opts.preview.info,
+                opts.preview2.info,
+                opts.info_style,
+                opts.cursor_line
+            ),
+            (preview_info, preview_info, info_style, cursor_line),
+            "{spec}"
+        );
     }
 }
