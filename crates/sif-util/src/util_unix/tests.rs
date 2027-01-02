@@ -36,6 +36,8 @@ fn exec_environment_deduplicates_special_keys_and_skips_nul() {
         b"NAME=last",
         b"=drive=new",
         b"=other=kept",
+        b"=driveX=x",
+        b"=driveY=y",
         b"=",
         b"bare",
         b"bare",
@@ -52,6 +54,8 @@ fn exec_environment_deduplicates_special_keys_and_skips_nul() {
             b"NAME=last",
             b"=drive=new",
             b"=other=kept",
+            b"=driveX=x",
+            b"=driveY=y",
             b"=",
             b"bare",
             b"bare"
@@ -174,6 +178,10 @@ fn shell_words_handles_operators_and_unclosed_quotes() {
         (
             r#"sh '1>2' "a;b" `echo x|y` $(echo a&b)"#,
             &["sh", "1>2", "a;b", "`echo x|y`", "$(echo a&b)"][..],
+        ),
+        (
+            r#"sh 'a(b' "c)d" `printf(x)`"#,
+            &["sh", "a(b", "c)d", "`printf(x)`"][..],
         ),
         ("sh | unused", &["sh"][..]),
     ] {
