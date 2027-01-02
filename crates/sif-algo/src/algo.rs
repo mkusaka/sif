@@ -14,8 +14,9 @@ use crate::{
     indexbyte2::{index_byte_two, last_index_byte_two},
     kernels::{
         BONUS_BOUNDARY, BONUS_CAMEL_123, BONUS_CONSECUTIVE, BONUS_FIRST_CHAR_MULTIPLIER,
-        BONUS_NON_WORD, MAX_BONUS, SCORE_MATCH, V2_MAX_PATTERN, first_match_score, first_row, gap,
-        index_at, matrix_index, reversed_span, score_cell, score_split,
+        BONUS_NON_WORD, MAX_BONUS, SCORE_MATCH, gap,
+        best_v2_single, fill_v2_matrix, index_at, reversed_span, scan_v2, scan_v2_two, score_split,
+        v2_allowed, v2_matrix_size,
     },
     normalize::normalize_rune,
     runeindex::{index_ascii_rune, index_rune, last_index_ascii_rune, last_index_rune},
@@ -173,9 +174,6 @@ impl Query<'_> {
         if self.normalize { normalize_rune(c) } else { c }
     }
 
-    fn wins(self, score: i16, best: i16) -> bool {
-        score > best || !self.forward && score == best
-    }
 }
 
 fn matched(start: usize, end: usize, score: i32, pos: Option<Vec<usize>>) -> MatchResult {
@@ -356,27 +354,15 @@ impl<T> DerefMut for Scratch<'_, T> {
 }
 
 fn fuzzy_match_v2_single(scheme: &Scheme, query: Query<'_>, bytes: &[u8], b: u8) -> MatchResult {
-    let (mut score, mut best) = (0, None);
-    let mut from = 0;
-    while let Some(i) = try_skip(&bytes[from..], query.case_sensitive, b) {
-        let i = from + i;
-        let class = scheme.ascii[bytes[i] as usize];
-        let prev = if i == 0 {
-            scheme.initial
-        } else {
-            scheme.ascii[bytes[i - 1] as usize]
-        };
-        let bonus = scheme.bonus(prev, class);
-        let candidate = first_match_score(bonus);
-        if query.wins(candidate, score) {
-            score = candidate;
-            best = Some(i);
-            if query.forward && bonus >= BONUS_BOUNDARY {
-                break;
-            }
-        }
-        from = i + 1;
-    }
+    let (score, best, _) = best_v2_single(
+        bytes, b, query.case_sensitive, query.forward,
+        |from| try_skip(&bytes[from..], query.case_sensitive, b).map(|i| from + i),
+        |i| {
+            let class = scheme.ascii[bytes[i] as usize];
+            let prev = if i == 0 { scheme.initial } else { scheme.ascii[bytes[i - 1] as usize] };
+            scheme.bonus(prev, class)
+        },
+    );
     let i = best?;
     matched(i, i + 1, score.into(), query.with_pos.then(|| vec![i]))
 }
@@ -402,85 +388,17 @@ fn fuzzy_match_v2_two(
         Scratch::take(&mut pool, cells, 0),
     );
     let (p0, p1) = (query.pattern[0] as u8, query.pattern[1] as u8);
-    let (mut f0, mut f1) = (None, None);
-    let (mut best, mut best_at) = (0, 0);
-    let mut previous = scheme.initial;
-    let (mut prev0, mut prev_bonus, mut prev1) = ((0, 0), 0, 0);
-    let (mut gap0, mut gap1) = (false, false);
-
-    for (i, &b) in bytes[scope.clone()].iter().enumerate() {
-        let class = scheme.ascii[b as usize];
-        let bonus = scheme.bonus(previous, class);
-        previous = class;
-        let b = if query.case_sensitive {
-            b
-        } else {
-            b.to_ascii_lowercase()
-        };
-        if f0.is_none() {
-            if b == p0 {
-                f0 = Some(i);
-            }
-        } else if f1.is_none() && b == p1 {
-            f1 = Some(i);
-        }
-        let row0 = first_row(b == p0, prev0.0, bonus, &mut gap0);
-        if query.with_pos {
-            (h0[i], c0[i]) = row0;
-        }
-        if f1.is_some() {
-            let row1 = score_cell(b == p1, prev0, bonus, |_| prev_bonus, prev1, &mut gap1);
-            (prev1, _) = row1;
-            if query.wins(prev1, best) {
-                (best, best_at) = (prev1, i);
-            }
-            if query.with_pos {
-                (h1[i], c1[i]) = row1;
-            }
-        }
-        (prev0, prev_bonus) = (row0, bonus);
-    }
-    let first = [f0?, f1?];
-    let (start, positions) = if query.with_pos {
-        let hs = [&h0[..], &h1[..]];
-        let cs = [&c0[..], &c1[..]];
-        backtrace(&first, best_at, scope.start, |row, col| {
-            (hs[row][col], cs[row][col])
-        })
-    } else {
-        (scope.start + first[0], None)
-    };
+    let (best, best_at, start, positions) = scan_v2_two(
+        &bytes[scope.clone()], p0, p1, query.case_sensitive, query.forward, scope.start,
+        &mut h0, &mut c0, &mut h1, &mut c1, query.with_pos, scheme.initial as usize,
+        |b, previous| {
+            let class = scheme.ascii[b as usize] as usize;
+            let bonus = scheme.bonuses[previous][class];
+            let b = if query.case_sensitive { b } else { b.to_ascii_lowercase() };
+            (b, class, bonus)
+        },
+    )?;
     matched(start, scope.start + best_at + 1, best.into(), positions)
-}
-
-fn backtrace(
-    first: &[usize],
-    best_at: usize,
-    offset: usize,
-    at: impl Fn(usize, usize) -> (i16, i16),
-) -> (usize, Option<Vec<usize>>) {
-    let mut positions = Vec::with_capacity(first.len());
-    let (mut row, mut j, mut prefer) = (first.len() - 1, best_at, true);
-    loop {
-        let (s, consecutive) = at(row, j);
-        let left = if j > first[row] { at(row, j - 1).0 } else { 0 };
-        let old_row = row;
-        // A positive cell at least as high as its left neighbor is a hit: a
-        // gap always lowers the score, and a hit always adds to the diagonal.
-        if s > 0 && (s > left || s == left && prefer) {
-            positions.push(j + offset);
-            if row == 0 {
-                return (j + offset, Some(positions));
-            }
-            row -= 1;
-        }
-        // If a row below exists, we have already moved left from best_at.
-        // Do not read it before its first match, where it may hold stale slab data.
-        prefer = consecutive > 1
-            || (first.get(old_row + 1).is_some_and(|&f| j + 1 >= f)
-                && at(old_row + 1, j + 1).1 > 0);
-        j -= 1;
-    }
 }
 
 // Test hooks are per call, so equivalence checks can run concurrently.
@@ -532,11 +450,7 @@ fn fuzzy_match_v2_inner(
         return None;
     }
     // Avoid prohibitively expensive matrices and overflow of the i16 score.
-    if m > V2_MAX_PATTERN
-        || slab
-            .score_limit()
-            .is_some_and(|cap| n.saturating_mul(m) > cap)
-    {
+    if !v2_allowed(m, n, slab.score_limit()) {
         return fuzzy_match_v1_inner(scheme, query, input, disable.rune_prefilter);
     }
     let bytes = input.bytes();
@@ -592,38 +506,21 @@ fn fuzzy_match_v2_inner(
     input.copy_runes(&mut text, offset);
 
     // Phase 2: bonuses, the first row, and bounds for subsequent rows.
-    let (mut count, mut last) = (0, 0);
-    let (mut best, mut best_at) = (0, 0);
-    let (mut previous, mut left, mut in_gap) = (scheme.initial, 0, false);
-    let head = query.pattern[0];
-    for (i, c) in text.iter_mut().enumerate() {
-        let class = scheme.class(*c);
-        if !query.case_sensitive && class == Upper {
-            *c = to_lower(*c);
-        }
-        if query.normalize && !c.is_ascii() {
-            *c = normalize_rune(*c);
-        }
-        let bonus = scheme.bonus(previous, class);
-        bonuses[i] = bonus;
-        previous = class;
-        if *c == query.pattern[count.min(m - 1)] {
-            if count < m {
-                first[count] = i;
-                count += 1;
+    let (count, last, best, best_at, _) = scan_v2(
+        &mut text, query.pattern, &mut bonuses, &mut h0, &mut c0, &mut first,
+        scheme.initial as usize, query.forward,
+        |mut c, previous| {
+            let class = scheme.class(c);
+            if !query.case_sensitive && class == Upper {
+                c = to_lower(c);
             }
-            last = i;
-        }
-        let hit = *c == head;
-        (h0[i], c0[i]) = first_row(hit, left, bonus, &mut in_gap);
-        left = h0[i];
-        if hit && m == 1 && query.wins(left, best) {
-            (best, best_at) = (left, i);
-            if query.forward && bonus >= BONUS_BOUNDARY {
-                break;
+            if query.normalize && !c.is_ascii() {
+                c = normalize_rune(c);
             }
-        }
-    }
+            let class = class as usize;
+            (c, class, scheme.bonuses[previous][class])
+        },
+    );
     if count != m {
         return None;
     }
@@ -633,90 +530,14 @@ fn fuzzy_match_v2_inner(
     }
 
     // Phase 3: fill the score and consecutive-length matrices, without omissions.
-    let f0 = first[0];
-    let width = last - f0 + 1;
-    let mut h = Scratch::take(&mut pool, width * m, 0);
-    let mut c = Scratch::take(&mut pool, width * m, 0);
-    h[..width].copy_from_slice(&h0[f0..=last]);
-    c[..width].copy_from_slice(&c0[f0..=last]);
-    let (mut prev_h, mut next_h) = h.split_at_mut(width);
-    let (mut prev_c, mut next_c) = c.split_at_mut(width);
-    let (&last_needle, interior) = query.pattern[1..].split_last().unwrap();
-    for (&col, &needle) in first[1..].iter().zip(interior) {
-        let (row_h, rest_h) = next_h.split_at_mut(width);
-        let (row_c, rest_c) = next_c.split_at_mut(width);
-        let start = col - f0;
-        fill_v2_row::<false>(
-            &mut row_h[start..],
-            &mut row_c[start..],
-            &prev_h[start - 1..width - 1],
-            &prev_c[start - 1..width - 1],
-            &text[col..=last],
-            &bonuses,
-            col,
-            needle,
-            query.forward,
-        );
-        (prev_h, next_h, prev_c, next_c) = (row_h, rest_h, row_c, rest_c);
-    }
-    let col = first[m - 1];
-    let start = col - f0;
-    let (best, best_at) = fill_v2_row::<true>(
-        &mut next_h[start..],
-        &mut next_c[start..],
-        &prev_h[start - 1..width - 1],
-        &prev_c[start - 1..width - 1],
-        &text[col..=last],
-        &bonuses,
-        col,
-        last_needle,
-        query.forward,
+    let (width, cells) = v2_matrix_size(first[0], last, m).expect("V2 score matrix size overflow");
+    let mut h = Scratch::take(&mut pool, cells, 0);
+    let mut c = Scratch::take(&mut pool, cells, 0);
+    let (best, best_at, start, positions) = fill_v2_matrix(
+        &mut h, &mut c, &h0, &c0, &text, query.pattern, &bonuses, &first, width, offset,
+        query.forward, query.with_pos,
     );
-    // Phase 4: the start when not backtracking is the first possible start.
-    let (start, positions) = if query.with_pos {
-        backtrace(&first, best_at, offset, |row, col| {
-            let i = matrix_index(row, width, col, f0);
-            (h[i], c[i])
-        })
-    } else {
-        (offset + f0, None)
-    };
     matched(start, offset + best_at + 1, best.into(), positions)
-}
-
-#[inline]
-fn fill_v2_row<const LAST: bool>(
-    h: &mut [i16],
-    c: &mut [i16],
-    diag_h: &[i16],
-    diag_c: &[i16],
-    text: &[char],
-    bonuses: &[i16],
-    col: usize,
-    needle: char,
-    forward: bool,
-) -> (i16, usize) {
-    let mut in_gap = false;
-    let mut left = 0;
-    let (mut best, mut best_at) = (0, 0);
-    let previous = diag_h.iter().copied().zip(diag_c.iter().copied());
-    let current = h.iter_mut().zip(c);
-    let input = text.iter().copied().zip(&bonuses[col..]);
-    for (i, (((h, c), diag), (ch, &bonus))) in current.zip(previous).zip(input).enumerate() {
-        (*h, *c) = score_cell(
-            ch == needle,
-            diag,
-            bonus,
-            |n| bonuses[col + i + 1 - n as usize],
-            left,
-            &mut in_gap,
-        );
-        left = *h;
-        if LAST && (left > best || (!forward && left == best)) {
-            (best, best_at) = (left, col + i);
-        }
-    }
-    (best, best_at)
 }
 
 fn calculate_score(

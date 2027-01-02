@@ -126,14 +126,13 @@ verified_kernel! {
         row < rows,
         f0 <= col && (col as int) < f0 as int + width,
         rows * width <= usize::MAX,
-        row as int * width + col <= usize::MAX,
     ]
     ensures [
         index < rows * width,
         row as int * width <= index < (row as int + 1) * width,
         index == crate::lemmas_algo::matrix_slot(row as int, width as int, col as int, f0 as int),
     ] {
-        row * width + col - f0
+        row * width + (col - f0)
     }
 }
 

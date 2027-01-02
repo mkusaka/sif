@@ -1,5 +1,5 @@
 use super::*;
-use crate::kernels::{SCORE_GAP_EXTENSION, SCORE_GAP_START};
+use crate::kernels::{SCORE_GAP_EXTENSION, SCORE_GAP_START, V2_MAX_PATTERN, first_match_score, first_row, matrix_index, score_cell};
 use sif_util::chars::to_chars;
 
 const WHITE: i16 = BONUS_BOUNDARY + 2;
