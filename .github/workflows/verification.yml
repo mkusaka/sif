@@ -59,6 +59,9 @@ jobs:
           - { name: pattern, crate: sif-core, glob: 'crates/sif-core/src/pattern.rs', features: profiling }
           - { name: chunklist, crate: sif-core, glob: 'crates/sif-core/src/chunklist.rs' }
           - { name: matcher, crate: sif-core, glob: 'crates/sif-core/src/matcher.rs' }
+          # Terminal state. Drawing is covered by the screen comparisons with fzf instead.
+          - { name: list, crate: sif-core, glob: 'crates/sif-core/src/terminal/list.rs' }
+          - { name: list-actions, crate: sif-core, glob: 'crates/sif-core/src/terminal/{actions_input,actions_list,selection,status}.rs' }
         shard: [0, 1, 2, 3, 4, 5, 6, 7]
         include:
           # Width exceeded the runner deadline in the eight-shard matrix.
