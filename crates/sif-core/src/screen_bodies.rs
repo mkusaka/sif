@@ -61,6 +61,155 @@ verified_kernel! {
     }
 }
 
+verified_kernel! {
+    #[inline(always)]
+    fn rune_separator<const AWK: bool>(c: char, sep: char) -> [hit: bool]
+    requires []
+    ensures [hit == rune_sep::<AWK>(c, sep)] {
+        if AWK { (c == ' ') | (c == '\t') | (c == '\n') } else { c == sep }
+    }
+}
+
+verified_kernel! {
+    #[inline(always)]
+    fn rune_separator_mask<const AWK: bool>(block: &[char; 8], sep: char) -> [mask: u16]
+    requires []
+    ensures [mask < 256, forall|i: u16| i < 8 ==> (#[trigger] (mask >> i) & 1 == 1)
+        == rune_sep::<AWK>(block@[i as int], sep)] {
+        let mask = (rune_separator::<AWK>(block[0], sep) as u16)
+            | (rune_separator::<AWK>(block[1], sep) as u16) << 1
+            | (rune_separator::<AWK>(block[2], sep) as u16) << 2
+            | (rune_separator::<AWK>(block[3], sep) as u16) << 3
+            | (rune_separator::<AWK>(block[4], sep) as u16) << 4
+            | (rune_separator::<AWK>(block[5], sep) as u16) << 5
+            | (rune_separator::<AWK>(block[6], sep) as u16) << 6
+            | (rune_separator::<AWK>(block[7], sep) as u16) << 7;
+        kernel_proof! {
+            use crate::lemmas_ptext::{rune_hit_mask, unpack_rune_hit_mask};
+            let lanes = Seq::new(8, |i: int| rune_sep::<AWK>(block@[i], sep));
+            assert(mask == rune_hit_mask(lanes));
+            unpack_rune_hit_mask(lanes, mask);
+        }
+        mask
+    }
+}
+
+verified_kernel! {
+    #[inline]
+    fn first_rune_separator<const AWK: bool>(s: &[char], from: usize, sep: char) -> [end: usize]
+    requires [from <= s.len()]
+    ensures [from <= end <= s.len(), end < s.len() ==> rune_sep::<AWK>(s@[end as int], sep),
+        forall|j: int| from <= j < end ==> !rune_sep::<AWK>(#[trigger] s@[j], sep)] {
+        let (blocks, _tail) = s[from..].as_chunks::<8>();
+        let mut at = from;
+        verified_for!(block in blocks.iter(), seen, invariant [
+            at as int == from as int + 8 * seen.index@,
+            from as int + 8 * blocks.len() + _tail.len() == s.len(),
+            forall|k: int| 0 <= k < blocks.len() ==> (#[trigger] blocks@[k])@ ==
+                s@.subrange(from as int + 8*k, from as int + 8*k + 8),
+            forall|j: int| from <= j < at ==> !rune_sep::<AWK>(#[trigger] s@[j], sep),
+        ] {
+            let mask = rune_separator_mask::<AWK>(block, sep);
+            kernel_proof! { assert(block@ == s@.subrange(at as int, at as int + 8)); }
+            if mask != 0 {
+                let lane = mask.trailing_zeros() as usize;
+                kernel_proof! {
+                    vstd::std_specs::bits::axiom_u16_trailing_zeros(mask);
+                    assert(lane < 16 && (mask >> lane) & 1 == 1);
+                    assert(lane < 8) by (bit_vector)
+                        requires lane < 16, (mask >> lane) & 1 == 1, mask < 256;
+                    assert((mask >> lane as u16) & 1 == 1);
+                    assert forall|j: int| at <= j < at as int + lane
+                        implies !rune_sep::<AWK>(#[trigger] s@[j], sep) by {
+                        let k = (j - at) as u16;
+                        assert(block@[k as int] == s@[j] && (mask >> k) & 1 == 0);
+                    }
+                }
+                return at + lane;
+            }
+            kernel_proof! {
+                assert forall|j: int| at <= j < at + 8 implies !rune_sep::<AWK>(#[trigger] s@[j], sep) by {
+                    let k = (j - at) as u16;
+                    assert(block@[k as int] == s@[j] && (mask >> k) & 1 == 0);
+                }
+            }
+            at += 8;
+        });
+        kernel_while!([at < s.len()] invariant [
+            from <= at <= s.len(),
+            forall|j: int| from <= j < at ==> !rune_sep::<AWK>(#[trigger] s@[j], sep),
+        ] decreases [s.len() - at] {
+            if rune_separator::<AWK>(s[at], sep) { return at; }
+            at += 1;
+        });
+        at
+    }
+}
+
+verified_kernel! {
+    #[inline]
+    fn skip_awk_runes(s: &[char], from: usize) -> [end: usize]
+    requires [from <= s.len()]
+    ensures [from <= end <= s.len(), end < s.len() ==> !rune_sep::<true>(s@[end as int], ' '),
+        forall|j: int| from <= j < end ==> rune_sep::<true>(#[trigger] s@[j], ' ')] {
+        let mut at = from;
+        kernel_while!([at < s.len() && rune_separator::<true>(s[at], ' ')] invariant [
+            from <= at <= s.len(),
+            forall|j: int| from <= j < at ==> rune_sep::<true>(#[trigger] s@[j], ' '),
+        ] decreases [s.len() - at] { at += 1; });
+        at
+    }
+}
+
+verified_kernel! {
+    #[inline]
+    fn rune_field_spans<const AWK: bool>(s: &[char], sep: char) -> [fields: Vec<(usize, usize)>]
+    requires []
+    ensures [rune_fields::<AWK>(s@, sep, fields@)] {
+        let leading = if AWK { skip_awk_runes(s, 0) } else { 0 };
+        let mut begin = leading;
+        let mut fields = Vec::new();
+        kernel_proof! { reveal(rune_partition); }
+        kernel_while!([begin < s.len()] invariant [
+            leading <= begin <= s.len(),
+            rune_leading::<AWK>(s@, leading as int),
+            AWK && begin < s.len() ==> !rune_sep::<true>(s@[begin as int], ' '),
+            rune_partition::<AWK>(s@, sep, fields@, leading as int, begin as int),
+            fields@.len() > 0 ==> fields@.last().0 < begin,
+            !AWK && begin == s.len() && fields@.len() > 0
+                ==> rune_sep::<false>(s@[begin as int - 1], sep),
+        ] decreases [s.len() - begin] {
+            let sep_at = first_rune_separator::<AWK>(s, begin, sep);
+            let end = if sep_at == s.len() { sep_at } else if AWK {
+                skip_awk_runes(s, sep_at + 1)
+            } else { sep_at + 1 };
+            pterm_snapshot!(prior, Seq<(usize, usize)>, fields@);
+            fields.push((begin, end));
+            kernel_proof! {
+                assert(fields@.drop_last() =~= prior@);
+                prove_rune_field::<AWK>(s@, sep, begin as int, sep_at as int, end as int);
+                rune_partition_extend::<AWK>(s@, sep, fields@, leading as int, begin as int, end as int);
+            }
+            if sep_at == s.len() {
+                kernel_proof! { assert(rune_fields::<AWK>(s@, sep, fields@)); }
+                return fields;
+            }
+            begin = end;
+        });
+        if !AWK {
+            pterm_snapshot!(prior, Seq<(usize, usize)>, fields@);
+            fields.push((begin, begin));
+            kernel_proof! {
+                assert(fields@.drop_last() =~= prior@);
+                assert(rune_field::<AWK>(s@, sep, begin as int, begin as int)) by { reveal(rune_field); }
+                rune_partition_extend::<AWK>(s@, sep, fields@, leading as int, begin as int, begin as int);
+            }
+        }
+        kernel_proof! { assert(rune_fields::<AWK>(s@, sep, fields@)); }
+        fields
+    }
+}
+
 pterm_sink! {
     trait FieldOutput {
         view [spec fn fields(&self) -> Seq<Field>;]

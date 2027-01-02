@@ -12,9 +12,10 @@ use std::sync::{
 use crate::kernels::{
     FOLD, KNOWN, RuneView, bitmap_contains, cache_trim, copy_byte_runes, copy_char_runes,
     decode_runes, decoded_byte_prefix, discard_trim, leading_bytes, leading_runes, num_byte_lines,
-    num_rune_lines, prefix_slice, prepend_bytes, prepend_runes, raw_span_end, shared_trim_end,
-    split_lines, suffix_bytes, suffix_runes, trailing_bytes, trailing_runes, trim_right_end,
-    trimmed_bytes, trimmed_runes, view_get, view_len, widen_runes, width_prefix, wrap_lines,
+    num_rune_lines, prefix_slice, prepend_bytes, prepend_runes, raw_span_end, runes_are_ascii,
+    shared_trim_end, split_lines, suffix_bytes, suffix_runes, trailing_bytes, trailing_runes,
+    trim_right_end, trimmed_bytes, trimmed_runes, view_get, view_len, widen_runes, width_prefix,
+    wrap_lines,
 };
 
 #[derive(Clone, Debug)]
@@ -267,6 +268,14 @@ pub fn runes_to_chars(runes: impl Into<Box<[char]>>) -> Chars {
 }
 
 impl Chars {
+    /// Copy decoded text, retaining byte storage for all-ASCII fields.
+    pub fn from_rune_slice(runes: &[char]) -> Self {
+        if runes_are_ascii(runes) {
+            return Self::new(Text::Bytes(runes.iter().map(|&c| c as u8).collect()), false);
+        }
+        runes_to_chars(runes)
+    }
+
     fn new(text: Text, fold: bool) -> Self {
         Self {
             text,

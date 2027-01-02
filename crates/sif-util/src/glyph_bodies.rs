@@ -425,6 +425,58 @@ verified_kernel! {
 
 verified_kernel! {
     #[inline]
+    fn runes_are_ascii(s: &[char]) -> [ascii: bool]
+    requires []
+    ensures [ascii == (forall|i: int| 0 <= i < s.len() ==> (#[trigger] s@[i]) as u32 <= 127)] {
+        let (blocks, tail) = s.as_chunks::<8>();
+        verified_for!(b in blocks.iter(), seen, invariant [
+            8 * blocks.len() + tail.len() == s.len(),
+            forall|k: int| 0 <= k < blocks.len() ==> (#[trigger] blocks@[k])@ == s@.subrange(8*k, 8*k+8),
+            forall|i: int| 0 <= i < 8 * seen.index@ ==> (#[trigger] s@[i]) as u32 <= 127,
+        ] {
+            let (a, c, d, e, f, g, h, j) = (b[0] as u32, b[1] as u32, b[2] as u32, b[3] as u32,
+                b[4] as u32, b[5] as u32, b[6] as u32, b[7] as u32);
+            let or = a | c | d | e | f | g | h | j;
+            kernel_proof! {
+                assert((or <= 127) == (a <= 127 && c <= 127 && d <= 127 && e <= 127
+                    && f <= 127 && g <= 127 && h <= 127 && j <= 127)) by (bit_vector)
+                    requires or == a | c | d | e | f | g | h | j;
+                assert(b@ == s@.subrange(8 * seen.index@, 8 * seen.index@ + 8));
+            }
+            if or > 127 {
+                kernel_proof! {
+                    let lane = if a > 127 { 0int } else if c > 127 { 1int } else if d > 127 { 2int }
+                        else if e > 127 { 3int } else if f > 127 { 4int } else if g > 127 { 5int }
+                        else if h > 127 { 6int } else { 7int };
+                    let i = 8 * seen.index@ + lane;
+                    assert(s@[i] == b@[lane]);
+                    assert(s@[i] as u32 > 127);
+                }
+                return false;
+            }
+            kernel_proof! {
+                assert forall|i: int| 8 * seen.index@ <= i < 8 * (seen.index@ + 1)
+                    implies (#[trigger] s@[i]) as u32 <= 127 by {
+                    let lane = i - 8 * seen.index@;
+                    assert(s@[i] == b@[lane]);
+                    assert(lane == 0 || lane == 1 || lane == 2 || lane == 3 || lane == 4
+                        || lane == 5 || lane == 6 || lane == 7);
+                }
+            }
+        });
+        verified_for!(c in tail.iter(), seen, invariant [
+            8 * blocks.len() + tail.len() == s.len(), tail@ == s@.skip(8 * blocks.len()),
+            forall|i: int| 0 <= i < 8 * blocks.len() + seen.index@ ==> (#[trigger] s@[i]) as u32 <= 127,
+        ] {
+            kernel_proof! { assert(*c == s@[8 * blocks.len() + seen.index@]); }
+            if (*c as u32) > 127 { return false; }
+        });
+        true
+    }
+}
+
+verified_kernel! {
+    #[inline]
     fn append_widened(dest: &mut Vec<char>, ascii: &[u8]) -> [out: ()]
     requires [old(dest)@.len() + ascii.len() <= usize::MAX]
     ensures [final(dest)@ == old(dest)@ + crate::lemmas_pglyph::widened(ascii@)] {

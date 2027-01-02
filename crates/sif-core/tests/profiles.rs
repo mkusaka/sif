@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use profile_assert::{Counting, Profile};
 use sif_core::{
-    Chunk, Delimiter,
+    Chunk, Delimiter, Item,
     chunklist::{CHUNK_SIZE, Chunks},
     filter::ItemBuilder,
     matcher::{MatchRequest, Scanner},
@@ -95,6 +95,29 @@ fn classes_of_common_text_are_looked_up_without_a_search() {
         scan(corpus, query, None)
             .spends_at_most(0.02, "search_category|unicode_category|interval_entry");
     }
+}
+
+#[test]
+#[ignore = "profiles an optimized build"]
+fn decoded_nth_allocates_only_spans_and_selected_text() {
+    let items: Vec<_> = (0..RECORDS)
+        .map(|i| Item::new(format!("café/かな{i}\t日本語\ttail").as_bytes(), i as i32))
+        .collect();
+    let pattern = Pattern::new(
+        "日本",
+        PatternOptions {
+            nth: vec![parse_range("2").unwrap()],
+            delimiter: Delimiter::Literal(b"\t".to_vec()),
+            ..PatternOptions::default()
+        },
+        Arc::default(),
+    );
+    Profile::of(SAMPLES, || {
+        for item in &items {
+            std::hint::black_box(pattern.transform_input(item));
+        }
+    })
+    .allocates_at_most(per_record(3));
 }
 
 #[test]

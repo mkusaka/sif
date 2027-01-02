@@ -24,7 +24,10 @@ use crate::{
     merger::Revision,
     options::{Case, Criterion, FuzzyAlgo},
     result::{Bounds, Offset, RankedItem},
-    tokenizer::{Delimiter, Range, Token, strip_last_delimiter, tokenize_chars, transform},
+    tokenizer::{
+        Delimiter, Range, Token, select_rune_fields, strip_last_delimiter, tokenize_chars,
+        transform,
+    },
 };
 
 pub use crate::kernels::TermType;
@@ -404,6 +407,16 @@ impl Pattern {
     }
 
     pub fn transform_input(&self, item: &Item) -> Vec<Token> {
+        if let Some(runes) = item.text.runes()
+            && let Some(fields) =
+                select_rune_fields(runes, &self.options.delimiter, &self.options.nth)
+        {
+            return fields;
+        }
+        self.transform_encoded_input(item)
+    }
+
+    fn transform_encoded_input(&self, item: &Item) -> Vec<Token> {
         let tokens = tokenize_chars(&item.text, &self.options.delimiter);
         let mut selected = transform(&tokens, &self.options.nth);
         if !self.options.delimiter.is_awk()
