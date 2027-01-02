@@ -607,7 +607,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "sif"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "mimalloc",
  "sif-core",
@@ -616,7 +616,7 @@ dependencies = [
 
 [[package]]
 name = "sif-algo"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "ir-assert",
  "memchr",
@@ -626,7 +626,7 @@ dependencies = [
 
 [[package]]
 name = "sif-core"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "criterion",
  "libc",
@@ -644,7 +644,7 @@ dependencies = [
 
 [[package]]
 name = "sif-tui"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "libc",
  "memchr",
@@ -654,7 +654,7 @@ dependencies = [
 
 [[package]]
 name = "sif-util"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "ir-assert",
  "libc",
