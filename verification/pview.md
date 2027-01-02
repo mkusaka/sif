@@ -121,7 +121,10 @@ removal bit, inserted order, removed slot, minimum run size, toggle version,
 materialized order, SGR reset/channel/RGB shift/empty handling, span endpoints,
 retained LF/tail, ASCII budget/right endpoint/queue charge, preview seam,
 section inset, inline divider, wrapped edge/first step, inserted rune, and
-record advancement.
+record advancement. The reusable extraction body also fails verification if
+it omits the final copied tail or leaves partial scratch data on cancellation.
+The ordinary record tests compare scratch reuse against the old fresh-buffer
+loop, including match positions, rank points, and ANSI carry.
 
 ARM64 Rust 1.101 `-O` spot checks, counting instructions in standalone wrappers
 around the actual bodies: buffered record 45→45, buffered runes 116→116,

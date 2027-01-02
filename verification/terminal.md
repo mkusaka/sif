@@ -150,6 +150,9 @@ Temporarily changed the real bodies and observed failed verification:
   grouped differences in background, and included the color sentinel.
 - List: disallowed a clipped first item, moved outside the low bound, allocated
   one fewer row after the cursor, and omitted clamping to the last item.
+- ANSI block skip: substituted a different control byte, reduced by maximum,
+  shifted the reported scalar and block hits, and advanced the scanner one
+  extra byte. Each mutation was checked against its own kernel contract.
 
 ARM64 Rust 1.101 `-O` assembly spot check of standalone wrappers around the
 before/after bodies (static instruction counts, not timing): CSI 58 → 32,

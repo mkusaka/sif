@@ -726,3 +726,61 @@ allocation-heavy paths; `--with-nth` went from 14 allocations per record to 5.
 
 The `kernel_ir` checks now include the final matrix row: no stack slots, and no
 failure call beyond the entry slice and the first bonus of a consecutive run.
+
+### ANSI record building
+
+The item builder keeps one byte workspace and one span workspace. When a
+rewrite is needed it reserves enough for the input length, then builds the
+final text from that workspace. Unchanged records still borrow the arena
+when possible. The spans move from the scratch vector into one `Arc`
+allocation. Both scratch capacities are retained for the life of the
+builder. For the short ASCII profile fixtures the steady-state allocation
+budget is two per styled record (text and spans) and one for an unstyled
+standalone record. The public extraction API still returns an owned buffer
+for rewritten bytes. Nothing changes in field selection, text decoding,
+or ranking.
+
+When the scanner encounters an ordinary byte, it skips runs in 16-byte
+blocks. A minimum reduction rules out entire blocks before a scalar locator
+checks the possible control bytes. False positives such as tabs fall through
+without affecting the framing or the offset of any later backspace. The
+minimum reduction uses the same source loop on both targets. The scanner
+still visits only a constant number of bytes per skipped byte, including when
+all blocks need the scalar check; control framing is unchanged.
+
+Apple Silicon, Rust 1.101.0 release, five interleaved runs per workload with
+100,000 records and one scan thread. `BASE` is `dc9c4db`. Counts include the
+whole process and kernel work, with stdout redirected to `/dev/null`.
+
+```sh
+python3 benches/ansi-instructions.py "$BASE" "$SIF" target/ansi-workloads --rounds 5
+```
+
+Each pair is median before → median after, in millions of retired instructions. Rare means
+one row in 101 matches `'rareq`; the never-match query is `zzzz` except on the
+all-`a` adversarial input. All rows use `--ansi` except the last control.
+
+| Corpus | Frequent hit | Rare hit | Miss |
+| --- | ---: | ---: | ---: |
+| Short ASCII paths (`main`) | 655.02 → 568.60 | 389.08 → 302.85 | 369.32 → 283.59 |
+| Accents and kana (`かな`) | 780.28 → 670.87 | 729.35 → 621.01 | 605.84 → 497.20 |
+| CJK (`日本`) | 929.81 → 798.53 | 733.90 → 602.58 | 727.65 → 596.06 |
+| 800-character lines (`main`) | 6,997.61 → 6,008.81 | 2,053.13 → 1,065.16 | 2,021.49 → 1,032.80 |
+| 800 `a`s (`aaab`) | — | — | 2,037.72 → 1,041.26 |
+| Dense color changes | — | — | 945.79 → 852.31 |
+| Dense SGR resets | — | — | 353.90 → 339.96 |
+| Shift controls only | — | — | 393.77 → 397.50 |
+| One printable byte | — | — | 70.65 → 69.66 |
+| Tab-separated fields | — | — | 343.18 → 270.21 |
+| Tabs only | — | — | 124.47 → 111.80 |
+| Alternating printable bytes and tabs | — | — | 126.15 → 108.16 |
+| Short ASCII paths without escapes | — | — | 121.24 → 83.74 |
+| Same, without `--ansi` | — | — | 53.38 → 53.50 |
+
+Not retained: reducing five exact byte comparisons with boolean OR looked
+vectorized in isolation, but the inlined AArch64 block became a scalar branch
+tree. Testing that predicate before the normal framing dispatch also penalized
+control-dense input: the shift-only pilot went from 393.45M to 440.04M, and
+still took 421.48M after removing the duplicate dispatch. The minimum
+reduction avoids those per-byte tests on ordinary blocks. The final
+shift-only fixture is the closest to the 1% regression limit (+0.95%).
