@@ -25,6 +25,8 @@ const SIMPLE: &[(&str, &[&str])] = &[
     ("foo \"\" bar ''", &["foo", "", "bar", ""]),
     ("foo \\\\", &["foo", "\\"]),
     ("foo \\& bar", &["foo", "&", "bar"]),
+    ("var '`(a|b)'", &["var", "`(a|b)"]),
+    ("var \"`(a|b)\"", &["var", "`(a|b)"]),
     (
         "sh -c \"printf 'Hello\\tworld\\n'\"",
         &["sh", "-c", "printf 'Hello\tworld\n'"],
@@ -49,6 +51,7 @@ fn simple() {
     for &(input, want) in SIMPLE {
         assert_eq!(parse(input).unwrap(), want, "{input:?}");
     }
+    assert_eq!(parse("--query #literal").unwrap(), ["--query", "#literal"]);
 }
 
 #[test]
@@ -64,7 +67,7 @@ fn comment() {
 
 #[test]
 fn error() {
-    for input in ["foo '", "foo \"", "foo `"] {
+    for input in ["foo '", "foo \"", "foo `", "foo \\"] {
         assert!(parse(input).is_err(), "{input:?}");
     }
 }
@@ -239,8 +242,9 @@ fn have_redirect() {
         parse_env: true,
         ..Default::default()
     };
-    assert_eq!(parser.parse("ls -la 2>foo").unwrap(), ["ls", "-la"]);
-    assert_ne!(parser.position, Some(0));
+    let command = "ls -la 2>foo";
+    assert_eq!(parser.parse(command).unwrap(), ["ls", "-la"]);
+    assert_eq!(&command[parser.position.unwrap()..], "2>foo");
 }
 
 #[test]
