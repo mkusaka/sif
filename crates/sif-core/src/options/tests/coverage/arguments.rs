@@ -462,6 +462,11 @@ fn option_groups_preserve_values_and_order() {
             vec![Action::new(ActionType::ToggleSort)]
         ),])
     );
+    let opts = parsed(&["--listen"]);
+    assert_eq!(
+        (opts.listen_addr, opts.r#unsafe),
+        (Some(ListenAddress::default()), false)
+    );
     let opts = parsed(&["--listen-unsafe=12345"]);
     assert_eq!(
         opts.listen_addr,
@@ -483,6 +488,10 @@ fn option_groups_preserve_values_and_order() {
             .history
             .is_none()
     );
+    let opts = parsed(&["--preview=p", "--preview2=q", "--no-preview", "--nth", "1"]);
+    assert_eq!(opts.preview, default_preview_opts(""));
+    assert_eq!(opts.preview2, default_preview_opts("q"));
+    assert_eq!(opts.nth, [Range { begin: 1, end: 1 }]);
 }
 
 #[test]

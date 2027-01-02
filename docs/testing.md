@@ -148,9 +148,10 @@ not proof of a bug or equivalence; prefer a test for the observable behavioral
 difference. Any equivalence exclusion needs its own reason in
 `.cargo/mutants.toml`. The weekly/manual workflow includes options, actions,
 pattern, chunklist, and matcher. It shards the option arguments, parsers, and
-validation separately, and enables `profiling` for the utility state shard so
-it can exercise the scan counters. Reports are uploaded even when a shard
-fails so missed, timed-out, and unviable mutations can be distinguished.
+validation separately, uses 16 shards for width instead of eight, and enables
+`profiling` for the pattern and utility state shards so tests can check scan
+counters. Reports are uploaded even when a shard fails so missed, timed-out,
+and unviable mutations can be distinguished.
 
 ## Verus
 

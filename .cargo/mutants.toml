@@ -55,9 +55,6 @@ exclude_re = [
     "result\\.rs:\\d+:16: replace > with >= in color_offsets",
     # At -1022 both formulas encode the same smallest normal float.
     "options/parsers\\.rs:\\d+:12: replace < with <= in power_of_two",
-    # Keeping another hex digit exactly at 2^56 just moves four bits from
-    # the sticky suffix into the guard bits; 2^60 + 15 still fits in u64.
-    "options/parsers\\.rs:\\d+:22: replace < with <= in parse_float",
     # Equal offsets contribute an empty literal to the field template.
     "options/parsers\\.rs:\\d+:(?:15|19): replace < with <= in nth_transformer",
     # At the fractional cutoff the two scales round to the same integer ns
