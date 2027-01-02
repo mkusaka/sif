@@ -13,9 +13,12 @@ use sif_util::{
 use crate::{
     indexbyte2::{index_byte_two, last_index_byte_two},
     kernels::{
-        BONUS_BOUNDARY, BONUS_CAMEL_123, BONUS_CONSECUTIVE, BONUS_FIRST_CHAR_MULTIPLIER,
-        BONUS_NON_WORD, MAX_BONUS, SCORE_MATCH, V2_MAX_PATTERN, first_match_score, first_row, gap,
-        index_at, matrix_index, reversed_span, score_cell, score_split,
+        BONUS_BOUNDARY, MAX_BONUS, V2_MAX_PATTERN, first_match_score, first_row, matrix_index,
+        scans::{
+            aligned_score, class_bonus, equal_scored, exact_scored, fold_char, folded_subsequence,
+            fuzzy_index, prefilterable, v1_scored,
+        },
+        score_cell, score_split,
     },
     normalize::normalize_rune,
     runeindex::{index_ascii_rune, index_rune, last_index_ascii_rune, last_index_rune},
@@ -24,17 +27,7 @@ use crate::{
 
 const CLASS_COUNT: usize = 7;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum CharClass {
-    White,
-    NonWord,
-    Delimiter,
-    Lower,
-    Upper,
-    Letter,
-    Number,
-}
-
+pub(crate) use crate::kernels::scans::CharClass;
 use CharClass::{Delimiter, Lower, NonWord, Number, Upper, White};
 const CLASSES: [CharClass; CLASS_COUNT] = [
     White,
@@ -81,25 +74,7 @@ impl Scheme {
             _ => NonWord,
         });
         let bonuses = std::array::from_fn(|p| {
-            std::array::from_fn(|c| {
-                let (p, c) = (CLASSES[p], CLASSES[c]);
-                if c >= NonWord {
-                    match p {
-                        White => return white,
-                        Delimiter => return delimiter,
-                        NonWord => return BONUS_BOUNDARY,
-                        _ => {}
-                    }
-                }
-                if (p == Lower && c == Upper) || (p != Number && c == Number) {
-                    return BONUS_CAMEL_123;
-                }
-                match c {
-                    NonWord | Delimiter => BONUS_NON_WORD,
-                    White => white,
-                    _ => 0,
-                }
-            })
+            std::array::from_fn(|c| class_bonus(CLASSES[p], CLASSES[c], white, delimiter))
         });
         Some(Self {
             white,
@@ -169,8 +144,13 @@ struct Query<'a> {
 impl Query<'_> {
     #[inline]
     fn fold(self, c: char) -> char {
-        let c = if self.case_sensitive { c } else { to_lower(c) };
-        if self.normalize { normalize_rune(c) } else { c }
+        fold_char(
+            c,
+            self.case_sensitive,
+            self.normalize,
+            to_lower,
+            normalize_rune,
+        )
     }
 
     fn wins(self, score: i16, best: i16) -> bool {
@@ -201,13 +181,9 @@ fn try_skip_backwards(bytes: &[u8], case_sensitive: bool, b: u8) -> Option<usize
 // The scan sees neither lowercase nor normalization, so each pattern rune
 // must be unreachable by those transforms (except for ASCII case pairs).
 fn rune_prefilterable(input: &Chars, pattern: &[char], case_sensitive: bool) -> bool {
-    if input.may_fold_to_ascii() && pattern.iter().any(char::is_ascii) {
-        return false;
-    }
-    case_sensitive
-        || pattern.iter().all(|&r| {
-            r.is_ascii() || (to_upper(r) == r && to_lower(r) == r && !may_fold_to_ascii(r))
-        })
+    prefilterable(pattern, input.may_fold_to_ascii(), case_sensitive, |r| {
+        to_upper(r) == r && to_lower(r) == r && !may_fold_to_ascii(r)
+    })
 }
 
 fn rune_fuzzy_index(
@@ -216,6 +192,7 @@ fn rune_fuzzy_index(
     case_sensitive: bool,
 ) -> Option<Range<usize>> {
     fuzzy_index(
+        runes.len(),
         pattern,
         |c, from| {
             if c.is_ascii() {
@@ -234,23 +211,6 @@ fn rune_fuzzy_index(
     )
 }
 
-#[inline]
-fn fuzzy_index(
-    pattern: &[char],
-    find: impl Fn(char, usize) -> Option<usize>,
-    last: impl Fn(char, usize) -> Option<usize>,
-) -> Option<Range<usize>> {
-    let (&head, tail) = pattern.split_first()?;
-    let first = find(head, 0)?;
-    let mut end = first + 1;
-    for &c in tail {
-        end = find(c, end)? + 1;
-    }
-    end = last(*pattern.last().unwrap(), end).map_or(end, |i| i + 1);
-    // Step back one character to account for the preceding character's bonus.
-    Some(first.saturating_sub(1)..end)
-}
-
 fn ascii_fuzzy_index(
     input: &Chars,
     pattern: &[char],
@@ -263,6 +223,7 @@ fn ascii_fuzzy_index(
             return None;
         }
         return fuzzy_index(
+            bytes.len(),
             pattern,
             |c, from| try_skip(&bytes[from..], case_sensitive, c as u8).map(|i| from + i),
             |c, from| try_skip_backwards(&bytes[from..], case_sensitive, c as u8).map(|i| from + i),
@@ -280,14 +241,11 @@ fn ascii_fuzzy_index(
 // Reject a foldable rune line without filling the DP's first row. Keep the
 // original full-line scoring scope on success; this is only a feasibility test.
 fn folded_ascii_subsequence(runes: &[char], query: Query<'_>) -> bool {
-    let mut runes = runes.iter().copied();
-    query.pattern.iter().copied().all(|needle| {
-        let upper = if query.case_sensitive {
-            needle
-        } else {
-            needle.to_ascii_uppercase()
-        };
-        runes.any(|c| {
+    folded_subsequence(
+        runes,
+        query.pattern,
+        query.case_sensitive,
+        |c, needle, upper| {
             c == needle
                 || c == upper
                 || may_fold_to_ascii(c) && {
@@ -302,8 +260,8 @@ fn folded_ascii_subsequence(runes: &[char], query: Query<'_>) -> bool {
                         c
                     }) == needle
                 }
-        })
-    })
+        },
+    )
 }
 
 // A short-lived bump slice over the reusable score array. If a request does
@@ -719,55 +677,6 @@ fn fill_v2_row<const LAST: bool>(
     (best, best_at)
 }
 
-fn calculate_score(
-    scheme: &Scheme,
-    query: Query<'_>,
-    text: &Chars,
-    span: Range<usize>,
-) -> (i32, Option<Vec<usize>>) {
-    let (mut pidx, mut score, mut in_gap, mut consecutive, mut first) = (0, 0, false, 0, 0);
-    let mut pos = query
-        .with_pos
-        .then(|| Vec::with_capacity(query.pattern.len()));
-    let mut prev = if span.start == 0 {
-        scheme.initial
-    } else {
-        scheme.class(text.get(span.start - 1))
-    };
-    for i in span {
-        let c = text.get(i);
-        let class = scheme.class(c);
-        if query.fold(c) == query.pattern[pidx] {
-            if let Some(pos) = &mut pos {
-                pos.push(i);
-            }
-            score += i32::from(SCORE_MATCH);
-            let mut bonus = scheme.bonus(prev, class);
-            if consecutive == 0 || (bonus >= BONUS_BOUNDARY && bonus > first) {
-                first = bonus;
-            }
-            if consecutive != 0 {
-                bonus = bonus.max(first).max(BONUS_CONSECUTIVE);
-            }
-            score += i32::from(if pidx == 0 {
-                bonus * BONUS_FIRST_CHAR_MULTIPLIER
-            } else {
-                bonus
-            });
-            in_gap = false;
-            consecutive += 1;
-            pidx += 1;
-        } else {
-            score += i32::from(gap(in_gap, 0));
-            in_gap = true;
-            consecutive = 0;
-            first = 0;
-        }
-        prev = class;
-    }
-    (score, pos)
-}
-
 /// Find the first feasible alignment in the given direction, then shorten it.
 pub fn fuzzy_match_v1(
     scheme: &Scheme,
@@ -808,27 +717,20 @@ fn fuzzy_match_v1_inner(
         query.case_sensitive,
         disable_rune_prefilter,
     )?;
-    let (m, n) = (query.pattern.len(), text.len());
-    let mut items = (0..n)
-        .map(|i| query.fold(text.get(index_at(i, n, query.forward))))
-        .enumerate();
-    let mut end = 0;
-    for p in 0..m {
-        let needle = query.pattern[index_at(p, m, query.forward)];
-        end = items.find(|&(_, c)| c == needle)?.0 + 1;
-    }
-    let mut items = (0..end)
-        .rev()
-        .map(|i| (i, query.fold(text.get(index_at(i, n, query.forward)))));
-    let mut start = end;
-    for p in (0..m).rev() {
-        let needle = query.pattern[index_at(p, m, query.forward)];
-        start = items.find(|&(_, c)| c == needle)?.0;
-    }
-    if !query.forward {
-        (start, end) = reversed_span(start, end, n);
-    }
-    let (score, pos) = calculate_score(scheme, query, text, start..end);
+    let ((start, end), (score, pos)) = v1_scored(
+        text.len(),
+        query.pattern,
+        query.forward,
+        query.with_pos,
+        scheme.initial,
+        |i| query.fold(text.get(i)),
+        |i| {
+            let c = text.get(i);
+            (query.fold(c), scheme.class(c))
+        },
+        |i| scheme.class(text.get(i)),
+        |prev, class| scheme.bonus(prev, class),
+    )?;
     matched(start, end, score, pos)
 }
 
@@ -904,62 +806,24 @@ fn exact_match(
         query.case_sensitive,
         disable_rune_prefilter,
     )?;
-    let (mut p, mut i, mut bonus) = (0, 0, 0);
-    let (mut best, mut best_bonus) = (None, -1);
-    while i < n {
-        let t = index_at(i, n, query.forward);
-        let pi = index_at(p, m, query.forward);
-        let mut ok = query.fold(text.get(t)) == query.pattern[pi];
-        if ok {
-            if pi == 0 {
-                bonus = scheme.bonus_at(text, t);
-            }
-            if boundary {
-                // Every accepted neighboring separator already guarantees at least
-                // BONUS_BOUNDARY, so there is no separate boundary-bonus check.
-                ok = (pi != 0 || t == 0 || scheme.class(text.get(t - 1)) <= Delimiter)
-                    && (pi != m - 1 || t == n - 1 || scheme.class(text.get(t + 1)) <= Delimiter);
-            }
-        }
-        if ok {
-            p += 1;
-            if p == m {
-                if bonus > best_bonus {
-                    (best, best_bonus) = (Some(i), bonus);
-                }
-                if bonus >= BONUS_BOUNDARY {
-                    break;
-                }
-                i -= p - 1;
-                (p, bonus) = (0, 0);
-            }
-        } else {
-            i -= p;
-            (p, bonus) = (0, 0);
-        }
-        i += 1;
-    }
-    let end = best? + 1;
-    let (start, end) = if query.forward {
-        (end - m, end)
-    } else {
-        (n - end, n - end + m)
-    };
-    let score = if boundary {
-        let mut score = i32::from(bonus);
-        let mut deduct = i32::from(bonus - BONUS_BOUNDARY) + 1;
-        // Underscore boundaries rank lower than the other boundary types.
-        if start > 0 && text.get(start - 1) == '_' {
-            score -= deduct + 1;
-            deduct = 1;
-        }
-        if end < n && text.get(end) == '_' {
-            score -= deduct;
-        }
-        score + i32::from(SCORE_MATCH) * m as i32 + i32::from(scheme.white) * (m as i32 + 1)
-    } else {
-        calculate_score(scheme, query, text, start..end).0
-    };
+    let (start, end, score) = exact_scored(
+        n,
+        query.pattern,
+        query.forward,
+        boundary,
+        scheme.initial,
+        scheme.white,
+        |i| query.fold(text.get(i)),
+        |i| {
+            let c = text.get(i);
+            (query.fold(c), scheme.class(c))
+        },
+        |i| scheme.class(text.get(i)),
+        |prev, class| scheme.bonus(prev, class),
+        |i| scheme.bonus_at(text, i),
+        |i| scheme.class(text.get(i)) <= Delimiter,
+        |i| text.get(i) == '_',
+    )?;
     matched(start, end, score, None)
 }
 
@@ -981,10 +845,6 @@ pub fn prefix_match(
     } else {
         text.leading_whitespaces()
     };
-    let end = start + pattern.len();
-    if end > text.len() {
-        return None;
-    }
     aligned_match(
         scheme,
         Query {
@@ -995,7 +855,8 @@ pub fn prefix_match(
             with_pos: false,
         },
         text,
-        start..end,
+        start,
+        true,
     )
 }
 
@@ -1009,12 +870,11 @@ pub fn suffix_match(
     _with_pos: bool,
     _slab: &mut Slab,
 ) -> MatchResult {
-    let end = if pattern.last().is_some_and(|c| c.is_whitespace()) {
-        text.len()
+    let trailing = if pattern.last().is_some_and(|c| c.is_whitespace()) {
+        0
     } else {
-        text.len() - text.trailing_whitespaces()
+        text.trailing_whitespaces()
     };
-    let start = end.checked_sub(pattern.len())?;
     aligned_match(
         scheme,
         Query {
@@ -1025,7 +885,8 @@ pub fn suffix_match(
             with_pos: false,
         },
         text,
-        start..end,
+        trailing,
+        false,
     )
 }
 
@@ -1033,17 +894,24 @@ fn aligned_match(
     scheme: &Scheme,
     query: Query<'_>,
     text: &Chars,
-    span: Range<usize>,
+    trim: usize,
+    prefix: bool,
 ) -> MatchResult {
-    if span
-        .clone()
-        .zip(query.pattern)
-        .any(|(i, &p)| query.fold(text.get(i)) != p)
-    {
-        return None;
-    }
-    let (score, _) = calculate_score(scheme, query, text, span.clone());
-    matched(span.start, span.end, score, None)
+    let (start, end, score) = aligned_score(
+        text.len(),
+        trim,
+        prefix,
+        query.pattern,
+        scheme.initial,
+        |i| query.fold(text.get(i)),
+        |i| {
+            let c = text.get(i);
+            (query.fold(c), scheme.class(c))
+        },
+        |i| scheme.class(text.get(i)),
+        |prev, class| scheme.bonus(prev, class),
+    )?;
+    matched(start, end, score, None)
 }
 
 pub fn equal_match(
@@ -1062,14 +930,11 @@ pub fn equal_match(
     } else {
         text.leading_whitespaces()
     };
-    let end = if pattern.last()?.is_whitespace() {
-        text.len()
+    let trailing = if pattern.last()?.is_whitespace() {
+        0
     } else {
-        text.len() - text.trailing_whitespaces()
+        text.trailing_whitespaces()
     };
-    if end.checked_sub(start) != Some(pattern.len()) {
-        return None;
-    }
     let query = Query {
         case_sensitive,
         normalize,
@@ -1077,14 +942,15 @@ pub fn equal_match(
         forward: true,
         with_pos: false,
     };
-    if (start..end)
-        .zip(pattern)
-        .any(|(i, &p)| query.fold(text.get(i)) != if normalize { normalize_rune(p) } else { p })
-    {
-        return None;
-    }
-    let score = i32::from(SCORE_MATCH + scheme.white) * pattern.len() as i32
-        + i32::from((BONUS_FIRST_CHAR_MULTIPLIER - 1) * scheme.white);
+    let (start, end, score) = equal_scored(
+        text.len(),
+        start,
+        trailing,
+        pattern,
+        scheme.white,
+        |i| query.fold(text.get(i)),
+        |p| if normalize { normalize_rune(p) } else { p },
+    )?;
     matched(start, end, score, None)
 }
 
