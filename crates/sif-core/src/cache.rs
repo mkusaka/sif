@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, Weak};
 
 use crate::chunklist::{CHUNK_SIZE, Chunk};
 
-pub type ChunkBitmap = [u64; CHUNK_SIZE.div_ceil(64)];
+pub type ChunkBitmap = crate::kernels::ChunkBitmap;
 type Queries = HashMap<Vec<u8>, ChunkBitmap>;
 
 #[derive(Default, Debug)]
@@ -68,7 +68,7 @@ impl ChunkCache {
 
     pub fn search(&self, chunk: &Arc<Chunk>, key: &str) -> Option<ChunkBitmap> {
         self.read(chunk, key, |q, k| {
-            (1..k.len()).find_map(|i| q.get(&k[..k.len() - i]).or_else(|| q.get(&k[i..])).copied())
+            crate::kernels::cache_search(k, |part| q.get(part).copied())
         })
     }
 }
