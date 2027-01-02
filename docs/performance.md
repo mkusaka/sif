@@ -704,6 +704,8 @@ time, but are not latency measurements.
 | | paths, `'src` | 436M | 381M |
 | Look up class and case by block of 16 scalars | CJK, `日本` | 860M | 793M |
 | | CJK, `'東京` (both changes) | 893M | 777M |
+| Look up the class of each scalar below U+3100 directly | accents and kana, `main` | 1,474M | 1,413M |
+| Reserve the template output | `--with-nth='{2} {1}'` | 2,002M | 1,884M |
 
 On idle CI runners (two x86-64 and two Arm jobs, 100k records, 7 runs each),
 accepting every record took 0.07x the time before this round and 0.06x that of

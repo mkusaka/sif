@@ -129,6 +129,34 @@ Tests check absence of panic paths, calls and allocas. Both orientations of the
 index kernel and their hand-written equivalents must be branch-free. The
 assertions do not pin instruction counts or rely on unsafe in the library.
 
+## Profile assertions
+
+`crates/profile-assert` is a development-only helper for asserting what one test
+case costs. `Profile::of(samples, work)` counts the allocations of one warm run,
+then samples the instruction pointer on CPU time and attributes each sample to
+its function and every function inlined there. Only the calling thread is
+observed.
+
+```rust
+Profile::of(400, || scanner.scan(&request))
+    .allocates_at_most(40)
+    .spends_at_most(0.02, "search_category");
+```
+
+Allocation counts are exact, so give them the current value. Shares are
+estimates: an assertion fails only if the share exceeds its limit by three
+standard errors. They do not depend on how fast or busy the machine is, but are
+not a measure of speed either. Assert the absence of a cost that should not be
+there, not the distribution of useful work. A failure prints the most expensive
+functions.
+
+`crates/sif-core/tests/profiles.rs` has a case for each kind of query and input.
+They need an optimized build with line tables:
+
+```sh
+cargo +1.101.0 test --profile bench -p sif-core --locked --test profiles -- --ignored
+```
+
 ## Mutation testing
 
 Install `cargo-mutants` 27.1.0. Use two workers, limit the compiler build jobs,

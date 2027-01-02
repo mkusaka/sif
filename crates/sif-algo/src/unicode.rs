@@ -4,10 +4,28 @@ use crate::{algo::CharClass, kernels::text::interval_entry};
 use CharClass::{Letter, Lower, Number, Upper};
 
 // Most blocks of 16 scalars belong to one class and have no case mappings.
-// Only the others need a search. Both tables are derived from the ranges below.
+// Only the others need a search. These tables are derived from the ranges below.
 const MIXED: u8 = 0;
 const NO_CLASS: u8 = 1;
 const FIRST_CLASS: u8 = 2;
+
+// Accented letters, symbols and kana share blocks, so the scalars before the large uniform CJK
+// blocks are looked up one by one.
+static SCALAR_CLASS: [u8; 0x3100] = {
+    let mut classes = [NO_CLASS; 0x3100];
+    let mut i = 0;
+    while i < CLASSES.len() && CLASSES[i].0 < 0x3100 {
+        let (lo, hi, class, alternate) = CLASSES[i];
+        let mut cp = lo;
+        while cp <= hi && cp < 0x3100 {
+            let class = if (cp - lo) & 1 == 0 { class } else { alternate };
+            classes[cp as usize] = FIRST_CLASS + class as u8;
+            cp += 1;
+        }
+        i += 1;
+    }
+    classes
+};
 
 static BLOCK_CLASS: [u8; 0x1000] = {
     let mut blocks = [NO_CLASS; 0x1000];
@@ -45,12 +63,15 @@ static BLOCK_HAS_CASE: [bool; 0x1000] = {
 
 #[inline]
 pub(crate) fn category(c: char) -> Option<CharClass> {
-    let block = BLOCK_CLASS.get(c as usize >> 4).copied().unwrap_or(MIXED);
+    let class = match SCALAR_CLASS.get(c as usize) {
+        Some(&class) => class,
+        None => BLOCK_CLASS.get(c as usize >> 4).copied().unwrap_or(MIXED),
+    };
     const LOWER: u8 = FIRST_CLASS + Lower as u8;
     const UPPER: u8 = FIRST_CLASS + Upper as u8;
     const LETTER: u8 = FIRST_CLASS + Letter as u8;
     const NUMBER: u8 = FIRST_CLASS + Number as u8;
-    match block {
+    match class {
         NO_CLASS => None,
         LOWER => Some(Lower),
         UPPER => Some(Upper),

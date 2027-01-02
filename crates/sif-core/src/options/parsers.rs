@@ -132,7 +132,7 @@ pub fn nth_transformer(input: &str) -> Result<NthTransformer, String> {
         return Ok(Box::new(move |_| {
             let ranges = Arc::clone(&ranges);
             Box::new(move |tokens, _| {
-                let mut result = Vec::new();
+                let mut result = Vec::with_capacity(tokens.iter().map(|t| t.text.len()).sum());
                 append_fields(&mut result, tokens, &ranges);
                 result
             })
@@ -172,7 +172,7 @@ pub fn nth_transformer(input: &str) -> Result<NthTransformer, String> {
         let delimiter = delimiter.clone();
         let parts = Arc::clone(&parts);
         Box::new(move |tokens, index| {
-            let mut result = Vec::new();
+            let mut result = Vec::with_capacity(tokens.iter().map(|t| t.text.len()).sum());
             for part in &*parts {
                 match part {
                     Part::Literal(text) => result.extend(text),
