@@ -1,5 +1,5 @@
 use sif_util::AmbiguousWidth::{Narrow, Wide};
-use sif_util::width::{graphemes, step, string_width};
+use sif_util::width::{graphemes, step, string_width, truncate_bytes};
 
 #[test]
 fn unicode_width_and_segmentation() {
@@ -74,4 +74,27 @@ fn step_preserves_invalid_bytes() {
     let (bad2, rest, width) = step(rest, Narrow).unwrap();
     assert_eq!((bad2, width), (&b"\x9f\xcc\x81"[..], 1));
     assert_eq!(step(rest, Narrow), None);
+}
+
+#[test]
+fn truncation_keeps_whole_clusters_within_the_limit() {
+    let text = "a界\r\n\u{2500}b".as_bytes();
+    for (limit, ambiguous, kept, width) in [
+        (-1, Narrow, "", 0),
+        (0, Narrow, "", 0),
+        (1, Narrow, "a", 1),
+        (2, Narrow, "a", 1),
+        (3, Narrow, "a界", 3),
+        (4, Narrow, "a界", 3),
+        (5, Narrow, "a界\r\n", 5),
+        (6, Narrow, "a界\r\n\u{2500}", 6),
+        (6, Wide, "a界\r\n", 5),
+        (9, Wide, "a界\r\n\u{2500}b", 8),
+    ] {
+        assert_eq!(
+            truncate_bytes(text, limit, ambiguous),
+            (kept.as_bytes(), width),
+            "{limit} {ambiguous:?}"
+        );
+    }
 }

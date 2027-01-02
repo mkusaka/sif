@@ -1729,6 +1729,44 @@ mod tests {
     }
 
     #[test]
+    fn leading_and_trailing_whitespace_is_counted_in_runes() {
+        for (text, leading, trailing) in [
+            ("", 0, 0),
+            ("ab", 0, 0),
+            ("  a \t ", 2, 3),
+            ("\u{3000} \té ", 3, 1),
+            (" \u{3000}", 2, 2),
+        ] {
+            let text = to_chars(text);
+            assert_eq!(
+                (text.leading_whitespaces(), text.trailing_whitespaces()),
+                (leading, trailing),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn shared_parts_join_only_when_adjacent_in_one_batch() {
+        let block = b"abcdef".to_vec();
+        let (arena, other) = (TextArena::new(&block), TextArena::new(&block));
+        let text = arena.view(1..6);
+        let part = |range| text.shared_part(range).unwrap();
+        assert_eq!(part(1..3).to_str(), "cd");
+        assert_eq!(part(1..3).ascii_span().unwrap().1, 2..4);
+        let (a, b, c) = (part(0..2), part(2..3), part(3..5));
+        let joined = Chars::shared_join([&a, &b, &c]).unwrap();
+        assert_eq!(joined.ascii_span().unwrap().1, 1..6);
+        assert_eq!(Chars::shared_join([&b]).unwrap().to_str(), "d");
+        assert!(Chars::shared_join([&a, &c]).is_none());
+        assert!(Chars::shared_join([&b, &a]).is_none());
+        assert!(Chars::shared_join([&a, &other.view(3..4)]).is_none());
+        assert!(Chars::shared_join([&a, &to_chars("d")]).is_none());
+        assert!(Chars::shared_join([]).is_none());
+        assert!(to_chars("abc").shared_part(0..1).is_none());
+    }
+
+    #[test]
     fn test_trim_length() {
         for s in [
             "hello",

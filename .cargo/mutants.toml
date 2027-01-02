@@ -80,4 +80,10 @@ exclude_re = [
     "options/validation\\.rs:\\d+:68: replace > with (?:<|==|>=) in post_process_options",
     # The cutoff only selects the sorting algorithm; both give the same order.
     "result\\.rs:\\d+:20: replace < with (?:<=|==|>) in radix_sort_results",
+    # Constant evaluation checks the generated tables. They satisfy the checks, so a weaker
+    # check compiles as well. The names of these mutants do not end in a function.
+    "in assert_disjoint|replace assert_disjoint",
+    "(?:unicode|normalize|lowercase|width/tables|width/graphic)\\.rs:\\d+:\\d+: (?:replace \\S+ with \\S+|delete \\S)$",
+    # ASCII text has nothing to normalize; the flag only saves the lookup.
+    "delete field normalize from struct Query expression in exact_match",
 ]
