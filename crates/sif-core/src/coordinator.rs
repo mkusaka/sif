@@ -20,7 +20,7 @@ use crate::events::{Event, EventType, QuitSignal, ReloadCommand};
 use crate::filter::ItemBuilder;
 use crate::functions::remove_files;
 use crate::matcher::{MatchRequest, MatchResult, Matcher};
-use crate::options::{NthTransform, Options, Printer};
+use crate::options::{NthTransform, Options, Printer, apply_nth};
 use crate::pattern::{Pattern, PatternCache, PatternOptions};
 use crate::proxy::NativePaneEnv;
 use crate::reader::Reader;
@@ -236,7 +236,7 @@ pub(crate) fn build_item_transformer(
         };
         if let Some(accept) = &accept {
             let tokens = tokenize_decoded_fields(&original, &opts.delimiter);
-            let mut transformed = accept(&tokens, item.index());
+            let mut transformed = apply_nth(accept, &tokens, item.index());
             transformed.truncate(strip_last_delimiter(&transformed, &opts.delimiter).len());
             Cow::Owned(transformed)
         } else {
@@ -250,8 +250,8 @@ fn item_builder(opts: &Options, spec: Option<&Arc<WithNthSpec>>) -> ItemBuilder 
     if let Some(spec) = spec {
         let transform = spec.transform.as_ref().map(|_| {
             let spec = Arc::clone(spec);
-            Box::new(move |tokens: &[crate::Token], index| {
-                spec.transform.as_ref().unwrap()(tokens, index)
+            Box::new(move |tokens: &[crate::Token], index, out: &mut Vec<u8>| {
+                spec.transform.as_ref().unwrap()(tokens, index, out)
             }) as NthTransform
         });
         builder.set_transform(transform);

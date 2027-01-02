@@ -2,11 +2,12 @@
 mod tests;
 
 use regex::bytes::Regex;
-use sif_util::chars::{ByteSlice, Chars, runes_to_chars, to_chars};
+use sif_util::chars::{ByteSlice, Chars, to_chars};
 
 use crate::kernels::{
     FieldBytes, FieldOffsets, FieldOutput, FieldRange, append_tokens, append_transformed,
-    field_parts, format_range_list, normalize_range, parse_range_bytes, split_awk, split_offsets,
+    field_parts, format_range_list, normalize_range, parse_range_bytes, rune_field_spans,
+    split_awk, split_offsets,
 };
 
 pub use crate::kernels::Range;
@@ -49,12 +50,16 @@ pub struct Token {
     pub prefix_length: i32,
 }
 
-fn regex_matches<'a>(re: &'a Regex, raw: &'a [u8]) -> impl Iterator<Item = (usize, usize)> + 'a {
+fn regex_matches<'a>(
+    re: &'a Regex,
+    raw: &'a [u8],
+    malformed: Option<bool>,
+) -> impl Iterator<Item = (usize, usize)> + 'a {
     // Go's regexp engine sees each invalid byte as U+FFFD. Match against
     // that rune view, but split the original byte slices at the matched bounds.
     let mut decoded = Vec::new();
     let mut origins = Vec::new();
-    if std::str::from_utf8(raw).is_err() {
+    if malformed.unwrap_or_else(|| std::str::from_utf8(raw).is_err()) {
         let mut offset = 0;
         for chunk in raw.utf8_chunks() {
             let valid = chunk.valid().as_bytes();
@@ -101,50 +106,151 @@ fn regex_matches<'a>(re: &'a Regex, raw: &'a [u8]) -> impl Iterator<Item = (usiz
 }
 
 pub fn tokenize(text: &[u8], delimiter: &Delimiter) -> Vec<Token> {
-    tokenize_impl(text, delimiter, false, |_| None)
+    let mut tokens = Vec::new();
+    tokenize_impl(&mut tokens, text, delimiter, FieldMode::Raw, |_| None);
+    tokens
 }
 
 /// Tokenize decoded text. Fields of a record in a shared batch are views of it.
 pub(crate) fn tokenize_chars(text: &Chars, delimiter: &Delimiter) -> Vec<Token> {
-    tokenize_impl(text.to_str().as_bytes(), delimiter, false, |range| {
+    let encoded;
+    let bytes = if let Some(bytes) = text.bytes() {
+        bytes
+    } else {
+        encoded = text.to_str();
+        encoded.as_bytes()
+    };
+    let mut tokens = Vec::new();
+    tokenize_impl(&mut tokens, bytes, delimiter, FieldMode::Valid, |range| {
         text.shared_part(range)
-    })
+    });
+    tokens
+}
+
+/// Select contiguous rune spans before copying them to the matcher's storage.
+/// A multi-rune literal still uses linear-time memmem on the encoded record,
+/// but its field boundaries map back to the existing decoded text.
+pub(crate) fn select_rune_fields(
+    runes: &[char],
+    delimiter: &Delimiter,
+    ranges: &[Range],
+) -> Option<Vec<Token>> {
+    let (fields, separator) = match delimiter {
+        Delimiter::Awk => (rune_field_spans::<true>(runes, ' '), ""),
+        Delimiter::Literal(bytes) => {
+            let separator = std::str::from_utf8(bytes).ok()?;
+            let mut chars = separator.chars();
+            let fields = match (chars.next(), chars.next()) {
+                (None, _) => (0..runes.len()).map(|i| (i, i + 1)).collect(),
+                (Some(sep), None) => rune_field_spans::<false>(runes, sep),
+                _ => {
+                    let encoded: String = runes.iter().collect();
+                    let ends = memchr::memmem::find_iter(encoded.as_bytes(), bytes)
+                        .map(|i| i + bytes.len());
+                    let mut output = RuneOffsets {
+                        input: &encoded,
+                        fields: Vec::new(),
+                        at: 0,
+                    };
+                    split_offsets(&mut output, &mut MatchEnds(ends), encoded.as_bytes(), true);
+                    output.fields
+                }
+            };
+            (fields, separator)
+        }
+        Delimiter::Regex(_) => return None,
+    };
+    Some(
+        ranges
+            .iter()
+            .enumerate()
+            .map(|(i, range)| {
+                let (parts, prefix_index) = field_parts(&fields, range.begin, range.end);
+                let mut text = match (parts.first(), parts.last()) {
+                    (Some(&(start, _)), Some(&(_, end))) => &runes[start..end],
+                    _ => &[],
+                };
+                if i + 1 == ranges.len() && !separator.is_empty() {
+                    let mut suffix = text.iter().rev().copied();
+                    if separator.chars().rev().all(|c| suffix.next() == Some(c)) {
+                        text = &text[..suffix.len()];
+                    }
+                }
+                Token {
+                    text: Chars::from_rune_slice(text),
+                    prefix_length: fields.get(prefix_index as usize).map_or(0, |f| f.0 as i32),
+                }
+            })
+            .collect(),
+    )
+}
+
+struct RuneOffsets<'a> {
+    input: &'a str,
+    fields: Vec<(usize, usize)>,
+    at: usize,
+}
+
+impl FieldOutput for RuneOffsets<'_> {
+    #[inline]
+    fn push_field(&mut self, _: &[u8], begin: usize, end: usize, _: i32) -> usize {
+        // A nonempty, valid UTF-8 needle matches only on scalar boundaries.
+        let len = self.input[begin..end].chars().count();
+        self.fields.push((self.at, self.at + len));
+        self.at += len;
+        len
+    }
 }
 
 /// Match Go's transformation-facing rune strings without changing the raw
 /// tokenizer API. Decode before joining fields so two invalid fragments
 /// cannot combine into a valid rune when a field is omitted or reordered.
 pub(crate) fn tokenize_decoded_fields(text: &[u8], delimiter: &Delimiter) -> Vec<Token> {
-    tokenize_impl(text, delimiter, std::str::from_utf8(text).is_err(), |_| {
-        None
-    })
+    let mut tokens = Vec::new();
+    tokenize_decoded_into(&mut tokens, text, delimiter);
+    tokens
 }
 
 /// The same for a retained record, whose fields can share its storage.
-pub(crate) fn tokenize_record(record: &ByteSlice, delimiter: &Delimiter) -> Vec<Token> {
+pub(crate) fn tokenize_record_into(
+    tokens: &mut Vec<Token>,
+    record: &ByteSlice,
+    delimiter: &Delimiter,
+) {
     match record.viewer() {
-        Some(view) => tokenize_impl(record, delimiter, false, view),
-        None => tokenize_decoded_fields(record, delimiter),
+        Some(view) => tokenize_impl(tokens, record, delimiter, FieldMode::Valid, view),
+        None => tokenize_decoded_into(tokens, record, delimiter),
     }
 }
 
-struct TokenOutput<V> {
-    tokens: Vec<Token>,
+pub(crate) fn tokenize_decoded_into(tokens: &mut Vec<Token>, text: &[u8], delimiter: &Delimiter) {
+    tokenize_impl(tokens, text, delimiter, FieldMode::Decoded, |_| None);
+}
+
+#[derive(Clone, Copy)]
+enum FieldMode {
+    Raw,
+    Decoded,
+    /// The record is already known to contain valid UTF-8.
+    Valid,
+}
+
+struct TokenOutput<'a, V> {
+    tokens: &'a mut Vec<Token>,
     decode_fields: bool,
     /// A view of the given range of the input, if its storage can be shared.
     view: V,
 }
 
-impl<V: Fn(std::ops::Range<usize>) -> Option<Chars>> FieldOutput for TokenOutput<V> {
+impl<V: Fn(std::ops::Range<usize>) -> Option<Chars>> FieldOutput for TokenOutput<'_, V> {
     #[inline]
     fn push_field(&mut self, part: &[u8], begin: usize, end: usize, prefix_length: i32) -> usize {
         let text = (self.view)(begin..end).unwrap_or_else(|| {
-            let text = to_chars(part);
-            if self.decode_fields && std::str::from_utf8(part).is_err() {
-                runes_to_chars(text.to_runes().into_owned())
-            } else {
-                text
+            let mut text = to_chars(part);
+            if self.decode_fields {
+                text.discard_invalid_bytes();
             }
+            text
         });
         let len = text.len();
         self.tokens.push(Token {
@@ -165,14 +271,26 @@ impl<I: Iterator<Item = usize>> FieldOffsets for MatchEnds<I> {
 }
 
 fn tokenize_impl(
+    tokens: &mut Vec<Token>,
     text: &[u8],
     delimiter: &Delimiter,
-    decode_fields: bool,
+    mode: FieldMode,
     view: impl Fn(std::ops::Range<usize>) -> Option<Chars>,
-) -> Vec<Token> {
+) {
+    // AWK and UTF-8 literals cannot split a valid scalar. Raw byte regexes
+    // and malformed literal needles need the old whole-record validity rule.
+    let malformed = match (mode, delimiter) {
+        (FieldMode::Valid, _) => Some(false),
+        (FieldMode::Decoded, Delimiter::Regex(_)) => Some(std::str::from_utf8(text).is_err()),
+        (FieldMode::Decoded, Delimiter::Literal(sep)) if std::str::from_utf8(sep).is_err() => {
+            Some(std::str::from_utf8(text).is_err())
+        }
+        _ => None,
+    };
+    tokens.clear();
     let mut output = TokenOutput {
-        tokens: Vec::new(),
-        decode_fields,
+        tokens,
+        decode_fields: matches!(mode, FieldMode::Decoded) && malformed.unwrap_or(true),
         view,
     };
     match delimiter {
@@ -201,17 +319,16 @@ fn tokenize_impl(
             split_offsets(&mut output, &mut MatchEnds(ends), text, true);
         }
         Delimiter::Regex(regex) => {
-            let ends = regex_matches(regex, text).map(|(_, end)| end);
+            let ends = regex_matches(regex, text, malformed).map(|(_, end)| end);
             split_offsets(&mut output, &mut MatchEnds(ends), text, false);
         }
     }
-    output.tokens
 }
 
 pub fn get_last_delimiter<'a>(text: &'a [u8], delimiter: &Delimiter) -> &'a [u8] {
     match delimiter {
         Delimiter::Literal(sep) if text.ends_with(sep) => &text[text.len() - sep.len()..],
-        Delimiter::Regex(re) => regex_matches(re, text)
+        Delimiter::Regex(re) => regex_matches(re, text, None)
             .last()
             .filter(|&(_, end)| end == text.len())
             .map_or(&[], |(start, _)| &text[start..]),

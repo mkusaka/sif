@@ -85,11 +85,7 @@ pub fn nth_transformer(input: &str) -> Result<NthTransformer, String> {
         let ranges: Arc<[Range]> = split_nth(input)?.into();
         return Ok(Box::new(move |_| {
             let ranges = Arc::clone(&ranges);
-            Box::new(move |tokens, _| {
-                let mut result = Vec::with_capacity(tokens.iter().map(|t| t.text.len()).sum());
-                append_fields(&mut result, tokens, &ranges);
-                result
-            })
+            Box::new(move |tokens, _, result| append_fields(result, tokens, &ranges))
         }));
     }
     enum Part {
@@ -125,22 +121,23 @@ pub fn nth_transformer(input: &str) -> Result<NthTransformer, String> {
     Ok(Box::new(move |delimiter| {
         let delimiter = delimiter.clone();
         let parts = Arc::clone(&parts);
-        Box::new(move |tokens, index| {
-            let mut result = Vec::with_capacity(tokens.iter().map(|t| t.text.len()).sum());
+        Box::new(move |tokens, index, result| {
             for part in &*parts {
                 match part {
-                    Part::Literal(text) => result.extend(text),
-                    Part::Index if index >= 0 => result.extend(index.to_string().bytes()),
+                    Part::Literal(text) => result.extend_from_slice(text),
+                    Part::Index if index >= 0 => {
+                        use std::io::Write;
+                        write!(result, "{index}").unwrap();
+                    }
                     Part::Index => {}
                     Part::Fields(ranges) => {
                         let start = result.len();
-                        append_fields(&mut result, tokens, ranges);
+                        append_fields(result, tokens, ranges);
                         let len = strip_last_delimiter(&result[start..], &delimiter).len();
                         result.truncate(start + len);
                     }
                 }
             }
-            result
         })
     }))
 }

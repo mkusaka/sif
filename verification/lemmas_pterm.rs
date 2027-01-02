@@ -333,6 +333,81 @@ pub open spec fn awk_boundary(s: Seq<u8>, i: int) -> bool {
     awk_white(s[i - 1]) && !awk_white(s[i])
 }
 
+pub open spec fn rune_sep<const AWK: bool>(c: char, sep: char) -> bool {
+    if AWK { c == ' ' || c == '\t' || c == '\n' } else { c == sep }
+}
+
+pub open spec fn rune_cut<const AWK: bool>(s: Seq<char>, sep: char, at: int) -> bool {
+    rune_sep::<AWK>(s[at - 1], sep) && (!AWK || !rune_sep::<true>(s[at], ' '))
+}
+
+pub open spec fn rune_leading<const AWK: bool>(s: Seq<char>, start: int) -> bool {
+    0 <= start <= s.len() && if AWK {
+        (forall|i: int| 0 <= i < start ==> rune_sep::<true>(#[trigger] s[i], ' '))
+            && (start < s.len() ==> !rune_sep::<true>(s[start], ' '))
+    } else { start == 0 }
+}
+
+#[verifier::opaque]
+pub open spec fn rune_field<const AWK: bool>(s: Seq<char>, sep: char, lo: int, hi: int) -> bool {
+    0 <= lo <= hi <= s.len() && (lo < hi || !AWK && lo == s.len())
+        && (hi < s.len() ==> rune_cut::<AWK>(s, sep, hi))
+        && (forall|i: int| lo < i < hi ==> !(#[trigger] rune_cut::<AWK>(s, sep, i)))
+}
+
+#[verifier::opaque]
+pub open spec fn rune_partition<const AWK: bool>(s: Seq<char>, sep: char,
+    fields: Seq<(usize, usize)>, start: int, end: int) -> bool
+    decreases fields.len(),
+{
+    0 <= start <= end <= s.len() && if fields.len() == 0 { start == end } else {
+        let (lo, hi) = fields.last();
+        hi == end && rune_field::<AWK>(s, sep, lo as int, end)
+            && (fields.len() > 1 ==> fields.drop_last().last().0 < lo)
+            && rune_partition::<AWK>(s, sep, fields.drop_last(), start, lo as int)
+    }
+}
+
+pub open spec fn rune_fields<const AWK: bool>(s: Seq<char>, sep: char,
+    fields: Seq<(usize, usize)>) -> bool {
+    exists|start: int| rune_leading::<AWK>(s, start)
+        && #[trigger] rune_partition::<AWK>(s, sep, fields, start, s.len() as int)
+        && (!AWK ==> fields.len() > 0 && (fields.last().0 == fields.last().1
+            <==> s.len() == 0 || rune_sep::<false>(s.last(), sep)))
+}
+
+pub proof fn prove_rune_field<const AWK: bool>(s: Seq<char>, sep: char, lo: int, at: int, hi: int)
+    requires
+        0 <= lo < s.len(), lo <= at <= s.len(),
+        forall|i: int| lo <= i < at ==> !rune_sep::<AWK>(#[trigger] s[i], sep),
+        at < s.len() ==> rune_sep::<AWK>(s[at], sep),
+        AWK ==> !rune_sep::<true>(s[lo], ' '),
+        if at == s.len() { hi == at } else if AWK {
+            at < hi <= s.len() && (hi < s.len() ==> !rune_sep::<true>(s[hi], ' '))
+                && (forall|i: int| at < i < hi ==> rune_sep::<true>(#[trigger] s[i], ' '))
+        } else { hi == at + 1 },
+    ensures rune_field::<AWK>(s, sep, lo, hi),
+{
+    reveal(rune_field);
+    if hi < s.len() && AWK { assert(rune_sep::<true>(s[hi-1], ' ')); }
+    assert forall|i: int| lo < i < hi implies !(#[trigger] rune_cut::<AWK>(s, sep, i)) by {
+        if i <= at { assert(!rune_sep::<AWK>(s[i-1], sep)); }
+        else { assert(rune_sep::<true>(s[i], ' ')); }
+    }
+}
+
+pub proof fn rune_partition_extend<const AWK: bool>(s: Seq<char>, sep: char,
+    fields: Seq<(usize, usize)>, start: int, lo: int, hi: int)
+    requires fields.len() > 0, rune_partition::<AWK>(s, sep, fields.drop_last(), start, lo),
+        fields.last().0 == lo, fields.last().1 == hi, rune_field::<AWK>(s, sep, lo, hi),
+        fields.len() > 1 ==> fields[fields.len() - 2].0 < lo,
+    ensures rune_partition::<AWK>(s, sep, fields, start, hi),
+{
+    reveal_with_fuel(rune_partition, 1);
+    reveal(rune_field);
+    if fields.len() > 1 { assert(fields.drop_last().last() == fields[fields.len() - 2]); }
+}
+
 pub open spec fn utf8_tail(b: u8) -> bool { 0x80 <= b <= 0xbf }
 
 pub open spec fn utf8_second(a: u8, b: u8) -> bool {

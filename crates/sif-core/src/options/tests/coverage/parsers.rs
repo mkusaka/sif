@@ -478,12 +478,19 @@ fn delimiter_and_nth_effects_match_filter_mode() {
             let opts = parsed(&[spelling, expression, "--accept-nth={1}/{2}/{3}"]);
             let tokens = tokenize(input.as_bytes(), &opts.delimiter);
             let transform = opts.accept_nth.unwrap()(&opts.delimiter);
-            assert_eq!(transform(&tokens, 0), expected.as_bytes(), "{expression}");
+            assert_eq!(
+                apply_nth(&transform, &tokens, 0),
+                expected.as_bytes(),
+                "{expression}"
+            );
         }
     }
     let opts = parsed(&["-d:", "--accept-nth=<{1}>"]);
     let transform = opts.accept_nth.unwrap()(&opts.delimiter);
-    assert_eq!(transform(&tokenize(b"a:b", &opts.delimiter), 0), b"<a>");
+    assert_eq!(
+        apply_nth(&transform, &tokenize(b"a:b", &opts.delimiter), 0),
+        b"<a>"
+    );
 
     let opts = parsed(&["-d:", "-n2..", "--id-nth=-1", "--with-nth=<{-1}>{n}"]);
     assert_eq!(opts.nth, [Range { begin: 2, end: 0 }]);
@@ -492,7 +499,7 @@ fn delimiter_and_nth_effects_match_filter_mode() {
     let tokens = tokenize(b"a:b:c", &opts.delimiter);
     let transform = opts.with_nth.unwrap()(&opts.delimiter);
     for (index, expected) in [(0, "<c>0"), (-1, "<c>"), (42, "<c>42")] {
-        assert_eq!(transform(&tokens, index), expected.as_bytes());
+        assert_eq!(apply_nth(&transform, &tokens, index), expected.as_bytes());
     }
 }
 

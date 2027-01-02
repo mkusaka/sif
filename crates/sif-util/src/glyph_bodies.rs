@@ -425,6 +425,58 @@ verified_kernel! {
 
 verified_kernel! {
     #[inline]
+    fn runes_are_ascii(s: &[char]) -> [ascii: bool]
+    requires []
+    ensures [ascii == (forall|i: int| 0 <= i < s.len() ==> (#[trigger] s@[i]) as u32 <= 127)] {
+        let (blocks, tail) = s.as_chunks::<8>();
+        verified_for!(b in blocks.iter(), seen, invariant [
+            8 * blocks.len() + tail.len() == s.len(),
+            forall|k: int| 0 <= k < blocks.len() ==> (#[trigger] blocks@[k])@ == s@.subrange(8*k, 8*k+8),
+            forall|i: int| 0 <= i < 8 * seen.index@ ==> (#[trigger] s@[i]) as u32 <= 127,
+        ] {
+            let (a, c, d, e, f, g, h, j) = (b[0] as u32, b[1] as u32, b[2] as u32, b[3] as u32,
+                b[4] as u32, b[5] as u32, b[6] as u32, b[7] as u32);
+            let or = a | c | d | e | f | g | h | j;
+            kernel_proof! {
+                assert((or <= 127) == (a <= 127 && c <= 127 && d <= 127 && e <= 127
+                    && f <= 127 && g <= 127 && h <= 127 && j <= 127)) by (bit_vector)
+                    requires or == a | c | d | e | f | g | h | j;
+                assert(b@ == s@.subrange(8 * seen.index@, 8 * seen.index@ + 8));
+            }
+            if or > 127 {
+                kernel_proof! {
+                    let lane = if a > 127 { 0int } else if c > 127 { 1int } else if d > 127 { 2int }
+                        else if e > 127 { 3int } else if f > 127 { 4int } else if g > 127 { 5int }
+                        else if h > 127 { 6int } else { 7int };
+                    let i = 8 * seen.index@ + lane;
+                    assert(s@[i] == b@[lane]);
+                    assert(s@[i] as u32 > 127);
+                }
+                return false;
+            }
+            kernel_proof! {
+                assert forall|i: int| 8 * seen.index@ <= i < 8 * (seen.index@ + 1)
+                    implies (#[trigger] s@[i]) as u32 <= 127 by {
+                    let lane = i - 8 * seen.index@;
+                    assert(s@[i] == b@[lane]);
+                    assert(lane == 0 || lane == 1 || lane == 2 || lane == 3 || lane == 4
+                        || lane == 5 || lane == 6 || lane == 7);
+                }
+            }
+        });
+        verified_for!(c in tail.iter(), seen, invariant [
+            8 * blocks.len() + tail.len() == s.len(), tail@ == s@.skip(8 * blocks.len()),
+            forall|i: int| 0 <= i < 8 * blocks.len() + seen.index@ ==> (#[trigger] s@[i]) as u32 <= 127,
+        ] {
+            kernel_proof! { assert(*c == s@[8 * blocks.len() + seen.index@]); }
+            if (*c as u32) > 127 { return false; }
+        });
+        true
+    }
+}
+
+verified_kernel! {
+    #[inline]
     fn append_widened(dest: &mut Vec<char>, ascii: &[u8]) -> [out: ()]
     requires [old(dest)@.len() + ascii.len() <= usize::MAX]
     ensures [final(dest)@ == old(dest)@ + crate::lemmas_pglyph::widened(ascii@)] {
@@ -448,7 +500,8 @@ verified_kernel! {
     /// Decode exactly one replacement scalar per invalid byte.
     #[inline]
     fn decode_runes(bytes: &[u8], bits: &[u8], base: u32) -> [decoded: (Vec<char>, bool, bool)]
-    requires [128 <= base, base as int + bits.len() * 8 <= 0x1_0000_0000int]
+    requires [128 <= base, base as int + bits.len() * 8 <= 0x1_0000_0000int,
+        base % 8 == 0, crate::lemmas_pglyph::foldless_cjk(bits@, base)]
     ensures [
         decoded.0@ == crate::lemmas_pglyph::go_scalars(bytes@),
         decoded.1 == crate::lemmas_pglyph::fold_present(bits@, base, decoded.0@),
@@ -460,6 +513,7 @@ verified_kernel! {
         let mut rest = bytes;
         kernel_while!([!rest.is_empty()] invariant [
             128 <= base, base as int + bits.len() * 8 <= 0x1_0000_0000int,
+            base % 8 == 0, crate::lemmas_pglyph::foldless_cjk(bits@, base),
             runes@.len() + rest.len() <= bytes.len(),
             crate::lemmas_pglyph::go_scalars(bytes@) == runes@ + crate::lemmas_pglyph::go_scalars(rest@),
             fold == crate::lemmas_pglyph::fold_present(bits@, base, runes@),
@@ -482,12 +536,18 @@ verified_kernel! {
                 } else {
                     let (ch, n) = super::decode_scalar(rest);
                     let tail = &rest[n..];
-                    fold |= super::bitmap_contains(bits, base, ch as u32);
-                    invalid |= ch == '\u{fffd}' && n == 1;
+                    let cp = ch as u32;
+                    if !fold && !(0x3000..0xa000).contains(&cp) {
+                        fold = super::bitmap_contains(bits, base, cp);
+                    }
+                    invalid |= n == 1;
                     runes.push(ch);
                     kernel_proof! {
                         use crate::lemmas_pglyph::*;
+                        if 0x3000 <= cp < 0xa000 { cjk_cannot_fold(bits@, base, ch); }
                         single_invalid_byte(rest@);
+                        crate::lemmas_ptext::utf8_prefix(rest@);
+                        assert(n == 1 ==> !vstd::utf8::valid_first_scalar(rest@));
                         fold_present_single(bits@, base, ch);
                         fold_present_append(bits@, base, prefix, seq![ch]);
                         assert(prefix.push(ch) =~= prefix + seq![ch]);

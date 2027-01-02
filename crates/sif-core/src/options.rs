@@ -35,7 +35,14 @@ pub const DEFAULT_INFO_PREFIX: &str = " < ";
 pub const DEFAULT_TTY_DEVICE: &str = "/dev/tty";
 
 /// Render an item from its already tokenized fields and item index.
-pub type NthTransform = Box<dyn Fn(&[Token], i32) -> Vec<u8> + Send + Sync>;
+/// Append the selected fields to the caller's output buffer.
+pub type NthTransform = Box<dyn Fn(&[Token], i32, &mut Vec<u8>) + Send + Sync>;
+
+pub(crate) fn apply_nth(transform: &NthTransform, tokens: &[Token], index: i32) -> Vec<u8> {
+    let mut out = Vec::new();
+    transform(tokens, index, &mut out);
+    out
+}
 /// Bind a parsed field expression to a delimiter once, before rendering items.
 pub type NthTransformer = Box<dyn Fn(&Delimiter) -> NthTransform + Send + Sync>;
 pub use crate::printer::Printer;

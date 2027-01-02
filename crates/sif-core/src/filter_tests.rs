@@ -11,10 +11,10 @@ fn batched_records_match_single_push_across_tail_and_rebuild() {
         b"\x1b[mnew: text",
     ];
     let transform = || -> NthTransform {
-        Box::new(|tokens, _| {
-            tokens
-                .last()
-                .map_or_else(Vec::new, |t| t.text.to_bytes().into_owned())
+        Box::new(|tokens, _, out| {
+            if let Some(token) = tokens.last() {
+                out.extend_from_slice(&token.text.to_bytes());
+            }
         })
     };
     for (ansi, with_nth) in [(false, false), (true, false), (false, true), (true, true)] {

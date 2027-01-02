@@ -44,6 +44,7 @@
 | `preview_expression`, `preview_expression_result` | Sum the components before the first divisor, with the one-based origin adjustment and the existing signed wrapping arithmetic. Consume no component after that divisor. Apply its signed quotient, if nonzero, before clamping to an `i32` screen offset. |
 | `inward_size`, `fit_axis`, `inline_rows`, `split_axis` | Clamp a resolved size to the requested minimum and available budget when they fit. Proportionally shrink all four resolved spacings while retaining fixed borders and preserving the required content extent when possible. An inline section only uses its bounded content plus its divider. Splitting a parent axis produces adjacent, disjoint half-open spans whose union is the parent. |
 | `split_awk`, `awk_start`, `awk_end`, `split_offsets`, `field_fragment` | AWK tokens partition the text after its ASCII leading whitespace run, splitting at every subsequent whitespace-to-non-whitespace transition and nowhere else. Splitting at supplied literal or regex match ends partitions the whole byte slice, in order, including zero-width matches and the caller's final-empty policy. Each prefix is the initial skip plus all prior field lengths reported by the sink, wrapped to `i32` as in production. |
+| `rune_field_spans`, `first_rune_separator`, `rune_separator_mask`, `skip_awk_runes` | The rune partition uses the same ASCII space/tab/LF rule, with no missing or extra boundaries. A one-rune literal retains the separator and emits the final empty field when required. The fixed-size mask has one exact bit per lane and the scan returns the earliest hit, or the input length. Each span's start is its absolute scalar prefix. |
 | `ansi_escape`, `ansi_utf8_width`, `ansi_backspace`, `ansi_osc_end`, `sgr_number` | Report a nonempty, in-bounds span for the first actionable control, including the Go backspace and unrecognized-ESC behavior; printable bytes preceding it are left alone except for the erased backspace operand. UTF-8 framing checks canonical multibyte ranges. The SGR number is the signed wrapping decimal of the prefix before the first separator, or −1 for empty/invalid syntax, and always consumes input on nonempty slices. |
 | `ansi_candidate_byte`, `ansi_candidate_scalar`, `ansi_block_has_controls`, `ansi_candidate_prefix` | The block filter detects whether a 16-byte block contains any byte at most 27. Only such blocks can contain candidate bytes; the scalar locator resolves false positives and checks the tail. The result is exactly the first LF, SO, SI, backspace or ESC, or the slice length. The caller still decides whether that candidate is actionable in context. |
 | `mark_match_or_nth`, `mark_ansi`, `color_run`, `color_spans` | Marking touches exactly the designated cells and preserves the other fields. Maximal equal cell runs yield ordered, disjoint nonempty paint spans covering precisely the union of paintable cells, excluding the sentinel. Zero-width full-background markers are not included in that union. |
@@ -340,6 +341,14 @@ Shared state projection, object formatting and invalid input byte decoding remai
 SGR transitions, stripping and span ordering are checked in [view](pview.md). The non-SGR adapter still handles link acceptance, Arc identity and state changes; link serialization and actual callback effects are outside the proofs. `first` is the memchr adapter.
 
 ### `crates/sif-core/src/tokenizer.rs`
+
+The decoded AWK and single-scalar literal paths pass rune spans to the existing
+field-range selector. Multi-scalar literals use the verified offset splitter
+and `memmem` on one encoding; the sink counts scalars between adjacent match
+ends. Valid UTF-8 needles cannot match across scalar boundaries, which is the
+adapter's slicing condition. Regex and raw byte needles retain the encoded
+path. The ordinary parity test checks both storage modes, malformed input,
+selected text and prefixes, and the resulting scores, offsets and positions.
 
 Regex/Unicode origin mapping and empty-literal decode are outside the byte partition theorem. Range parsing and printing are covered by [the options proofs](popts.md). `push_field` and `next_end` are reviewed adapters. The [view field theorem](pview.md) connects join and append to the exact slices used by transform; the `Chars` ownership adapter remains unchecked.
 

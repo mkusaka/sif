@@ -69,7 +69,12 @@ are called by `ansi`, `filter`, `printer`, `tokenizer`, and the terminal view.
 - `FieldBytes` observes `Chars::to_bytes`. Single-field transforms either
   reuse the same `Chars` or rebuild it from the concatenated bytes; `to_bytes`
   preserves those bytes including malformed UTF-8. Token slices contain
-  nonzero-sized elements, so their count fits `i64`. The block reader passes
+  nonzero-sized elements, so their count fits `i64`. `--with-nth` clears its
+  reused token and output buffers before the verified split and append bodies.
+  Field decoding drops raw malformed bytes only in the transform adapter; it
+  retains the already decoded per-byte replacement runes. A byte regex that
+  splits a valid scalar still follows the prior whole-record validity rule.
+  The block reader passes
   the strictly increasing in-bounds offsets from `memchr_iter`; `RecordOutput`
   passes these exact ranges to the arena/item builder. The memchr adapter is
   not a new trusted Verus declaration.

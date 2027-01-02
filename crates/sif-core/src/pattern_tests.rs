@@ -1,4 +1,66 @@
 use super::*;
+
+#[test]
+fn decoded_nth_matches_the_encoded_loop() {
+    let alphabet: &[&[u8]] = &[b"a", b" ", b"\t", "é".as_bytes(), "界".as_bytes(), b"\xff"];
+    let mut slab = Slab::unbounded();
+    for delimiter in [
+        Delimiter::Awk,
+        Delimiter::Literal(vec![]),
+        Delimiter::Literal(b"a".to_vec()),
+        Delimiter::Literal(b"aa".to_vec()),
+        Delimiter::Literal("界".as_bytes().to_vec()),
+        Delimiter::Literal("é界".as_bytes().to_vec()),
+        Delimiter::Literal(vec![0xa9]),
+    ] {
+        for nth in [
+            vec![Range::new(2, 2)],
+            vec![Range::new(-1, -1), Range::default()],
+            vec![Range::new(3, 4), Range::new(1, 2)],
+        ] {
+            for query in ["a", "é", "'界", "�", "aa"] {
+                let pattern = Pattern::new(
+                    query,
+                    PatternOptions {
+                        nth: nth.clone(),
+                        delimiter: delimiter.clone(),
+                        ..PatternOptions::default()
+                    },
+                    Arc::default(),
+                );
+                for mut code in 0..alphabet.len().pow(4) {
+                    let mut input = Vec::new();
+                    for _ in 0..4 {
+                        input.extend_from_slice(alphabet[code % alphabet.len()]);
+                        code /= alphabet.len();
+                    }
+                    let item = Item::new(&input, 0);
+                    let before = pattern.transform_encoded_input(&item);
+                    let after = pattern.transform_input(&item);
+                    assert_eq!(before.len(), after.len());
+                    for (a, b) in before.iter().zip(&after) {
+                        assert_eq!(a.prefix_length, b.prefix_length, "{input:x?}");
+                        assert_eq!(a.text.to_bytes(), b.text.to_bytes(), "{input:x?}");
+                        assert_eq!(a.text.is_bytes(), b.text.is_bytes(), "{input:x?}");
+                        assert_eq!(a.text.may_fold_to_ascii(), b.text.may_fold_to_ascii());
+                    }
+                    let mut find = |tokens: &[Token]| {
+                        let mut matches = Vec::new();
+                        let score = pattern.visit_matches(
+                            &item,
+                            Some(tokens),
+                            true,
+                            &mut slab,
+                            |offset, positions| matches.push((offset, positions)),
+                        );
+                        (score, matches)
+                    };
+                    assert_eq!(find(&before), find(&after), "{input:x?}");
+                }
+            }
+        }
+    }
+}
 use crate::{
     chunklist::CHUNK_SIZE,
     tokenizer::{join_tokens, parse_range},

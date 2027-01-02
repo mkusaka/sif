@@ -23,10 +23,13 @@ use crate::{
     item::Item,
     kernels::{FieldOffsets, RecordRanges, dispatch_records},
     matcher::{MatchRequest, Scanner},
-    options::{NthTransform, Options, Printer},
+    options::{NthTransform, Options, Printer, apply_nth},
     pattern::{Pattern, PatternOptions},
     reader::Reader,
-    tokenizer::{Delimiter, strip_last_delimiter, tokenize_decoded_fields, tokenize_record},
+    tokenizer::{
+        Delimiter, Token, strip_last_delimiter, tokenize_decoded_fields, tokenize_decoded_into,
+        tokenize_record_into,
+    },
 };
 
 struct RecordEnds<'a>(memchr::Memchr<'a>);
@@ -58,6 +61,8 @@ pub struct ItemBuilder {
     previous_state: Option<AnsiState>,
     ansi_bytes: Vec<u8>,
     ansi_offsets: Vec<AnsiOffset>,
+    field_tokens: Vec<Token>,
+    field_bytes: Vec<u8>,
 }
 
 impl ItemBuilder {
@@ -72,6 +77,8 @@ impl ItemBuilder {
             previous_state: None,
             ansi_bytes: Vec::new(),
             ansi_offsets: Vec::new(),
+            field_tokens: Vec::new(),
+            field_bytes: Vec::new(),
         }
     }
 
@@ -130,13 +137,14 @@ impl ItemBuilder {
         arena_view: Option<impl FnOnce() -> Chars>,
     ) -> Item {
         let (mut text, colors) = if let Some(transform) = &self.with_nth {
-            let mut tokens = match &orig_text {
-                Some(record) => tokenize_record(record, &self.delimiter),
-                None => tokenize_decoded_fields(bytes, &self.delimiter),
-            };
+            let tokens = &mut self.field_tokens;
+            match &orig_text {
+                Some(record) => tokenize_record_into(tokens, record, &self.delimiter),
+                None => tokenize_decoded_into(tokens, bytes, &self.delimiter),
+            }
             if self.ansi && tokens.len() > 1 {
                 let mut state = self.previous_state.clone();
-                for token in &mut tokens {
+                for token in tokens.iter_mut() {
                     let next = extract_color(&token.text.to_bytes(), state.as_ref(), None).2;
                     let mut prefix = String::from("\x1b[m");
                     if let Some(s) = state {
@@ -147,9 +155,13 @@ impl ItemBuilder {
                     token.text.prepend(&prefix);
                 }
             }
-            let transformed = transform(&tokens, self.index);
+            let mut transformed = std::mem::take(&mut self.field_bytes);
+            transformed.clear();
+            transform(tokens, self.index, &mut transformed);
+            tokens.clear();
             let (text, _, colors) = self.process(&transformed);
             let mut text = to_chars(text);
+            self.field_bytes = transformed;
             let end = colors
                 .as_deref()
                 .unwrap_or_default()
@@ -246,7 +258,7 @@ fn output_item(item: &Item, opts: &OutputOptions, printer: &mut Printer) {
     };
     if let Some(transform) = &opts.accept {
         let tokens = tokenize_decoded_fields(&original, &opts.delimiter);
-        let transformed = transform(&tokens, item.index());
+        let transformed = apply_nth(transform, &tokens, item.index());
         printer.print(strip_last_delimiter(&transformed, &opts.delimiter));
     } else {
         printer.print(&original);

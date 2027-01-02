@@ -129,7 +129,9 @@ Tests check absence of panic paths, calls and allocas, including in `ascii_prefi
 and `count_runes`. Both orientations of the directional index and their
 hand-written equivalents must be branch-free. The eight-rune mask builder
 must also be branch-free and fit an IR size bound that rules out scalarized
-lane comparisons. These are structural checks, not exact machine-instruction
+lane comparisons. The decoded field's ASCII check also has an IR size budget
+for the eight-lane OR reduction and its scalar tail. These are structural
+checks, not exact machine-instruction
 counts, and do not rely on unsafe in the library.
 
 ## Profile assertions
@@ -154,7 +156,11 @@ there, not the distribution of useful work. A failure prints the most expensive
 functions.
 
 `crates/sif-core/tests/profiles.rs` has a case for each kind of query and input.
-They need an optimized build with line tables:
+Decoded `--nth` may allocate span and result vectors and the selected text,
+not encoded records or discarded fields. Standalone ASCII `--with-nth` has a
+three-allocation budget: two for the original record and one for the final
+text; a batch can share the original's backing storage. These tests need an
+optimized build with line tables:
 
 ```sh
 cargo +1.101.0 test --profile bench -p sif-core --locked --test profiles -- --ignored

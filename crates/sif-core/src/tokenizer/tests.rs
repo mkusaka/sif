@@ -82,6 +82,44 @@ fn appended_fields_match_joined_transformed_fields() {
 }
 
 #[test]
+fn reused_decoded_tokens_match_fresh_tokens() {
+    let alphabet = [b'a', b' ', b'\t', b'\n', 0xc3, 0xa9, 0xff];
+    let mut tokens = Vec::new();
+    for delimiter in [
+        Delimiter::Awk,
+        Delimiter::Literal(vec![]),
+        Delimiter::Literal(vec![0xa9]),
+        Delimiter::Literal(b"\t".to_vec()),
+        Delimiter::Regex(Regex::new("[\\t ]*").unwrap()),
+        Delimiter::Regex(Regex::new(r"(?-u:\xA9)").unwrap()),
+    ] {
+        for mut code in 0..alphabet.len().pow(4) {
+            let input = [(); 4].map(|_| {
+                let b = alphabet[code % alphabet.len()];
+                code /= alphabet.len();
+                b
+            });
+            let mut before = tokenize(&input, &delimiter);
+            if std::str::from_utf8(&input).is_err() {
+                for token in &mut before {
+                    if std::str::from_utf8(&token.text.to_bytes()).is_err() {
+                        token.text =
+                            sif_util::chars::runes_to_chars(token.text.to_runes().into_owned());
+                    }
+                }
+            }
+            tokenize_decoded_into(&mut tokens, &input, &delimiter);
+            assert_eq!(before.len(), tokens.len());
+            for (a, b) in before.iter().zip(&tokens) {
+                assert_eq!(a.prefix_length, b.prefix_length, "{input:x?}");
+                assert_eq!(a.text.to_bytes(), b.text.to_bytes(), "{input:x?}");
+                assert_eq!(a.text.is_bytes(), b.text.is_bytes(), "{input:x?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn fields_of_a_batch_equal_fields_of_a_copy() {
     use sif_util::chars::TextArena;
     let records: [&[u8]; 6] = [
@@ -121,7 +159,8 @@ fn fields_of_a_batch_equal_fields_of_a_copy() {
                 assert_eq!(show(a), show(b), "{record:?} {delimiter:?}");
                 assert_eq!(show(copied), show(viewed));
                 let decoded = tokenize_decoded_fields(record, delimiter);
-                let shared = tokenize_record(&raw, delimiter);
+                let mut shared = Vec::new();
+                tokenize_record_into(&mut shared, &raw, delimiter);
                 let (a, b) = (transform(&decoded, &ranges), transform(&shared, &ranges));
                 assert_eq!(show(a), show(b), "{record:?} {delimiter:?}");
                 assert_eq!(show(decoded), show(shared));

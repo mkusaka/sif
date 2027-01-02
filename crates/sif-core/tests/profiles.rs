@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use profile_assert::{Counting, Profile};
 use sif_core::{
-    Chunk, Delimiter,
+    Chunk, Delimiter, Item,
     chunklist::{CHUNK_SIZE, Chunks},
     filter::ItemBuilder,
     matcher::{MatchRequest, Scanner},
@@ -99,6 +99,29 @@ fn classes_of_common_text_are_looked_up_without_a_search() {
 
 #[test]
 #[ignore = "profiles an optimized build"]
+fn decoded_nth_allocates_only_spans_and_selected_text() {
+    let items: Vec<_> = (0..RECORDS)
+        .map(|i| Item::new(format!("café/かな{i}\t日本語\ttail").as_bytes(), i as i32))
+        .collect();
+    let pattern = Pattern::new(
+        "日本",
+        PatternOptions {
+            nth: vec![parse_range("2").unwrap()],
+            delimiter: Delimiter::Literal(b"\t".to_vec()),
+            ..PatternOptions::default()
+        },
+        Arc::default(),
+    );
+    Profile::of(SAMPLES, || {
+        for item in &items {
+            std::hint::black_box(pattern.transform_input(item));
+        }
+    })
+    .allocates_at_most(per_record(3));
+}
+
+#[test]
+#[ignore = "profiles an optimized build"]
 fn exact_matching_does_not_dispatch_on_the_representation() {
     for (corpus, query) in [("paths", "'main"), ("mixed", "'main"), ("cjk", "'検索")] {
         scan(corpus, query, None).spends_at_most(0.03, "^(sif_util::chars::Chars::)?get$");
@@ -115,9 +138,9 @@ fn building_records_stays_within_its_allocations() {
         // One owned text per record, and one Arc for styled spans when present.
         ("paths", true, None, 1),
         ("ansi", true, None, 2),
-        // Two for the retained record, then the fields, the output and its text. Fields share the
-        // record, so their number does not matter.
-        ("fields", false, Some("{2} {1}"), 5),
+        // Two for the retained record, one for the final text. The field vector
+        // and template output buffer are reused; fields share the retained record.
+        ("fields", false, Some("{2} {1}"), 3),
     ] {
         let records = records(corpus);
         let profile = Profile::of(SAMPLES, || build(&records, ansi, with_nth));
