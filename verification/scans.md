@@ -67,10 +67,10 @@ iterator, slice, ASCII uppercase, and vector operations use vstd specs.
   `rune_fuzzy_index` supplies the rune-slice length. The byte closures call
   `memchr`/`memrchr` or the two-byte SIMD search on the suffix at `from`, then
   convert a returned suffix offset to an absolute index. The rune closures
-  delegate to the forward/backward rune finders with the same lower bound.
-  The min/max properties of those concrete finders are contract hypotheses
-  here (range and differential tests cover them). The fold gate selects a
-  compatible predicate or bypasses the prefilter. Its Unicode table premises
+  delegate to the [verified first/last rune finders](text.md) with the same
+  lower bound. Their chunk masks and directional extremality discharge the
+  rune-side callback contracts. The fold gate selects a compatible predicate
+  or bypasses the prefilter. Its Unicode table premises
   are not inferred by Verus. For an empty pattern the internal `fuzzy_index`
   helper still returns `None`; matchers handle emptiness first.
 - `folded_ascii_subsequence` supplies its existing acceptance predicate for

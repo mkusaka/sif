@@ -17,7 +17,7 @@ verified_kernel! {
 
 verified_kernel! {
     #[inline]
-    fn first_rune_pair(s: &[char], a: char, b: char, from: usize) -> [hit: Option<usize>]
+    fn first_rune_pair_scalar(s: &[char], a: char, b: char, from: usize) -> [hit: Option<usize>]
     requires []
     ensures [
         hit.is_some() ==> from <= hit.unwrap() < s.len()
@@ -43,7 +43,7 @@ verified_kernel! {
 
 verified_kernel! {
     #[inline]
-    fn last_rune_pair(s: &[char], a: char, b: char, from: usize) -> [hit: Option<usize>]
+    fn last_rune_pair_scalar(s: &[char], a: char, b: char, from: usize) -> [hit: Option<usize>]
     requires []
     ensures [
         hit.is_some() ==> from <= hit.unwrap() < s.len()
@@ -65,6 +65,160 @@ verified_kernel! {
             if *c == a || *c == b {
                 return Some(i);
             }
+        });
+        None
+    }
+}
+
+verified_kernel! {
+    #[inline(always)]
+    fn rune_chunk_hits(chunk: &[char; 8], a: char, b: char) -> [mask: u16]
+    requires []
+    ensures [
+        mask < 256,
+        forall|i: u16| i < 8 ==> (#[trigger] (mask >> i) & 1 == 1) ==
+            (chunk@[i as int] == a || chunk@[i as int] == b),
+    ] {
+        // An eight-bit lane mask in a widened integer lets LLVM compare two
+        // four-rune vectors and defer the bit packing until one of them hits.
+        let mask = (((chunk[0] == a) | (chunk[0] == b)) as u16)
+            | (((chunk[1] == a) | (chunk[1] == b)) as u16) << 1
+            | (((chunk[2] == a) | (chunk[2] == b)) as u16) << 2
+            | (((chunk[3] == a) | (chunk[3] == b)) as u16) << 3
+            | (((chunk[4] == a) | (chunk[4] == b)) as u16) << 4
+            | (((chunk[5] == a) | (chunk[5] == b)) as u16) << 5
+            | (((chunk[6] == a) | (chunk[6] == b)) as u16) << 6
+            | (((chunk[7] == a) | (chunk[7] == b)) as u16) << 7;
+        kernel_proof! {
+            use crate::lemmas_ptext::{rune_hit_mask, unpack_rune_hit_mask};
+            let lanes = Seq::new(8, |i: int| chunk@[i] == a || chunk@[i] == b);
+            assert(mask == rune_hit_mask(lanes));
+            unpack_rune_hit_mask(lanes, mask);
+        }
+        mask
+    }
+}
+
+verified_kernel! {
+    #[inline]
+    fn first_rune_pair(s: &[char], a: char, b: char, from: usize) -> [hit: Option<usize>]
+    requires []
+    ensures [
+        hit.is_some() ==> from <= hit.unwrap() < s.len()
+            && (s[hit.unwrap() as int] == a || s[hit.unwrap() as int] == b),
+        forall|j: int| from <= j < s.len() && (#[trigger] s[j] == a || s[j] == b)
+            ==> hit.is_some() && hit.unwrap() <= j,
+    ] {
+        let tail = s.get(from..)?;
+        let (chunks, rest) = tail.as_chunks::<8>();
+        let mut base = from;
+        verified_for!(chunk in chunks.iter(), seen, invariant [
+            base as int == from as int + 8 * seen.index@,
+            from as int + 8 * chunks.len() + rest.len() == s.len(),
+            forall|k: int| 0 <= k < chunks.len() ==> (#[trigger] chunks@[k])@ ==
+                s@.subrange(from as int + 8*k, from as int + 8*k + 8),
+            forall|j: int| from <= j < base ==> #[trigger] s[j] != a && s[j] != b,
+        ] {
+            let mask = rune_chunk_hits(chunk, a, b);
+            let end = base + 8;
+            kernel_proof! { assert(chunk@ == s@.subrange(base as int, end as int)); }
+            if mask != 0 {
+                let lane = mask.trailing_zeros() as usize;
+                kernel_proof! {
+                    vstd::std_specs::bits::axiom_u16_trailing_zeros(mask);
+                    assert(lane < 16 && (mask >> lane) & 1 == 1);
+                    assert(lane < 8) by (bit_vector)
+                        requires lane < 16, (mask >> lane) & 1 == 1, mask < 256;
+                    assert((mask >> lane as u16) & 1 == 1);
+                    assert forall|j: int| base <= j < base as int + lane
+                        implies #[trigger] s[j] != a && s[j] != b by {
+                        let k = (j - base) as u16;
+                        assert(chunk@[k as int] == s@[j] && (mask >> k) & 1 == 0);
+                    }
+                }
+                return Some(base + lane);
+            }
+            kernel_proof! {
+                assert forall|j: int| base <= j < end implies #[trigger] s[j] != a && s[j] != b by {
+                    let k = (j - base) as u16;
+                    assert(chunk@[k as int] == s@[j] && (mask >> k) & 1 == 0);
+                }
+            }
+            base = end;
+        });
+        let hit = first_rune_pair_scalar(rest, a, b, 0);
+        kernel_proof! {
+            assert(rest@ == s@.subrange(base as int, s.len() as int));
+            assert forall|j: int| from <= j < s.len() && (#[trigger] s[j] == a || s[j] == b)
+                implies hit.is_some() && base as int + hit.unwrap() <= j by {
+                assert(rest@[j - base] == s@[j]);
+            }
+        }
+        Some(base + hit?)
+    }
+}
+
+verified_kernel! {
+    #[inline]
+    fn last_rune_pair(s: &[char], a: char, b: char, from: usize) -> [hit: Option<usize>]
+    requires []
+    ensures [
+        hit.is_some() ==> from <= hit.unwrap() < s.len()
+            && (s[hit.unwrap() as int] == a || s[hit.unwrap() as int] == b),
+        forall|j: int| from <= j < s.len() && (#[trigger] s[j] == a || s[j] == b)
+            ==> hit.is_some() && j <= hit.unwrap(),
+    ] {
+        let tail = s.get(from..)?;
+        let (chunks, rest) = tail.as_chunks::<8>();
+        // A hit in the right-edge remainder beats one in any full chunk.
+        let mut base = s.len() - rest.len();
+        let hit = last_rune_pair_scalar(rest, a, b, 0);
+        kernel_proof! {
+            assert(rest@ == s@.subrange(base as int, s.len() as int));
+            assert forall|j: int| base <= j < s.len() && (#[trigger] s[j] == a || s[j] == b)
+                implies hit.is_some() && j <= base as int + hit.unwrap() by {
+                assert(rest@[j - base] == s@[j]);
+            }
+        }
+        if let Some(i) = hit {
+            return Some(base + i);
+        }
+        verified_for!(chunk in chunks.iter().rev(), seen, invariant [
+            base as int == from as int + 8 * (chunks.len() - seen.index@),
+            from <= base <= s.len(),
+            from as int + 8 * chunks.len() <= s.len(),
+            forall|k: int| 0 <= k < chunks.len() ==> (#[trigger] chunks@[k])@ ==
+                s@.subrange(from as int + 8*k, from as int + 8*k + 8),
+            forall|j: int| base <= j < s.len() ==> #[trigger] s[j] != a && s[j] != b,
+        ] {
+            let start = base - 8;
+            let mask = rune_chunk_hits(chunk, a, b);
+            kernel_proof! { assert(chunk@ == s@.subrange(start as int, base as int)); }
+            if mask != 0 {
+                let zeros = mask.leading_zeros();
+                kernel_proof! { vstd::std_specs::bits::axiom_u16_leading_zeros(mask); }
+                let lane = (15 - zeros) as usize;
+                kernel_proof! {
+                    assert((mask >> lane as u16) & 1 != 0);
+                    assert((mask >> lane as u16) & 1 == 1) by (bit_vector)
+                        requires (mask >> lane as u16) & 1 != 0;
+                    assert(lane < 8) by (bit_vector)
+                        requires lane < 16, (mask >> lane as u16) & 1 == 1, mask < 256;
+                    assert forall|j: int| start as int + lane < j < base
+                        implies #[trigger] s[j] != a && s[j] != b by {
+                        let k = (j - start) as u16;
+                        assert(chunk@[k as int] == s@[j] && (mask >> k) & 1 == 0);
+                    }
+                }
+                return Some(start + lane);
+            }
+            kernel_proof! {
+                assert forall|j: int| start <= j < base implies #[trigger] s[j] != a && s[j] != b by {
+                    let k = (j - start) as u16;
+                    assert(chunk@[k as int] == s@[j] && (mask >> k) & 1 == 0);
+                }
+            }
+            base = start;
         });
         None
     }
@@ -221,6 +375,40 @@ mod tests {
         assert_eq!(index_rune(&s, 'A', 1), Some(3));
         assert_eq!(last_index_rune(&s, 'q', 2), None);
         assert_eq!(last_index_rune(&s, 'A', usize::MAX), None);
+    }
+
+    #[test]
+    fn chunked_rune_search_matches_scalar_loops() {
+        let alphabet = ['a', 'A', '界'];
+        // Put every ternary eight-lane block between two miss regions. Vary
+        // `from` to exercise each alignment, both tails and an empty suffix.
+        let mut runes = ['x'; 25];
+        for mut word in 0..3_u32.pow(8) {
+            for rune in &mut runes[8..16] {
+                *rune = alphabet[(word % 3) as usize];
+                word /= 3;
+            }
+            for (a, b) in [
+                ('a', 'A'),
+                ('界', '界'),
+                ('a', '界'),
+                ('日', '日'),
+                ('x', '界'),
+            ] {
+                for from in (0..=runes.len() + 1).chain([usize::MAX]) {
+                    assert_eq!(
+                        first_rune_pair(&runes, a, b, from),
+                        first_rune_pair_scalar(&runes, a, b, from),
+                        "first: {runes:?}, ({a}, {b}), {from}"
+                    );
+                    assert_eq!(
+                        last_rune_pair(&runes, a, b, from),
+                        last_rune_pair_scalar(&runes, a, b, from),
+                        "last: {runes:?}, ({a}, {b}), {from}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
