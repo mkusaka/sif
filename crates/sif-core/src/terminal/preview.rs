@@ -554,14 +554,26 @@ impl PreviewPane {
             make_border_style(shape, layout.unicode),
             false,
         ));
-        let (min_width, min_height) = Self::minimum_size(shape, borders.width, scrollbar);
-        let y = y + i32::from(shape.has_top());
-        let x = x + (1 + borders.width) * i32::from(shape.has_left());
+        let (y, height) = crate::kernels::section_axis(
+            y,
+            height,
+            i32::from(shape.has_top()),
+            i32::from(shape.has_bottom()),
+            i32::MAX,
+        );
+        let (x, width) = crate::kernels::section_axis(
+            x,
+            width,
+            (1 + borders.width) * i32::from(shape.has_left()),
+            (1 + borders.width) * i32::from(shape.has_right())
+                + i32::from(scrollbar && !shape.has_right()),
+            i32::MAX,
+        );
         let mut window = renderer.new_window(
             y,
             x,
-            width - min_width + 1,
-            height - min_height + 1,
+            width,
+            height,
             self.window_type,
             make_border_style(BorderShape::None, layout.unicode),
             true,
@@ -1046,7 +1058,9 @@ impl State {
                 let (w2, h2) = PreviewPane::minimum_size(second_shape, borders.width, scrollbar);
                 if position == WindowPosition::Right && width >= w1 + w2 && height >= h1.max(h2) {
                     let n = calculate_size(width, size, w1, w2);
-                    width -= n;
+                    let (_, second_x, primary_width) =
+                        crate::kernels::preview_axis(x, width, n, false, false);
+                    width = primary_width;
                     second.create_window(
                         &mut self.renderer,
                         layout,
@@ -1054,7 +1068,7 @@ impl State {
                         second_shape,
                         scrollbar,
                         y,
-                        x + width,
+                        second_x,
                         n,
                         height,
                     );
@@ -1063,14 +1077,16 @@ impl State {
                     && width >= w1.max(w2)
                 {
                     let n = calculate_size(height, size, h1, h2);
-                    height -= n;
+                    let (_, second_y, primary_height) =
+                        crate::kernels::preview_axis(y, height, n, false, false);
+                    height = primary_height;
                     second.create_window(
                         &mut self.renderer,
                         layout,
                         borders,
                         second_shape,
                         scrollbar,
-                        y + height,
+                        second_y,
                         x,
                         width,
                         n,

@@ -4,6 +4,21 @@ use std::sync::Arc;
 
 use sif_tui::{Attr, Color};
 
+use crate::kernels::{self, AnsiObserver, ColoredSpan, SgrStyle, ansi_strip, ansi_take, sgr_style};
+
+const _: () = {
+    assert!(Attr::BOLD.0 == kernels::SGR_BOLD);
+    assert!(Attr::BLINK.0 == kernels::SGR_BLINK);
+    assert!(Attr::REVERSE.0 == kernels::SGR_REVERSE);
+    assert!(Attr::UNDERLINE.0 == kernels::SGR_UNDERLINE);
+    assert!(Attr::DIM.0 == kernels::SGR_DIM);
+    assert!(Attr::ITALIC.0 == kernels::SGR_ITALIC);
+    assert!(Attr::STRIKE_THROUGH.0 == kernels::SGR_STRIKE);
+    assert!(Attr::UNDERLINE_STYLE_SHIFT == kernels::SGR_UL_SHIFT);
+    assert!(Attr::UNDERLINE_STYLE_MASK.0 == kernels::SGR_UL_MASK);
+    assert!(Attr::UNDEFINED.0 == 0 && Color::DEFAULT.0 == -1);
+};
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Url {
     pub uri: Vec<u8>,
@@ -60,11 +75,7 @@ impl PartialEq for AnsiState {
 }
 impl Eq for AnsiState {}
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AnsiOffset {
-    pub offset: [i32; 2],
-    pub color: AnsiState,
-}
+pub type AnsiOffset = ColoredSpan<AnsiState>;
 
 impl AnsiState {
     /// Append the ANSI representation, keeping OSC 8 parameters and URI byte-exact.
@@ -158,7 +169,7 @@ pub fn parse_ansi_code(code: &[u8]) -> (i64, Option<u8>, &[u8]) {
     crate::kernels::sgr_number(code)
 }
 
-pub fn interpret_code(mut code: &[u8], previous: Option<&AnsiState>) -> AnsiState {
+pub fn interpret_code(code: &[u8], previous: Option<&AnsiState>) -> AnsiState {
     let mut state = previous.cloned().unwrap_or_default();
     if code == b"\n" {
         return state;
@@ -189,209 +200,121 @@ pub fn interpret_code(mut code: &[u8], previous: Option<&AnsiState>) -> AnsiStat
         }
         return state;
     }
-    fn reset(state: &mut AnsiState) {
-        state.fg = Color::DEFAULT;
-        state.bg = Color::DEFAULT;
-        state.ul = Color::DEFAULT;
-        state.attr = Attr::UNDEFINED;
-    }
-    code = &code[2..code.len() - 1];
-    let mut mode = 0;
-    let mut target = 38;
-    let mut count = 0;
-    fn color(s: &mut AnsiState, target: i64) -> &mut Color {
-        match target {
-            38 => &mut s.fg,
-            48 => &mut s.bg,
-            _ => &mut s.ul,
-        }
-    }
-    while !code.is_empty() {
-        let (num, sep, rest) = parse_ansi_code(code);
-        code = rest;
-        if num == -1 {
-            continue;
-        }
-        count += 1;
-        let n = num as i32;
-        match mode {
-            1 => {
-                mode = match num {
-                    2 => 10,
-                    5 => 2,
-                    _ => 0,
-                }
-            }
-            2 => {
-                *color(&mut state, target) = Color(n);
-                mode = 0;
-            }
-            10 => {
-                *color(&mut state, target) = Color((1 << 24) | n.wrapping_shl(16));
-                mode = 11;
-            }
-            11 => {
-                color(&mut state, target).0 |= n.wrapping_shl(8);
-                mode = 12;
-            }
-            12 => {
-                color(&mut state, target).0 |= n;
-                mode = 0;
-            }
-            _ => match num {
-                38 | 48 | 58 => {
-                    target = num;
-                    mode = 1;
-                }
-                39 | 49 | 59 => *color(&mut state, num - 1) = Color::DEFAULT,
-                1 => state.attr |= Attr::BOLD,
-                2 => state.attr |= Attr::DIM,
-                3 => state.attr |= Attr::ITALIC,
-                4 if sep == Some(b':') => {
-                    let (sub, _, rest) = parse_ansi_code(code);
-                    code = rest;
-                    state.attr &= !Attr::UNDERLINE_STYLE_MASK;
-                    if sub == 0 {
-                        state.attr &= !Attr::UNDERLINE;
-                    } else {
-                        state.attr |= Attr::UNDERLINE
-                            | match sub {
-                                2 => Attr::UL_STYLE_DOUBLE,
-                                3 => Attr::UL_STYLE_CURLY,
-                                4 => Attr::UL_STYLE_DOTTED,
-                                5 => Attr::UL_STYLE_DASHED,
-                                _ => Attr::UNDEFINED,
-                            };
-                    }
-                }
-                4 => state.attr |= Attr::UNDERLINE,
-                5 => state.attr |= Attr::BLINK,
-                7 => state.attr |= Attr::REVERSE,
-                9 => state.attr |= Attr::STRIKE_THROUGH,
-                22 => state.attr &= !(Attr::BOLD | Attr::DIM),
-                23 => state.attr &= !Attr::ITALIC,
-                24 => state.attr &= !(Attr::UNDERLINE | Attr::UNDERLINE_STYLE_MASK),
-                25 => state.attr &= !Attr::BLINK,
-                27 => state.attr &= !Attr::REVERSE,
-                29 => state.attr &= !Attr::STRIKE_THROUGH,
-                0 => reset(&mut state),
-                30..=37 => state.fg = Color(n - 30),
-                40..=47 => state.bg = Color(n - 40),
-                90..=97 => state.fg = Color(n - 82),
-                100..=107 => state.bg = Color(n - 92),
-                _ => (),
-            },
-        }
-    }
-    if count == 0 {
-        reset(&mut state);
-    }
-    if mode > 0 {
-        *color(&mut state, target) = Color::DEFAULT;
-    }
+    let style = sgr_style(
+        &code[2..code.len() - 1],
+        SgrStyle {
+            fg: state.fg.0,
+            bg: state.bg.0,
+            ul: state.ul.0,
+            attr: state.attr.0,
+        },
+    );
+    (state.fg, state.bg, state.ul, state.attr) = (
+        Color(style.fg),
+        Color(style.bg),
+        Color(style.ul),
+        Attr(style.attr),
+    );
     state
 }
 
-fn rune_count(s: &[u8]) -> i32 {
-    s.utf8_chunks()
-        .map(|c| c.valid().chars().count() + c.invalid().len())
-        .sum::<usize>() as i32
-}
-
 pub fn strip_ansi(text: &[u8]) -> Cow<'_, [u8]> {
-    let mut rest = text;
-    let mut output = Vec::new();
-    while let Some(seq) = next_ansi_escape_sequence(rest) {
-        if rest[seq.clone()] != *b"\n" {
-            output.reserve(text.len().saturating_sub(output.len()));
-            output.extend_from_slice(&text[..text.len() - rest.len() + seq.start]);
-            rest = &rest[seq.end..];
-            while let Some(seq) = next_ansi_escape_sequence(rest) {
-                output.extend_from_slice(&rest[..seq.start]);
-                if rest[seq.clone()] == *b"\n" {
-                    output.push(b'\n');
-                }
-                rest = &rest[seq.end..];
-            }
-            output.extend_from_slice(rest);
-            return Cow::Owned(output);
-        }
-        rest = &rest[seq.end..];
-    }
-    Cow::Borrowed(text)
+    ansi_strip(&mut OscSearch, text).map_or(Cow::Borrowed(text), Cow::Owned)
 }
 
 pub type AnsiCallback<'a> = dyn FnMut(&[u8], Option<&AnsiState>) -> bool + 'a;
 
+struct ColorObserver<'a, 'b>(Option<&'a mut AnsiCallback<'b>>);
+
+impl AnsiObserver<AnsiState> for ColorObserver<'_, '_> {
+    #[inline]
+    fn rune_count(&self, bytes: &[u8]) -> usize {
+        bytes
+            .utf8_chunks()
+            .map(|c| c.valid().chars().count() + c.invalid().len())
+            .sum()
+    }
+
+    #[inline]
+    fn fragment(&mut self, bytes: &[u8], state: Option<&AnsiState>) -> bool {
+        self.0.as_mut().is_none_or(|proc| proc(bytes, state))
+    }
+
+    #[inline]
+    fn transition(
+        &self,
+        code: &[u8],
+        state: Option<&AnsiState>,
+        newline: bool,
+    ) -> Option<(Option<AnsiState>, Option<AnsiState>)> {
+        let mut next = interpret_code(code, state);
+        if !newline && !state.map_or_else(|| next.colored(), |s| next != *s) {
+            return None;
+        }
+        let marker = if newline && next.lbg.0 >= 0 {
+            let mut marker = next.clone();
+            marker.attr |= Attr::FULL_BG;
+            next.lbg = Color::DEFAULT;
+            Some(marker)
+        } else {
+            None
+        };
+        Some((marker, next.colored().then_some(next)))
+    }
+}
+
 pub fn extract_color<'a>(
     text: &'a [u8],
     state: Option<&AnsiState>,
-    mut proc: Option<&mut AnsiCallback<'_>>,
+    proc: Option<&mut AnsiCallback<'_>>,
 ) -> (Cow<'a, [u8]>, Vec<AnsiOffset>, Option<AnsiState>) {
-    let mut offsets = Vec::new();
-    let mut state = state.cloned();
-    if let Some(s) = &state {
-        offsets.push(AnsiOffset {
-            offset: [0, 0],
-            color: s.clone(),
-        });
+    match ansi_take(
+        &mut OscSearch,
+        &mut ColorObserver(proc),
+        text,
+        state.cloned(),
+    ) {
+        None => (Cow::Borrowed(b""), Vec::new(), None),
+        Some((bytes, offsets, state)) => (
+            bytes.map_or(Cow::Borrowed(text), Cow::Owned),
+            offsets,
+            state,
+        ),
     }
-    let mut output = None;
-    let mut rest = text;
-    let mut count = 0;
-    while let Some(seq) = next_ansi_escape_sequence(rest) {
-        let before = &rest[..seq.start];
-        if proc.as_mut().is_some_and(|p| !p(before, state.as_ref())) {
-            return (Cow::Borrowed(b""), Vec::new(), None);
-        }
-        let buf = output.get_or_insert_with(|| Vec::with_capacity(text.len()));
-        buf.extend_from_slice(before);
-        count += rune_count(before);
-        let newline = rest[seq.clone()] == *b"\n";
-        let mut next = interpret_code(&rest[seq.clone()], state.as_ref());
-        rest = &rest[seq.end..];
-        if newline
-            || state
-                .as_ref()
-                .map_or_else(|| next.colored(), |s| next != *s)
-        {
-            if state.is_some() {
-                offsets.last_mut().unwrap().offset[1] = count;
-            }
-            if newline {
-                buf.push(b'\n');
-                count += 1;
-                if next.lbg.0 >= 0 {
-                    let mut marker = next.clone();
-                    marker.attr |= Attr::FULL_BG;
-                    offsets.push(AnsiOffset {
-                        offset: [count, count],
-                        color: marker,
-                    });
-                    next.lbg = Color::DEFAULT;
-                }
-            }
-            state = next.colored().then(|| {
-                offsets.push(AnsiOffset {
-                    offset: [count, count],
-                    color: next.clone(),
-                });
-                next
-            });
-        }
+}
+
+#[cfg(test)]
+mod view_tests {
+    use super::*;
+
+    #[test]
+    fn ansi_frames_can_join_individually_invalid_utf8_fragments() {
+        let raw = b"\xc3\x1b[31m\xa9\n";
+        let (plain, spans, state) = extract_color(raw, None, None);
+        assert_eq!(plain.as_ref(), "é\n".as_bytes());
+        assert_eq!(strip_ansi(raw).as_ref(), plain.as_ref());
+        assert_eq!(
+            spans.iter().map(|s| s.offset).collect::<Vec<_>>(),
+            [[1, 2], [3, 3]]
+        );
+        assert_eq!(state.unwrap().fg, Color(1));
+        assert!(matches!(strip_ansi(b"a\nb\n"), Cow::Borrowed(_)));
     }
-    if let Some(p) = proc {
-        p(rest, state.as_ref());
+
+    #[test]
+    fn ansi_callback_cancel_discards_the_partial_result() {
+        let mut visits = 0;
+        let (text, spans, state) = extract_color(
+            b"a\x1b[32mb\x1b[0mc",
+            None,
+            Some(&mut |_, _| {
+                visits += 1;
+                visits < 2
+            }),
+        );
+        assert_eq!(visits, 2);
+        assert!(text.is_empty());
+        assert!(spans.is_empty());
+        assert!(state.is_none());
     }
-    if state.is_some() {
-        offsets.last_mut().unwrap().offset[1] = count + rune_count(rest);
-    }
-    (
-        output.map_or(Cow::Borrowed(text), |mut buf| {
-            buf.extend_from_slice(rest);
-            Cow::Owned(buf)
-        }),
-        offsets,
-        state,
-    )
 }

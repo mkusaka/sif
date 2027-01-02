@@ -1,7 +1,10 @@
 use regex::Regex;
 
 use crate::actions::{Action, ActionType};
-use crate::kernels::{word_begin, word_end};
+use crate::kernels::{
+    query_cut, query_delete, query_insert, query_kill_line, query_put, query_yank, word_begin,
+    word_end,
+};
 
 use super::event_loop::EventLoop;
 use super::render::decode_runes;
@@ -9,20 +12,13 @@ use super::{InputState, Req, trim_query};
 
 impl InputState {
     pub fn del_char(&mut self) -> bool {
-        if self.cx < self.text.len() {
-            self.text.remove(self.cx);
-            true
-        } else {
-            false
-        }
+        query_delete(&mut self.text, self.cx)
     }
 
     pub fn rubout(&mut self, pattern: &str) {
         let before = self.text[..self.cx].iter().collect::<String>();
         let start = word_begin(self.cx, find_last_match(pattern, &before));
-        self.yanked.clear();
-        self.yanked.extend(self.text.drain(start..self.cx));
-        self.cx = start;
+        self.cx = query_cut(&mut self.text, &mut self.yanked, start, self.cx);
     }
 }
 
@@ -91,7 +87,7 @@ impl EventLoop<'_> {
                                 self.beof = len == 0;
                             }
                             if cx > 0 {
-                                input.text.remove(cx - 1);
+                                query_delete(&mut input.text, cx - 1);
                                 input.cx -= 1;
                             }
                         }
@@ -116,22 +112,17 @@ impl EventLoop<'_> {
                         if matches!(action.t, ForwardWord | ForwardSubWord) {
                             input.cx = end;
                         } else if end > cx {
-                            input.yanked.clear();
-                            input.yanked.extend(input.text.drain(cx..end));
+                            query_cut(&mut input.text, &mut input.yanked, cx, end);
                         }
                     }
                     KillLine => {
-                        if cx < len {
-                            input.yanked = input.text.split_off(cx);
-                        }
+                        query_kill_line(&mut input.text, &mut input.yanked, cx);
                     }
                     UnixLineDiscard | UnixWordRubout | BackwardKillWord | BackwardKillSubWord => {
                         self.beof = len == 0;
                         if cx > 0 {
                             if action.t == UnixLineDiscard {
-                                input.yanked.clear();
-                                input.yanked.extend(input.text.drain(..cx));
-                                input.cx = 0;
+                                input.cx = query_cut(&mut input.text, &mut input.yanked, 0, cx);
                             } else {
                                 input.rubout(match action.t {
                                     UnixWordRubout => r"[\t\n\x0C\r ][^\t\n\x0C\r ]",
@@ -142,17 +133,13 @@ impl EventLoop<'_> {
                         }
                     }
                     Yank => {
-                        input.text.splice(cx..cx, input.yanked.iter().copied());
-                        input.cx += input.yanked.len();
+                        input.cx = query_yank(&mut input.text, &input.yanked, cx);
                     }
                     Char => {
-                        input.text.insert(cx, self.event.char);
-                        input.cx += 1;
+                        input.cx = query_insert(&mut input.text, cx, self.event.char);
                     }
                     Put => {
-                        let chars = action.a.chars();
-                        input.cx += chars.clone().count();
-                        input.text.splice(cx..cx, chars);
+                        input.cx = query_put(&mut input.text, &action.a, cx);
                     }
                     PrevHistory | NextHistory => {
                         if let Some(history) = &mut input.history {

@@ -25,12 +25,14 @@ Verus does not check, and what is still unproved:
 | [Glyphs, classes, and events](pglyph.md) | graphemes, Chars views and edits, Unicode mappings, scoring schemes, terminal keys and colors |
 | [Terminal](terminal.md) | scrolling, layout, tokens, ANSI, colors, input framing |
 | [Options and quoting](popts.md) | ranges, numeric and preview grammars, query and binding splits, HTTP, history, shell quoting, environment selection |
+| [View state and output](pview.md) | selection, cursor and query edits, preview paging, ANSI extraction, fields, printer, JSON |
 
-No contract is assumed for code in this repository. Seven standard library
+No contract is assumed for code in this repository. Eight standard library
 functions without a vstd contract are specified with `assume_specification`:
-`slice::as_chunks`, `char::from_u32`, `slice::to_vec`, `String::with_capacity`,
+`slice::as_chunks`, `char::from_u32`, `char::encode_utf8`, `slice::to_vec`, `String::with_capacity`,
 `vec::IntoIter::as_slice`, `hint::black_box`, and `i64::saturating_mul`.
-Callbacks (byte search, heap, character access, environment storage) are
+Callbacks (byte search, heap, character access, environment storage,
+rendering measurements, writers) are
 interface requirements that the adapters must meet; they are reviewed and
 tested, not proved.
 

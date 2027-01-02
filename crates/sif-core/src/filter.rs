@@ -22,12 +22,31 @@ use crate::{
     constants::{EXIT_ERROR, EXIT_NO_MATCH, EXIT_OK, SLAB16_SIZE, SLAB32_SIZE},
     events::Event,
     item::Item,
+    kernels::{FieldOffsets, RecordRanges, dispatch_records},
     matcher::{MatchRequest, Scanner},
     options::{NthTransform, Options, Printer},
     pattern::{Pattern, PatternOptions},
     reader::Reader,
     tokenizer::{Delimiter, strip_last_delimiter, tokenize_decoded_fields},
 };
+
+struct RecordEnds<'a>(memchr::Memchr<'a>);
+
+impl FieldOffsets for RecordEnds<'_> {
+    #[inline]
+    fn next_end(&mut self) -> Option<usize> {
+        self.0.next()
+    }
+}
+
+struct RecordOutput<F>(F);
+
+impl<F: FnMut(usize, usize)> RecordRanges for RecordOutput<F> {
+    #[inline]
+    fn emit(&mut self, begin: usize, end: usize) {
+        (self.0)(begin, end);
+    }
+}
 
 /// Builds records in source order, preserving ANSI state across record boundaries.
 pub struct ItemBuilder {
@@ -160,29 +179,33 @@ impl ItemBuilder {
 
     pub(crate) fn build_block(&mut self, bytes: &[u8], delim: u8, mut push: impl FnMut(Item)) {
         let arena = TextArena::new(bytes);
-        let mut start = 0;
+        let mut ends = RecordEnds(memchr::memchr_iter(delim, bytes));
         if self.is_plain() {
-            for end in memchr::memchr_iter(delim, bytes) {
-                let mut text = arena.view(start..end);
-                self.set_index(&mut text);
-                push(Item {
-                    text,
-                    orig_text: None,
-                    colors: None,
-                });
-                start = end + 1;
-            }
+            dispatch_records(
+                &mut RecordOutput(|start, end| {
+                    let mut text = arena.view(start..end);
+                    self.set_index(&mut text);
+                    push(Item {
+                        text,
+                        orig_text: None,
+                        colors: None,
+                    });
+                }),
+                &mut ends,
+            );
         } else {
-            for end in memchr::memchr_iter(delim, bytes) {
-                let original = self.keep_original.then(|| arena.raw(start..end));
-                let item = self.build_with_original(
-                    &bytes[start..end],
-                    original,
-                    Some(|| arena.view(start..end)),
-                );
-                push(item);
-                start = end + 1;
-            }
+            dispatch_records(
+                &mut RecordOutput(|start, end| {
+                    let original = self.keep_original.then(|| arena.raw(start..end));
+                    let item = self.build_with_original(
+                        &bytes[start..end],
+                        original,
+                        Some(|| arena.view(start..end)),
+                    );
+                    push(item);
+                }),
+                &mut ends,
+            );
         }
     }
 }

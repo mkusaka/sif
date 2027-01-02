@@ -674,11 +674,7 @@ verified_kernel! {
                     width, limit, prefix, tabstop, piece.len() as int); }
                 let cells = super::tab_width(width, prefix, tabstop);
                 kernel_proof! {
-                    let x = prefix as int + width;
-                    let d = tabstop as int;
-                    vstd::arithmetic::div_mod::lemma_fundamental_div_mod(x, d);
-                    assert((x / d + 1) * d == (x / d) * d + d) by (nonlinear_arith);
-                    assert(cells == crate::lemmas_pglyph::tab_cells(width, prefix, tabstop));
+                    crate::lemmas_pglyph::tab_width_is_cells(cells, width, prefix, tabstop);
                 }
                 cells
             } else {
@@ -737,11 +733,7 @@ verified_kernel! {
                 ['\t'] => {
                     let cells = super::tab_width(width, prefix, tabstop);
                     kernel_proof! {
-                        let x = prefix as int + width;
-                        let d = tabstop as int;
-                        vstd::arithmetic::div_mod::lemma_fundamental_div_mod(x, d);
-                        assert((x / d + 1) * d == (x / d) * d + d) by (nonlinear_arith);
-                        assert(cells == crate::lemmas_pglyph::tab_cells(width, prefix, tabstop));
+                        crate::lemmas_pglyph::tab_width_is_cells(cells, width, prefix, tabstop);
                     }
                     cells
                 }

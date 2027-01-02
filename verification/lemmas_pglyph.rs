@@ -766,6 +766,20 @@ pub open spec fn tab_cells(width: i32, prefix: i32, tabstop: i32) -> i32 {
     (tabstop as int - (prefix as int + width) % tabstop as int) as i32
 }
 
+// Kept apart from the width loops, where nonlinear facts depend on the surrounding context.
+pub proof fn tab_width_is_cells(cells: i32, width: i32, prefix: i32, tabstop: i32)
+    requires
+        0 < tabstop, 0 <= prefix as int + width, 1 <= cells <= tabstop,
+        prefix as int + width + cells == ((prefix as int + width) / (tabstop as int) + 1) * tabstop,
+    ensures cells == tab_cells(width, prefix, tabstop),
+{
+    let x = prefix as int + width;
+    let d = tabstop as int;
+    vstd::arithmetic::div_mod::lemma_fundamental_div_mod(x, d);
+    vstd::arithmetic::div_mod::lemma_mod_bound(x, d);
+    assert((x / d + 1) * d == d * (x / d) + d) by (nonlinear_arith);
+}
+
 pub open spec fn byte_measure(piece: Seq<u8>, raw: i32, width: i32, prefix: i32, tabstop: i32, tabs: bool) -> i32 {
     if tabs && is_tab(piece) { tab_cells(width, prefix, tabstop) }
     else { line_cells(piece, raw, true) }

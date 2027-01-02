@@ -10,6 +10,7 @@ use super::Req;
 use super::event_loop::EventLoop;
 use super::layout::WindowId;
 use super::list::OwnedItemRef;
+use crate::kernels::{list_move, list_page_steps, list_position};
 
 impl EventLoop<'_> {
     pub fn do_list_action(&mut self, action: &Action) -> bool {
@@ -167,15 +168,10 @@ impl EventLoop<'_> {
                         .map(|index| index as i32),
                     Last => Some(total - 1),
                     Position => {
-                        let Ok(mut n) = action.a.parse::<i64>() else {
+                        let Ok(n) = action.a.parse::<i64>() else {
                             return true;
                         };
-                        if n > 0 {
-                            n -= 1;
-                        } else if n < 0 {
-                            n += i64::from(total);
-                        }
-                        Some(n.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32)
+                        Some(list_position(n, total))
                     }
                     _ => Some(0),
                 };
@@ -314,39 +310,19 @@ impl EventLoop<'_> {
 
     fn move_page(&mut self, direction: i32, half: bool) {
         let max = self.locked.max_items();
-        let steps = (if half { max / 2 } else { max - 1 }).max(1);
         if !self.locked.decorations.can_span_multi_lines() {
-            let cy = self.locked.list.cy;
-            self.locked.vset(cy + direction * steps);
+            let steps = list_page_steps(max, half);
+            let list = &mut self.locked.list;
+            list.cy = list_move(
+                list.cy,
+                steps,
+                list.merger.len() as i32,
+                direction < 0,
+                false,
+            )
+            .0;
         } else {
-            self.locked.constrain();
-            let measure = self.locked.line_measure();
-            let state = &mut *self.locked;
-            let mut edge = state.list.offset;
-            let mut sum = 0;
-            while let Some(item) = state.list.merger.get(edge as usize) {
-                sum += state.list_cache.num_item_lines(item, max, measure).0;
-                if sum >= max {
-                    if direction < 0 && sum > max {
-                        edge += 1;
-                    }
-                    break;
-                }
-                edge += direction;
-            }
-            for i in 0..steps {
-                let (cy, offset) = (self.locked.list.cy, self.locked.list.offset);
-                self.locked.vset(cy + direction);
-                self.locked.constrain();
-                if cy == self.locked.list.cy {
-                    break;
-                }
-                if i > 0 && (self.locked.list.offset - edge) * direction > 0 {
-                    self.locked.list.cy = cy;
-                    self.locked.list.offset = offset;
-                    break;
-                }
-            }
+            self.locked.move_wrapped_page(max, direction > 0, half);
         }
         self.req(&[Req::List]);
     }

@@ -3,7 +3,18 @@ use std::{
     sync::mpsc::Sender,
 };
 
+use crate::kernels::{BlockWriter, flush_buffer, print_record, print_rune_record};
+
 const CAPACITY: usize = 64 * 1024;
+
+struct StreamWriter<'a>(&'a mut (dyn Write + Send));
+
+impl BlockWriter for StreamWriter<'_> {
+    #[inline]
+    fn write_block(&mut self, block: &[u8]) {
+        let _ = self.0.write_all(block).and_then(|()| self.0.flush());
+    }
+}
 
 /// Destination for accepted records.
 ///
@@ -52,44 +63,42 @@ impl Printer {
                 let _ = output.send(record.into());
             }
             Target::Stream {
-                separator, pending, ..
-            } => {
-                pending.extend_from_slice(record);
-                pending.push(*separator);
-                if pending.len() >= CAPACITY {
-                    self.flush();
-                }
-            }
+                out,
+                separator,
+                pending,
+            } => print_record(
+                &mut StreamWriter(out.as_mut()),
+                pending,
+                record,
+                *separator,
+                CAPACITY,
+            ),
         }
     }
 
     /// Print decoded text without building an intermediate string.
     pub(crate) fn print_runes(&mut self, runes: &[char]) {
         let Target::Stream {
-            separator, pending, ..
+            out,
+            separator,
+            pending,
         } = &mut self.0
         else {
             return self.print(runes.iter().collect::<String>().as_bytes());
         };
-        let mut end = pending.len();
-        pending.resize(end + runes.len() * 4 + 1, *separator);
-        for rune in runes {
-            end += rune.encode_utf8(&mut pending[end..]).len();
-        }
-        pending[end] = *separator;
-        pending.truncate(end + 1);
-        if pending.len() >= CAPACITY {
-            self.flush();
-        }
+        print_rune_record(
+            &mut StreamWriter(out.as_mut()),
+            pending,
+            runes,
+            *separator,
+            CAPACITY,
+        );
     }
 
     /// Write out every record printed so far. Errors are ignored, as in fzf.
     pub fn flush(&mut self) {
-        if let Target::Stream { out, pending, .. } = &mut self.0
-            && !pending.is_empty()
-        {
-            let _ = out.write_all(pending).and_then(|()| out.flush());
-            pending.clear();
+        if let Target::Stream { out, pending, .. } = &mut self.0 {
+            flush_buffer(&mut StreamWriter(out.as_mut()), pending);
         }
     }
 }

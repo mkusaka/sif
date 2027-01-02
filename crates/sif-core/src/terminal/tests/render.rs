@@ -166,6 +166,12 @@ fn trims_graphemes_and_recalculates_tabs_from_the_left() {
     assert_eq!(metrics.trim_left(&text, 3, 0), (&text[1..], 1));
     assert_eq!(metrics.trim_left(&text, 3, 1), (&text[3..], 3));
     assert_eq!(metrics.trim_right(&text, 2), (&text[..3], true));
+
+    // Like Go, charge a whole tab stop after the pending segment was committed.
+    let metrics = TextMetrics::new(4, false);
+    let text = ['界', '界', '\t'];
+    assert_eq!(metrics.trim_left(&text, 4, 0), (&text[2..], 2));
+    assert_eq!(metrics.display_width(&text[1..]), 4);
 }
 
 #[test]

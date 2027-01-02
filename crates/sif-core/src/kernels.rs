@@ -57,7 +57,7 @@ macro_rules! pterm_specs {
 }
 
 macro_rules! pterm_measure {
-    (trait $trait:ident { fn $name:ident(&mut $self:ident, $($arg:ident: $ty:ty),*)
+    (trait $trait:ident { $(view [$($view:tt)*])? fn $name:ident(&mut $self:ident, $($arg:ident: $ty:ty),*)
         -> [$out:ident: $ret:ty] requires [$($pre:tt)*] ensures [$($post:tt)*]; }) => {
         pub(crate) trait $trait {
             fn $name(&mut $self, $($arg: $ty),*) -> $ret;
@@ -97,7 +97,7 @@ pub(crate) use bodies::*;
 
 macro_rules! order_trait {
     (trait $name:ident $(<$type_arg:ident>)? { spec [$($spec:tt)*] $(fn $method:ident($($args:tt)*) -> [$out:ident: $ret:ty]
-        ensures [$($post:tt)*];)* }) => {
+        $(requires [$($pre:tt)*])? ensures [$($post:tt)*];)* }) => {
         pub(crate) trait $name $(<$type_arg>)? { $(fn $method($($args)*) -> $ret;)* }
     };
 }
@@ -132,6 +132,10 @@ macro_rules! kernel_with_snapshot {
 mod parse;
 pub(crate) use parse::*;
 pub use parse::{Range, TermType};
+
+#[path = "view_bodies.rs"]
+mod view;
+pub(crate) use view::*;
 
 #[cfg(test)]
 mod order_tests;

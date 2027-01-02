@@ -8,11 +8,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use sif_tui::{EventType, Renderer, Window};
-use sif_util::util::{constrain, runes_width_with};
+use sif_util::util::runes_width_with;
 use sif_util::width::AmbiguousWidth;
 
 use crate::constants::PROGRESS_MIN_DURATION;
-use crate::kernels::{ItemLineCounts, constrain_list, list_scrollbar};
+use crate::kernels::{
+    ItemLineCounts, PageGeometry, constrain_list, list_move, list_scrollbar, list_set,
+    wrapped_page_move,
+};
 use crate::options::{LayoutType, Options, TRACK_DISABLED};
 use crate::pattern::Pattern;
 use crate::tokenizer::{join_tokens, strip_last_delimiter, tokenize, transform};
@@ -485,11 +488,9 @@ impl State {
     }
 
     pub fn toggle_item(&mut self, item: OwnedItemRef) -> bool {
-        let index = item.as_ref().index();
-        if !self.deselect_item_changed(index) {
-            return self.select_item(item);
-        }
-        true
+        self.list
+            .selected
+            .toggle(item, &mut self.selection.version, self.selection.multi)
     }
 
     pub fn current_focus(&self) -> FocusedItem {
@@ -580,26 +581,43 @@ impl State {
     }
 
     pub fn vmove(&mut self, offset: i32, allow_cycle: bool) -> bool {
-        let offset = if self.layout.kind == LayoutType::Default {
-            offset
-        } else {
-            -offset
-        };
-        let mut destination = self.list.cy + offset;
-        if self.decorations.cycle && allow_cycle {
-            let last = self.list.merger.len() as i32 - 1;
-            if destination > last && self.list.cy == last {
-                destination = 0;
-            } else if destination < 0 && self.list.cy == 0 {
-                destination = last;
-            }
-        }
-        self.vset(destination)
+        let (at, moved) = list_move(
+            self.list.cy,
+            offset,
+            self.list.merger.len() as i32,
+            self.layout.kind != LayoutType::Default,
+            self.decorations.cycle && allow_cycle,
+        );
+        self.list.cy = at;
+        moved
     }
 
     pub fn vset(&mut self, offset: i32) -> bool {
-        self.list.cy = constrain(offset, 0, self.list.merger.len() as i32 - 1);
-        self.list.cy == offset
+        let (at, moved) = list_set(i64::from(offset), self.list.merger.len() as i32);
+        self.list.cy = at;
+        moved
+    }
+
+    pub fn move_wrapped_page(&mut self, height: i32, forward: bool, half: bool) {
+        let measure = self.line_measure();
+        let mut lines = CachedLineCounts {
+            cache: &mut self.list_cache,
+            merger: &self.list.merger,
+            measure,
+        };
+        (self.list.offset, self.list.cy) = wrapped_page_move(
+            &mut lines,
+            self.list.offset,
+            self.list.cy,
+            PageGeometry {
+                count: self.list.merger.len() as i32,
+                height,
+                gap: measure.gap,
+                scroll_off: self.decorations.scroll_off,
+            },
+            forward,
+            half,
+        );
     }
 
     pub fn prompt_lines(&self) -> i32 {

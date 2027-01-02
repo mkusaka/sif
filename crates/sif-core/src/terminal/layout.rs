@@ -1000,7 +1000,7 @@ impl State {
         let mut cursor = start_row;
         for (index, slot) in slots.iter().enumerate() {
             let lines = slot.content_lines;
-            let top = if on_top { cursor } else { cursor - lines + 1 };
+            let (top, divider, next) = crate::kernels::inline_slot(cursor, lines, on_top);
             // Keep a zero-height window for an inline section with no room.
             let window = self.renderer.new_window(
                 top,
@@ -1029,11 +1029,7 @@ impl State {
                 slot.window_type,
                 edge,
             );
-            let separator = if on_top {
-                section_top + lines
-            } else {
-                section_top - 1
-            };
+            let separator = divider - border_top;
             // Use the glyph on the inner side so block edges bond with the list.
             border.draw_h_separator(&mut self.renderer, separator, slot.window_type, on_top);
             let label = match slot.role {
@@ -1051,7 +1047,7 @@ impl State {
                     separator,
                 );
             }
-            cursor += if on_top { lines + 1 } else { -(lines + 1) };
+            cursor = next;
         }
     }
 
@@ -1334,7 +1330,7 @@ impl State {
                     stick_right = outer.has_right() && !has_list_border;
                     let preview_x;
                     (list_x, preview_x, list_width) =
-                        crate::kernels::split_axis(left, width, span, true);
+                        crate::kernels::preview_axis(left, width, span, true, false);
                     inner_width -= span;
                     left_gap = i32::from(!has_list_border);
                     preview_geometry = Some((top, preview_x, span, height));
@@ -1343,10 +1339,9 @@ impl State {
                     stick_right = outer.has_right() && !preview_border.has_right();
                     let preview_x;
                     (list_x, preview_x, list_width) =
-                        crate::kernels::split_axis(left, width, span, false);
+                        crate::kernels::preview_axis(left, width, span, false, stick_right);
                     inner_width -= span;
-                    preview_geometry =
-                        Some((top, preview_x + i32::from(stick_right), span, height));
+                    preview_geometry = Some((top, preview_x, span, height));
                 }
                 WindowPosition::Up | WindowPosition::Down | WindowPosition::Next => {
                     let before = position == WindowPosition::Up
@@ -1381,7 +1376,12 @@ impl State {
                 (WindowPosition::Left, Some(_))
             ) {
                 width += 1;
-                list_width += 1;
+                if !matches!(
+                    (position, preview_geometry),
+                    (WindowPosition::Right, Some(_))
+                ) {
+                    list_width += 1;
+                }
             }
         }
         let list_window = |r: &mut LightRenderer| {
@@ -1640,12 +1640,21 @@ impl State {
             true,
         );
         let no_border = make_border_style(BorderShape::None, unicode);
-        let y = border.top() + i32::from(shape.has_top());
-        let x = border.left() + indent + (self.borders.width + 1) * i32::from(shape.has_left());
-        let w = border.width() - border_columns(shape, self.borders.width) - indent
-            + i32::from(shape.has_right());
-        let w = w.min(self.windows.get(WindowId::List).width() + self.header_indent_impl(0, shape));
-        let h = border.height() - border_lines(shape);
+        let (y, h) = crate::kernels::section_axis(
+            border.top(),
+            border.height(),
+            i32::from(shape.has_top()),
+            i32::from(shape.has_bottom()),
+            i32::MAX,
+        );
+        let left_edge = (self.borders.width + 1) * i32::from(shape.has_left());
+        let (x, w) = crate::kernels::section_axis(
+            border.left(),
+            border.width(),
+            indent + left_edge,
+            border_columns(shape, self.borders.width) - left_edge - i32::from(shape.has_right()),
+            self.windows.get(WindowId::List).width() + self.header_indent_impl(0, shape),
+        );
         // Alignment can leave columns outside the content; erase stale text.
         if h > 0 {
             if indent > 0 {
