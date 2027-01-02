@@ -5,6 +5,7 @@ use std::{
 };
 
 use crate::chunklist::{CHUNK_SIZE, Chunks, count_items};
+use crate::kernels::{pass_location, reverse_index};
 use crate::result::{ItemRef, RankedItem};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -176,19 +177,11 @@ impl Merger {
             return None;
         }
         if self.tac && !self.sorted {
-            index = self.count - index - 1;
+            index = reverse_index(index, self.count);
         }
         let rank = if let Some(start) = self.pass_start {
-            let index = index + start;
             let first = self.chunks[0].items().len();
-            let (chunk, item) = if index < first {
-                (0, index)
-            } else {
-                (
-                    1 + (index - first) / CHUNK_SIZE,
-                    (index - first) % CHUNK_SIZE,
-                )
-            };
+            let (chunk, item) = pass_location(index, start, first, CHUNK_SIZE);
             RankedItem {
                 chunk: chunk as u32,
                 item: item as u32,
@@ -228,7 +221,13 @@ impl Merger {
     pub fn find_index(&self, index: i32) -> Option<usize> {
         if self.pass_start.is_some() {
             let i = usize::try_from(i64::from(index) - i64::from(self.min_index)).ok()?;
-            (i < self.count).then(|| if self.tac { self.count - i - 1 } else { i })
+            (i < self.count).then(|| {
+                if self.tac {
+                    reverse_index(i, self.count)
+                } else {
+                    i
+                }
+            })
         } else {
             self.iter().position(|item| item.index() == index)
         }

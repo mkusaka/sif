@@ -254,23 +254,10 @@ pub fn join_tokens(tokens: &[Token]) -> Vec<u8> {
 
 pub fn transform(tokens: &[Token], with_nth: &[Range]) -> Vec<Token> {
     let n = tokens.len() as i64;
-    // All calls to ordinal are for explicit (nonzero) ordinals.
-    let ordinal = |i| if i < 0 { i + n + 1 } else { i };
     with_nth
         .iter()
         .map(|r| {
-            let (start, end, prefix_index) = if r.is_full() {
-                (1, n, 0)
-            } else if r.begin == r.end {
-                let i = ordinal(r.begin);
-                (i, i, if (1..=n).contains(&i) { i - 1 } else { 0 })
-            } else {
-                let start = if r.begin == 0 { 1 } else { ordinal(r.begin) };
-                let end = if r.end == 0 { n } else { ordinal(r.end) };
-                (start, end, start.saturating_sub(1).max(0))
-            };
-            let begin = start.max(1) - 1;
-            let end = end.min(n);
+            let (begin, end, prefix_index) = crate::kernels::field_bounds(r.begin, r.end, n);
             let parts = if begin < end {
                 &tokens[begin as usize..end as usize]
             } else {

@@ -570,10 +570,10 @@ impl State {
                 num_items = found;
             }
             self.list.cy = constrain(self.list.cy, 0, (count - 1).max(0));
-            let min_offset = (self.list.cy - num_items + 1).max(0);
-            let max_offset = (count - num_items).min(self.list.cy).max(0);
             let prev_offset = self.list.offset;
-            self.list.offset = constrain(self.list.offset, min_offset, max_offset);
+            let (offset, min_offset, max_offset) =
+                crate::kernels::list_viewport(prev_offset, self.list.cy, count, num_items);
+            self.list.offset = offset;
             if self.decorations.scroll_off > 0 {
                 let scroll_off = (max_lines / 2).min(self.decorations.scroll_off);
                 let mut offset = self.list.offset;

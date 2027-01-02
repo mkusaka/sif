@@ -4,7 +4,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use sif_core::chunklist::Chunks;
+use sif_core::chunklist::{CHUNK_SIZE, Chunks};
 use sif_core::constants::{EventType, PROGRESS_MIN_DURATION};
 use sif_core::events::Event;
 use sif_core::matcher::{MatchRequest, Matcher, report_progress};
@@ -335,6 +335,42 @@ fn merger_sorted() {
     let m = Merger::from_lists(chunks, lists, true, false, Revision::default());
     for (i, r) in flat.into_iter().enumerate().rev() {
         assert_eq!(m.get(i).unwrap().rank, r);
+    }
+}
+
+#[test]
+fn merger_pass_inverts_coordinates_across_a_short_first_chunk() {
+    let lengths = [3, CHUNK_SIZE, 2];
+    let mut items = (0..lengths.iter().sum::<usize>()).map(|i| Item::new(b"line", i as i32));
+    let chunks: Chunks = lengths
+        .into_iter()
+        .map(|len| Arc::new(sif_core::Chunk::new(items.by_ref().take(len).collect())))
+        .collect();
+    let mut coords: Vec<_> = lengths
+        .into_iter()
+        .enumerate()
+        .flat_map(|(c, len)| (0..len).map(move |i| (c as u32, i as u32)))
+        .enumerate()
+        .collect();
+    for skip in [0, 1, 3, CHUNK_SIZE + 3] {
+        for tac in [false, true] {
+            let view = Merger::pass(Arc::clone(&chunks), tac, Revision::default(), skip);
+            let len = coords.len() - skip;
+            assert_eq!(view.len(), len);
+            assert!(view.get(len).is_none());
+            if tac {
+                coords[skip..].reverse();
+            }
+            for (row, &(absolute, (chunk, item))) in coords[skip..].iter().enumerate() {
+                let found = view.get(row).unwrap();
+                assert_eq!((found.rank.chunk, found.rank.item), (chunk, item));
+                assert_eq!(found.index(), absolute as i32);
+                assert_eq!(view.find_index(absolute as i32), Some(row));
+            }
+            if tac {
+                coords[skip..].reverse();
+            }
+        }
     }
 }
 

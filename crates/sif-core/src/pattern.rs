@@ -16,6 +16,7 @@ use crate::{
     cache::{ChunkBitmap, ChunkCache},
     chunklist::Chunk,
     item::Item,
+    kernels::{bitmap_test, bitmap_write},
     merger::Revision,
     options::{Case, Criterion, FuzzyAlgo},
     result::{Bounds, Offset, RankedItem},
@@ -336,7 +337,7 @@ fn ascii_batch_candidates(chunk: &Chunk, term: &Term) -> Option<ChunkBitmap> {
                 })
             };
             if !passes {
-                candidates[index / 64] &= !(1u64 << (index % 64));
+                bitmap_write(&mut candidates, index, false);
             }
             start = end + 1;
         }
@@ -616,12 +617,11 @@ impl Pattern {
             if i64::from(item.index()) < self.options.start_index as i64 {
                 continue;
             }
-            let mask = 1u64 << (i % 64);
-            if cached.is_some_and(|b| b[i / 64] & mask == 0) {
+            if cached.as_ref().is_some_and(|b| !bitmap_test(b, i)) {
                 continue;
             }
             if self.options.denylist.contains(&item.index()) {
-                bitmap[i / 64] |= mask;
+                bitmap_write(&mut bitmap, i, true);
                 continue;
             }
             let (bounds, score) = if let Some(t) = direct {
@@ -653,7 +653,7 @@ impl Pattern {
                 };
                 (bounds, score)
             };
-            bitmap[i / 64] |= mask;
+            bitmap_write(&mut bitmap, i, true);
             out.push(RankedItem {
                 chunk: chunk_index,
                 item: i as u32,

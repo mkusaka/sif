@@ -11,13 +11,13 @@ use crate::{
 
 pub type Offset = [i32; 2];
 
-/// A rank contains only coordinates into the merger's snapshot and its sort key.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct RankedItem {
-    pub chunk: u32,
-    pub item: u32,
-    pub points: [u16; 4],
+// Verus reads this same type for the radix kernels.
+macro_rules! shared_rank {
+    ($rank:item) => {
+        $rank
+    };
 }
+include!("ranked_item.rs");
 
 const _: () = assert!(size_of::<RankedItem>() == 16);
 
@@ -38,8 +38,8 @@ pub struct ItemRef<'a> {
 
 impl RankedItem {
     pub fn sort_key(self) -> u64 {
-        let [a, b, c, d] = self.points.map(u64::from);
-        a | (b << 16) | (c << 32) | (d << 48)
+        let [a, b, c, d] = self.points;
+        crate::kernels::pack_rank(a, b, c, d)
     }
 
     /// Go's rank predicate treats equal keys and indices as preceding in normal order.
@@ -168,25 +168,10 @@ pub fn radix_sort_results(items: &mut [RankedItem], tac: bool, scratch: &mut Vec
         if (key_or >> shift) as u8 == 0 {
             continue;
         }
-        let bucket = |r: RankedItem| (r.sort_key() >> shift) as u8 as usize;
-        let mut count = [0; 256];
-        for &r in src.iter() {
-            count[bucket(r)] += 1;
+        if crate::kernels::radix_pass(src, dst, shift) {
+            std::mem::swap(&mut src, &mut dst);
+            swapped = !swapped;
         }
-        if count[bucket(src[0])] == src.len() {
-            continue;
-        }
-        let mut offset = 0;
-        for n in &mut count {
-            offset += std::mem::replace(n, offset);
-        }
-        for &r in src.iter() {
-            let index = &mut count[bucket(r)];
-            dst[*index] = r;
-            *index += 1;
-        }
-        std::mem::swap(&mut src, &mut dst);
-        swapped = !swapped;
     }
     if swapped {
         dst.copy_from_slice(src);
