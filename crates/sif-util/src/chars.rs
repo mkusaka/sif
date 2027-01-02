@@ -1763,6 +1763,11 @@ mod tests {
         assert!(Chars::shared_join([&a, &other.view(3..4)]).is_none());
         assert!(Chars::shared_join([&a, &to_chars("d")]).is_none());
         assert!(Chars::shared_join([]).is_none());
+        let record = arena.raw(1..6);
+        let viewed = record.viewer().unwrap()(1..3).unwrap();
+        assert_eq!(viewed.to_str(), "cd");
+        assert_eq!(viewed.ascii_span().unwrap().1, 2..4);
+        assert!(ByteSlice::from("é".as_bytes()).viewer().is_none());
         assert!(to_chars("abc").shared_part(0..1).is_none());
     }
 

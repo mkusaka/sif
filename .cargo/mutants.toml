@@ -84,6 +84,4 @@ exclude_re = [
     # check compiles as well. The names of these mutants do not end in a function.
     "in assert_disjoint|replace assert_disjoint",
     "(?:unicode|normalize|lowercase|width/tables|width/graphic)\\.rs:\\d+:\\d+: (?:replace \\S+ with \\S+|delete \\S)$",
-    # ASCII text has nothing to normalize; the flag only saves the lookup.
-    "delete field normalize from struct Query expression in exact_match",
 ]

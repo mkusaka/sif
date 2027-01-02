@@ -581,10 +581,8 @@ fn exact_match(
     // Choose the representation once, outside the scan. ASCII needs no normalization.
     let (start, end, score) = match (text.bytes(), text.runes()) {
         (Some(bytes), _) => {
-            let query = Query {
-                normalize: false,
-                ..query
-            };
+            let mut query = query;
+            query.normalize = false;
             exact_match_by(scheme, query, n, boundary, |i| char::from(bytes[i]))
         }
         (_, Some(runes)) => exact_match_by(scheme, query, n, boundary, |i| runes[i]),
