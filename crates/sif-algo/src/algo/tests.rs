@@ -598,6 +598,68 @@ fn test_long_string_with_normalize() {
 }
 
 #[test]
+fn v2_scores_and_backtraces_ambiguous_matches() {
+    // Expected triples and reverse-order positions from fzf's FuzzyMatchV2.
+    // Check interior positions too: an incorrect backtrace can keep both endpoints.
+    let cases: &[(_, _, _, _, &[_])] = &[
+        ("  b", " b", false, 62, &[2, 1]),
+        ("BbB", "bb", false, 62, &[1, 0]),
+        ("0bb_", "b_", true, 40, &[3, 1]),
+        ("AbBa", "aba", true, 75, &[3, 1, 0]),
+        ("a_A /A", "a/", true, 55, &[4, 0]),
+        ("b_ _bb", "b_b", false, 84, &[4, 1, 0]),
+        ("0BB_A/b", "bb", false, 36, &[6, 1]),
+        ("Ωζ", "ωζ", true, 62, &[1, 0]),
+    ];
+    let mut slab = Slab::default();
+    for &(text, pattern, forward, score, pos) in cases {
+        let pattern: Vec<_> = pattern.chars().collect();
+        assert_eq!(
+            fuzzy_match_v2(
+                &Scheme::default(),
+                false,
+                false,
+                forward,
+                &to_chars(text),
+                &pattern,
+                true,
+                &mut slab,
+            ),
+            matched(*pos.last().unwrap(), pos[0] + 1, score, Some(pos.to_vec())),
+            "{text:?} / {pattern:?}"
+        );
+    }
+}
+
+#[test]
+fn exact_matches_respect_trimming_and_backward_boundaries() {
+    let scheme = Scheme::default();
+    let mut slab = Slab::unbounded();
+    let mut run = |algo: Algo, text, pattern: &[_], forward| {
+        algo(
+            &scheme,
+            true,
+            false,
+            forward,
+            &to_chars(text),
+            pattern,
+            false,
+            &mut slab,
+        )
+    };
+    assert_eq!(
+        run(equal_match, " a  ", &['a'], true),
+        matched(1, 2, 36, None)
+    );
+    let foo = ['f', 'o', 'o'];
+    assert_eq!(
+        run(exact_match_boundary, "xfoo foo!z", &foo, false),
+        matched(5, 8, 98, None)
+    );
+    assert_eq!(run(exact_match_boundary, "xfoobar", &foo, false), None);
+}
+
+#[test]
 fn test_result_positions_with_reused_slab() {
     // Equal-score ties must not depend on a previous match's slab contents.
     let pattern = ['c', 'o', '/'];
@@ -812,4 +874,21 @@ fn test_v2_falls_back_at_slab_budget_and_pattern_limit() {
         )
     };
     assert_eq!(run(fuzzy_match_v2), run(fuzzy_match_v1));
+
+    // Exactly 1000 runes still use V2, which prefers the second, word-boundary hit.
+    let text = to_chars(format!("x{0} {0}", "a".repeat(1000)));
+    let pat = vec!['a'; 1000];
+    assert_eq!(
+        fuzzy_match_v2(
+            &scheme,
+            true,
+            false,
+            true,
+            &text,
+            &pat,
+            true,
+            &mut Slab::unbounded()
+        ),
+        matched(1002, 2002, 26010, Some((1002..2002).rev().collect()))
+    );
 }

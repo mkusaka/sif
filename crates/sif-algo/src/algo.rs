@@ -419,30 +419,32 @@ fn score_cell(
     left: i16,
     in_gap: &mut bool,
 ) -> (i16, i16) {
-    let (mut s1, mut consecutive) = (0, 0);
     let s2 = gap(*in_gap, left);
-    if hit {
-        s1 = diag.0 + SCORE_MATCH;
-        consecutive = diag.1 + 1;
-        let mut b = bonus;
-        if consecutive > 1 {
-            let first = initial_bonus(consecutive);
-            // A higher boundary bonus starts a new consecutive chunk.
-            if b >= BONUS_BOUNDARY && b > first {
-                consecutive = 1;
-            } else {
-                b = b.max(first).max(BONUS_CONSECUTIVE);
-            }
-        }
-        if s1 + b < s2 {
-            s1 += bonus;
-            consecutive = 0;
+    if !hit {
+        // If the gap falls to zero, the next cell cannot distinguish a gap
+        // extension from a new gap: either penalty would clamp to zero.
+        *in_gap = true;
+        return (s2.max(0), 0);
+    }
+    let mut consecutive = diag.1 + 1;
+    let mut b = bonus;
+    if consecutive > 1 {
+        let first = initial_bonus(consecutive);
+        // A higher boundary bonus starts a new consecutive chunk.
+        if b >= BONUS_BOUNDARY && b > first {
+            consecutive = 1;
         } else {
-            s1 += b;
+            b = b.max(first).max(BONUS_CONSECUTIVE);
         }
     }
+    let s1 = diag.0 + SCORE_MATCH + b;
     *in_gap = s1 < s2;
-    (s1.max(s2).max(0), consecutive)
+    if *in_gap {
+        // Even the boosted match lost. The raw bonus cannot beat the gap either.
+        (s2, 0)
+    } else {
+        (s1, consecutive)
+    }
 }
 
 // Fuse the two DP rows, saving only the scalars needed by the next column.
@@ -508,7 +510,7 @@ fn fuzzy_match_v2_two(
     let (start, positions) = if query.with_pos {
         let hs = [&h0[..], &h1[..]];
         let cs = [&c0[..], &c1[..]];
-        backtrace(&first, best_at, n - 1, scope.start, |row, col| {
+        backtrace(&first, best_at, scope.start, |row, col| {
             (hs[row][col], cs[row][col])
         })
     } else {
@@ -520,7 +522,6 @@ fn fuzzy_match_v2_two(
 fn backtrace(
     first: &[usize],
     best_at: usize,
-    last: usize,
     offset: usize,
     at: impl Fn(usize, usize) -> (i16, i16),
 ) -> (usize, Option<Vec<usize>>) {
@@ -528,24 +529,21 @@ fn backtrace(
     let (mut row, mut j, mut prefer) = (first.len() - 1, best_at, true);
     loop {
         let (s, consecutive) = at(row, j);
-        let diag = if row > 0 && j >= first[row] {
-            at(row - 1, j - 1).0
-        } else {
-            0
-        };
         let left = if j > first[row] { at(row, j - 1).0 } else { 0 };
         let old_row = row;
-        if s > diag && (s > left || s == left && prefer) {
+        // A positive cell at least as high as its left neighbor is a hit: a
+        // gap always lowers the score, and a hit always adds to the diagonal.
+        if s > 0 && (s > left || s == left && prefer) {
             positions.push(j + offset);
             if row == 0 {
                 return (j + offset, Some(positions));
             }
             row -= 1;
         }
-        // Do not read the row below where it may still hold stale slab data.
+        // If a row below exists, we have already moved left from best_at.
+        // Do not read it before its first match, where it may hold stale slab data.
         prefer = consecutive > 1
-            || (j < last
-                && first.get(old_row + 1).is_some_and(|&f| j + 1 >= f)
+            || (first.get(old_row + 1).is_some_and(|&f| j + 1 >= f)
                 && at(old_row + 1, j + 1).1 > 0);
         j -= 1;
     }
@@ -742,7 +740,7 @@ fn fuzzy_match_v2_inner(
     );
     // Phase 4: the start when not backtracking is the first possible start.
     let (start, positions) = if query.with_pos {
-        backtrace(&first, best_at, last, offset, |row, col| {
+        backtrace(&first, best_at, offset, |row, col| {
             let i = row * width + col - f0;
             (h[i], c[i])
         })

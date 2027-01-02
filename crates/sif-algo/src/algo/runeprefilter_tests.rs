@@ -125,11 +125,39 @@ fn fuzzy_prefilter_keeps_one_predecessor_and_the_last_suffix_hit() {
         );
         assert_eq!(ascii_fuzzy_index(&text, &['a'], true, false), Some(1..3));
     }
+    // The final uppercase rune extends the scope only in ignore-case mode.
+    let case = to_chars("--a-b--B");
+    assert_eq!(
+        ascii_fuzzy_index(&case, &['a', 'b'], true, false),
+        Some(1..5)
+    );
+    assert_eq!(
+        ascii_fuzzy_index(&case, &['a', 'b'], false, false),
+        Some(1..8)
+    );
     let repeated = to_chars("--a-a");
     assert_eq!(
         ascii_fuzzy_index(&repeated, &['a', 'a', 'a'], true, false),
         None
     );
+}
+
+#[test]
+fn folded_prefilter_rejects_missing_and_out_of_order_runes() {
+    let query = Query {
+        case_sensitive: false,
+        normalize: true,
+        forward: true,
+        with_pos: false,
+        pattern: &['a', 'e'],
+    };
+    for (text, expected) in [("ÅxÉ", true), ("Åxï", false), ("ÉxÅ", false)] {
+        assert_eq!(
+            folded_ascii_subsequence(to_chars(text).runes().unwrap(), query),
+            expected,
+            "{text:?}"
+        );
+    }
 }
 
 fn compare_v2(scheme: &Scheme, query: Query<'_>, chars: &Chars, slab: &mut Slab) {
