@@ -4,6 +4,8 @@ use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
+use crate::kernels::{history_excess, history_next, history_previous, trim_line_edges};
+
 pub const DEFAULT_HISTORY_MAX: usize = 1000;
 
 #[derive(Clone, Debug)]
@@ -34,13 +36,7 @@ impl History {
             }
             Err(err) => return Err(format_error(err)),
         };
-        let mut data = data.as_slice();
-        while let Some(rest) = data.strip_prefix(b"\n") {
-            data = rest;
-        }
-        while let Some(rest) = data.strip_suffix(b"\n") {
-            data = rest;
-        }
+        let data = trim_line_edges(&data, false);
         let mut lines: Vec<_> = data.split(|&b| b == b'\n').map(<[u8]>::to_vec).collect();
         if !data.is_empty() {
             lines.push(Vec::new());
@@ -60,7 +56,7 @@ impl History {
             return Ok(());
         }
         *self.lines.last_mut().unwrap() = line.to_vec();
-        let excess = self.lines.len().saturating_sub(self.max_size);
+        let excess = history_excess(self.lines.len(), self.max_size);
         self.lines.drain(..excess);
         self.lines.push(Vec::new());
         history_file(&self.path)?.write_all(&self.lines.join(&b'\n'))
@@ -81,15 +77,13 @@ impl History {
     }
 
     pub fn previous(&mut self) -> &[u8] {
-        self.cursor = self.cursor.saturating_sub(1);
+        self.cursor = history_previous(self.cursor);
         self.current()
     }
 
     #[allow(clippy::should_implement_trait)] // At the end, keep returning the editable query.
     pub fn next(&mut self) -> &[u8] {
-        if self.cursor < self.lines.len() - 1 {
-            self.cursor += 1;
-        }
+        self.cursor = history_next(self.cursor, self.lines.len() - 1);
         self.current()
     }
 }

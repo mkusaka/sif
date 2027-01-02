@@ -1,6 +1,13 @@
 // Keep executable bodies in kernel_bodies.rs. Normal builds discard contracts;
 // verification/main.rs reads the same bodies with a Verus-aware macro.
 macro_rules! verified_kernel {
+    ($(#[$attr:meta])* fn $name:ident generics [$($params:tt)*]
+        ($($arg:ident: $ty:ty),*) -> [$out:ident: $ret:ty]
+        ghost [$($witness:ident: $witness_ty:ty),+]
+        requires [$($pre:tt)*] ensures [$($post:tt)*] $body:block) => {
+        $(#[$attr])*
+        pub(crate) fn $name<$($params)*>($($arg: $ty),*) -> $ret $body
+    };
     ($(#[$attr:meta])* fn $name:ident<$($param:ident),+>
         ($($arg:ident: $ty:ty),*) -> [$out:ident: $ret:ty]
         $(ghost [$($witness:ident: $witness_ty:ty),+])?
@@ -48,4 +55,16 @@ macro_rules! kernel_with_snapshot {
 mod bodies;
 #[path = "text_bodies.rs"]
 mod text;
-pub(crate) use {bodies::*, text::*};
+macro_rules! env_sink {
+    (trait $trait:ident<$lt:lifetime> { views [$($views:tt)*]
+        $(fn $name:ident(&mut $self:ident $(, $arg:ident: $ty:ty)*) -> [$out:ident: $ret:ty]
+        requires [$($pre:tt)*] ensures [$($post:tt)*];)* }) => {
+        pub(crate) trait $trait<$lt> {
+            $(fn $name(&mut $self $(, $arg: $ty)*) -> $ret;)*
+        }
+    };
+}
+
+#[path = "quote_bodies.rs"]
+mod quote;
+pub(crate) use {bodies::*, quote::*, text::*};

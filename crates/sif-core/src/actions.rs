@@ -610,8 +610,8 @@ pub fn parse_key_chords(
         input == "," || input.starts_with(",,") || input.ends_with(",,") || input.contains(",,,");
     let mut chords = KeyChords::new();
     let mut list = Vec::new();
-    for token in input
-        .split(',')
+    for token in original_parts(&input, &input, b',')
+        .map(|(part, _)| part)
         .chain(extra_comma.then_some(","))
         .filter(|s| !s.is_empty())
     {
@@ -834,29 +834,19 @@ pub fn mask_action_contents(mut input: &str) -> String {
         let Some(&open) = input.as_bytes().first() else {
             break;
         };
-        let close = match open {
-            b':' => {
-                masked.extend(std::iter::repeat_n(' ', input.len()));
-                input = "";
-                break;
-            }
-            b'(' => b')',
-            b'{' => b'}',
-            b'[' => b']',
-            b'<' => b'>',
-            b'~' | b'!' | b'@' | b'#' | b'$' | b'%' | b'^' | b'&' | b'*' | b';' | b'/' | b'|' => {
-                open
-            }
-            _ => continue,
+        if open == b':' {
+            masked.extend(std::iter::repeat_n(' ', input.len()));
+            input = "";
+            break;
+        }
+        let Some(close) = crate::kernels::action_closing_byte(open) else {
+            continue;
         };
-        let bytes = input.as_bytes();
-        let Some(end) = (1..bytes.len())
-            .find(|&i| bytes[i] == close && matches!(bytes.get(i + 1), None | Some(b'+' | b',')))
-        else {
+        let Some(end) = crate::kernels::action_argument_end(input.as_bytes(), close) else {
             break;
         };
-        masked.extend(std::iter::repeat_n(' ', end + 1));
-        input = &input[end + 1..];
+        masked.extend(std::iter::repeat_n(' ', end));
+        input = &input[end..];
     }
     masked.push_str(input);
     masked
@@ -1060,13 +1050,14 @@ fn argument_action(spec: &str) -> Option<ActionType> {
 fn original_parts<'a, 'b>(
     masked: &'a str,
     original: &'b str,
-    sep: char,
+    sep: u8,
 ) -> impl Iterator<Item = (&'a str, &'b str)> {
-    let mut offset = 0;
-    masked.split(sep).map(move |part| {
-        let start = offset;
-        offset += part.len() + 1;
-        (part, &original[start..start + part.len()])
+    let mut rest = Some((masked, original));
+    std::iter::from_fn(move || {
+        let (mask, text) = rest?;
+        let (end, next) = crate::kernels::pair_cut(mask.as_bytes(), sep);
+        rest = next.map(|i| (&mask[i..], &text[i..]));
+        Some((&mask[..end], &text[..end]))
     })
 }
 
@@ -1082,7 +1073,7 @@ fn parse_action_list(
     put_allowed: bool,
 ) -> Result<Vec<Action>, String> {
     use ActionType::*;
-    let mut parts = original_parts(masked, original, '+').peekable();
+    let mut parts = original_parts(masked, original, b'+').peekable();
     let mut actions = Vec::new();
     let mut pending = String::new();
     let mut first = true;
@@ -1169,7 +1160,7 @@ fn parse_action_list(
 pub fn parse_keymap(keymap: &mut Keymap, input: &str) -> Result<(), String> {
     let masked = mask_action_contents(input);
     let mut keys = Vec::new();
-    for (pair, original) in original_parts(&masked, input, ',') {
+    for (pair, original) in original_parts(&masked, input, b',') {
         let (name, action) = pair
             .split_once(':')
             .map_or((pair, None), |(key, action)| (key, Some(action)));

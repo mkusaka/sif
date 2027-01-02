@@ -65,22 +65,13 @@ pub fn escape_tmux_separator(text: &str) -> String {
 
 /// Double '#' to prevent format expansion and style interpretation.
 pub fn escape_tmux_format(text: &str) -> String {
-    escape_tmux_separator(&text.replace('#', "##"))
+    String::from_utf8(crate::kernels::escape_tmux_bytes(text.as_bytes())).unwrap()
 }
 
 fn escape_tmux_path(path: &Path) -> OsString {
-    let path = path.as_os_str().as_bytes();
-    let mut out = Vec::with_capacity(path.len());
-    for (i, &byte) in path.iter().enumerate() {
-        if byte == b'#' {
-            out.push(byte);
-        }
-        if byte == b';' && i + 1 == path.len() {
-            out.push(b'\\');
-        }
-        out.push(byte);
-    }
-    OsString::from_vec(out)
+    OsString::from_vec(crate::kernels::escape_tmux_bytes(
+        path.as_os_str().as_bytes(),
+    ))
 }
 
 /// Zooms the floating pane, preserving the originating pane's zoom state.
@@ -183,11 +174,7 @@ pub fn set_tmux_border_label(pane: &str, label: &str) {
 
 /// Clamp the total footprint (including border) to between three cells and the window size.
 pub fn tmux_dim(spec: SizeSpec, window: i32) -> i32 {
-    let mut dim = spec.size as i64;
-    if spec.percent {
-        dim = i64::from(window).saturating_mul(dim) / 100;
-    }
-    dim.min(i64::from(window)).max(3) as i32
+    crate::kernels::tmux_cells(spec.size as i64, window, spec.percent)
 }
 
 pub(crate) fn size_arg(spec: SizeSpec) -> String {

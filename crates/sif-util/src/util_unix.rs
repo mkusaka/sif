@@ -16,11 +16,20 @@ use std::{env, fs, ptr};
 
 use rustix::{event, fs as unix_fs, process};
 
-#[derive(Clone, Copy)]
-enum Quote {
-    Posix,
-    Fish,
-    Nu,
+use crate::kernels::{EnvSink, Quote, quote_bytes, scan_posix_word, select_env_entries};
+
+/// Quote one raw Unix shell word using POSIX single-quote syntax.
+#[inline]
+pub fn quote_posix(entry: &[u8]) -> OsString {
+    OsString::from_vec(quote_bytes(entry, Quote::Posix))
+}
+
+/// Decode the canonical one-word form produced by POSIX quoting. Other forms
+/// belong to the caller's shell scanner.
+#[inline]
+pub fn scan_posix_quoted_word(entry: &str) -> Option<String> {
+    // The scan removes only ASCII syntax, so the original UTF-8 stays valid.
+    scan_posix_word(entry.as_bytes()).map(|word| String::from_utf8(word).unwrap())
 }
 
 /// Immutable shell configuration, shareable between concurrent callers.
@@ -89,24 +98,7 @@ impl Executor {
 
     /// Quote raw line bytes without changing invalid UTF-8.
     pub fn quote_entry_bytes(&self, entry: &[u8]) -> OsString {
-        let quote = if matches!(self.quote, Quote::Nu) {
-            b'"'
-        } else {
-            b'\''
-        };
-        let mut out = Vec::with_capacity(entry.len() + 2);
-        out.push(quote);
-        for &b in entry {
-            match (self.quote, b) {
-                (Quote::Posix, b'\'') => out.extend_from_slice(b"'\\''"),
-                (Quote::Fish, b'\\' | b'\'') | (Quote::Nu, b'\\' | b'"') => {
-                    out.extend_from_slice(&[b'\\', b]);
-                }
-                _ => out.push(b),
-            }
-        }
-        out.push(quote);
-        OsString::from_vec(out)
+        OsString::from_vec(quote_bytes(entry, self.quote))
     }
 
     /// Replace the process with the shell, using explicit `KEY=VALUE` entries
@@ -198,30 +190,36 @@ pub fn command_env(command: &mut Command, environ: &[OsString]) {
     }));
 }
 
-fn dedup_env(environ: &[impl AsRef<OsStr>]) -> Vec<CString> {
-    let mut seen = HashSet::new();
-    let mut result = Vec::with_capacity(environ.len());
-    for entry in environ.iter().rev() {
-        let entry = entry.as_ref().as_bytes();
-        if entry.is_empty() || entry.contains(&0) {
-            continue;
-        }
-        let mut sep = entry.iter().position(|&b| b == b'=');
-        if sep == Some(0) {
-            // Go also accepts special environment keys with a leading '='.
-            sep = Some(
-                entry[1..]
-                    .iter()
-                    .position(|&b| b == b'=')
-                    .map_or(0, |i| i + 1),
-            );
-        }
-        if sep.is_none_or(|i| seen.insert(&entry[..i])) {
-            result.push(CString::new(entry).unwrap());
-        }
+struct Environment<'a> {
+    seen: HashSet<&'a [u8]>,
+    entries: Vec<CString>,
+}
+
+impl<'a> EnvSink<'a> for Environment<'a> {
+    fn insert_key(&mut self, key: &'a [u8]) -> bool {
+        self.seen.insert(key)
     }
-    result.reverse();
-    result
+
+    fn push_entry(&mut self, entry: &'a [u8]) {
+        self.entries.push(CString::new(entry).unwrap());
+    }
+
+    fn reverse(&mut self) {
+        self.entries.reverse();
+    }
+}
+
+fn dedup_env(environ: &[impl AsRef<OsStr>]) -> Vec<CString> {
+    let mut output = Environment {
+        seen: HashSet::new(),
+        entries: Vec::with_capacity(environ.len()),
+    };
+    select_env_entries(
+        environ.len(),
+        |i| environ[i].as_ref().as_bytes(),
+        &mut output,
+    );
+    output.entries
 }
 
 fn look_path(shell: &OsStr) -> io::Result<PathBuf> {
@@ -331,6 +329,9 @@ fn executable_fallback_only_checks_mode_for_unsupported_access() {
 // Algorithm adapted from go-shellwords, copyright (c) 2017 Yasuhiro Matsumoto,
 // MIT licensed; see LICENSE-shellwords.
 fn shell_words(input: &str) -> Option<Vec<String>> {
+    if let Some(word) = scan_posix_quoted_word(input) {
+        return Some(vec![word]);
+    }
     let mut args = Vec::new();
     let mut word = String::new();
     let (mut single, mut double, mut backtick, mut dollar, mut escape, mut got) =

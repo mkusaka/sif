@@ -1,6 +1,13 @@
 // Keep executable bodies in kernel_bodies.rs. Normal builds discard contracts;
 // verification/main.rs reads the same bodies with a Verus-aware macro.
 macro_rules! verified_kernel {
+    ($(#[$attr:meta])* fn $name:ident generics [$($params:tt)*]
+        ($($arg:ident: $ty:ty),*) -> [$out:ident: $ret:ty]
+        ghost [$($witness:ident: $witness_ty:ty),+]
+        requires [$($pre:tt)*] ensures [$($post:tt)*] $body:block) => {
+        $(#[$attr])*
+        pub(crate) fn $name<$($params)*>($($arg: $ty),*) -> $ret $body
+    };
     ($(#[$attr:meta])* fn $name:ident <$($generic:ident : $bound:path),+>
         ($($arg:ident: $ty:ty),*) -> [$out:ident: $ret:ty]
         requires [$($pre:tt)*] ensures [$($post:tt)*] $body:block) => {
@@ -115,6 +122,16 @@ pub(crate) use order::*;
 pub use order::{CHUNK_SIZE, Criterion};
 #[path = "order_bodies.rs"]
 mod order;
+
+macro_rules! kernel_with_snapshot {
+    ($name:ident = [$($expr:tt)*] $body:block) => {{ $body }};
+    ([$name:ident] = [$($expr:tt)*] $body:block) => {{ $body }};
+}
+
+#[path = "parse_bodies.rs"]
+mod parse;
+pub(crate) use parse::*;
+pub use parse::{Range, TermType};
 
 #[cfg(test)]
 mod order_tests;
