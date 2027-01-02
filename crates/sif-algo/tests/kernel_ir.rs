@@ -3,6 +3,7 @@
 
 use ir_assert::assert_ir;
 
+#[allow(dead_code)]
 #[path = "../src/kernels.rs"]
 mod kernels;
 
@@ -23,6 +24,32 @@ fn index_direction_has_no_dispatch() {
         |index: usize, _len: usize| index,
         |index: usize, len: usize| len - index - 1,
         kernels::reversed_span,
+    );
+}
+
+#[inline(always)]
+fn two_rune_cell(
+    hit: bool,
+    diag: (i16, i16),
+    bonus: i16,
+    previous_bonus: i16,
+    left: i16,
+    in_gap: bool,
+) -> ((i16, i16), bool) {
+    let mut in_gap = in_gap;
+    let cell = kernels::score_cell(hit, diag, bonus, |_| previous_bonus, left, &mut in_gap);
+    (cell, in_gap)
+}
+
+#[test]
+#[ignore = "rebuilds with LLVM IR; run with the pinned compiler"]
+fn scoring_and_matrix_address_have_no_dispatch_or_panic() {
+    assert_ir!(
+        no_panic & calls.len().eq(0) & allocas.len().eq(0),
+        two_rune_cell,
+        kernels::first_match_score,
+        kernels::first_row,
+        kernels::matrix_index,
     );
 }
 

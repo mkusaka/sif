@@ -211,6 +211,8 @@ fn border_spellings_and_preview_overrides() {
             }
         }
     }
+    assert!(parse_border("", false).is_err());
+    assert!(parse(&["--list-border="]).is_err());
     let mut preview = default_preview_opts("cat");
     for (spec, expected) in [
         (
@@ -456,6 +458,11 @@ fn delimiter_and_nth_effects_match_filter_mode() {
         (r"[ab]\d", "xa1y٣b2z", "x/y٣/z"),
         ("[[a:]+", "x[a:y", "x/y/"),
         ("[][]+", "x[]y", "x/y/"),
+        ("(?P<a_1>a)+", "xaay", "x/y/"),
+        ("(?P<a-b>a)", "x(?P<a-b>a)y", "x/y/"),
+        ("(?:a)+", "xaay", "x/y/"),
+        ("(?is:A)+", "xaay", "x/y/"),
+        ("(?ix:a)", "x(?ix:a)y", "x/y/"),
         // Unlike a POSIX or Unicode space class, Go's does not include the vertical tab.
         (r"\s+", "a\x0bb c", "a\x0bb/c/"),
         // Negated classes take a whole character.

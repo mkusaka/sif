@@ -1,6 +1,7 @@
 //! Window geometry and ANSI drawing.
 
 use super::*;
+use crate::kernels::{clear_columns, window_contains};
 use std::fmt::Write as _;
 
 pub struct LightWindow {
@@ -229,10 +230,10 @@ impl Window for LightWindow {
         self.posy
     }
     fn enclose_x(&self, x: i32) -> bool {
-        (self.left..self.left + self.width).contains(&x)
+        window_contains(self.left, self.width, x)
     }
     fn enclose_y(&self, y: i32) -> bool {
-        (self.top..self.top + self.height).contains(&y)
+        window_contains(self.top, self.height, y)
     }
     fn draw_border(&mut self, r: &mut LightRenderer) {
         self.draw_frame(r, false);
@@ -311,7 +312,7 @@ impl Window for LightWindow {
             r.csi("K");
             return;
         }
-        self.print(r, &vec![b' '; (self.width - x).max(0) as usize]);
+        self.print(r, &vec![b' '; clear_columns(self.width, x)]);
         self.move_to(r, y, x);
     }
     fn print(&mut self, r: &mut LightRenderer, text: &[u8]) {

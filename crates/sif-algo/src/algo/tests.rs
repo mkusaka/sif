@@ -1,8 +1,56 @@
 use super::*;
+use crate::kernels::{SCORE_GAP_EXTENSION, SCORE_GAP_START};
 use sif_util::chars::to_chars;
 
 const WHITE: i16 = BONUS_BOUNDARY + 2;
 const DELIMITER: i16 = BONUS_BOUNDARY + 1;
+
+#[test]
+fn scoring_kernels_cover_gap_chunk_and_row_limits() {
+    let mut in_gap = false;
+    assert_eq!(gap(false, 1), -2);
+    assert_eq!(gap(true, 1), 0);
+    assert_eq!(first_match_score(MAX_BONUS), 36);
+    assert_eq!(first_row(true, 0, MAX_BONUS, &mut in_gap), (36, 1));
+    assert_eq!(first_row(false, 36, 0, &mut in_gap), (33, 0));
+    assert!(in_gap);
+    assert_eq!(first_row(false, 33, 0, &mut in_gap), (32, 0));
+    assert_eq!(first_row(false, 0, 0, &mut in_gap), (0, 0));
+    assert_eq!(first_row(true, 0, 0, &mut in_gap), (16, 1));
+    assert!(!in_gap);
+
+    let (mut score, mut length) = (36, 1);
+    for row in 2..=V2_MAX_PATTERN {
+        (score, length) = score_cell(true, (score, length), 0, |_| MAX_BONUS, 0, &mut in_gap);
+        assert_eq!(i32::from(score), 10 + 26 * row as i32);
+        assert_eq!(length as usize, row);
+        assert!(!in_gap);
+    }
+    // An improved boundary resets the chunk; equal scores favor the hit.
+    assert_eq!(
+        score_cell(true, (20, 1), 10, |_| 4, 49, &mut in_gap),
+        (46, 1)
+    );
+    assert!(!in_gap);
+    assert_eq!(
+        score_cell(true, (20, 1), 10, |_| 4, 50, &mut in_gap),
+        (47, 0)
+    );
+    assert!(in_gap);
+    assert_eq!(
+        score_cell(false, (20, 1), 10, |_| panic!(), 1, &mut in_gap),
+        (0, 0)
+    );
+}
+
+#[test]
+fn matrix_offsets_cover_rectangular_storage_without_aliasing() {
+    let (f0, rows, width) = (7, 3, 5);
+    let indexes: Vec<_> = (0..rows)
+        .flat_map(|row| (f0..f0 + width).map(move |col| matrix_index(row, width, col, f0)))
+        .collect();
+    assert_eq!(indexes, (0..rows * width).collect::<Vec<_>>());
+}
 
 fn assert_match(
     matcher: Algo,
