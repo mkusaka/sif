@@ -700,6 +700,10 @@ time, but are not latency measurements.
 | Widen ASCII runs as blocks while decoding | paths, no match | 287M | 249M |
 | | paths, empty query | 310M | 277M |
 | Append selected fields without intermediate tokens | `--with-nth='{2} {1}'` | 2,261M | 2,023M |
+| Read text in one representation during exact matching | paths, `!a` | 613M | 471M |
+| | paths, `'src` | 436M | 381M |
+| Look up class and case by block of 16 scalars | CJK, `日本` | 860M | 793M |
+| | CJK, `'東京` (both changes) | 893M | 777M |
 
 On idle CI runners (two x86-64 and two Arm jobs, 100k records, 7 runs each),
 accepting every record took 0.07x the time before this round and 0.06x that of

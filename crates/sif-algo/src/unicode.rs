@@ -3,7 +3,64 @@
 use crate::{algo::CharClass, kernels::text::interval_entry};
 use CharClass::{Letter, Lower, Number, Upper};
 
+// Most blocks of 16 scalars belong to one class and have no case mappings.
+// Only the others need a search. Both tables are derived from the ranges below.
+const MIXED: u8 = 0;
+const NO_CLASS: u8 = 1;
+const FIRST_CLASS: u8 = 2;
+
+static BLOCK_CLASS: [u8; 0x1000] = {
+    let mut blocks = [NO_CLASS; 0x1000];
+    let mut i = 0;
+    while i < CLASSES.len() && CLASSES[i].0 < 0x10000 {
+        let (lo, hi, class, alternate) = CLASSES[i];
+        let mut block = lo >> 4;
+        while block <= hi >> 4 && block < 0x1000 {
+            let whole = lo <= block << 4 && (block << 4) + 15 <= hi;
+            blocks[block as usize] = if whole && class as u8 == alternate as u8 {
+                FIRST_CLASS + class as u8
+            } else {
+                MIXED
+            };
+            block += 1;
+        }
+        i += 1;
+    }
+    blocks
+};
+
+static BLOCK_HAS_CASE: [bool; 0x1000] = {
+    let mut blocks = [false; 0x1000];
+    let mut i = 0;
+    while i < CASES.len() && CASES[i].0 < 0x10000 {
+        let mut block = CASES[i].0 >> 4;
+        while block <= CASES[i].1 >> 4 && block < 0x1000 {
+            blocks[block as usize] = true;
+            block += 1;
+        }
+        i += 1;
+    }
+    blocks
+};
+
+#[inline]
 pub(crate) fn category(c: char) -> Option<CharClass> {
+    let block = BLOCK_CLASS.get(c as usize >> 4).copied().unwrap_or(MIXED);
+    const LOWER: u8 = FIRST_CLASS + Lower as u8;
+    const UPPER: u8 = FIRST_CLASS + Upper as u8;
+    const LETTER: u8 = FIRST_CLASS + Letter as u8;
+    const NUMBER: u8 = FIRST_CLASS + Number as u8;
+    match block {
+        NO_CLASS => None,
+        LOWER => Some(Lower),
+        UPPER => Some(Upper),
+        LETTER => Some(Letter),
+        NUMBER => Some(Number),
+        _ => search_category(c),
+    }
+}
+
+fn search_category(c: char) -> Option<CharClass> {
     let cp = c as u32;
     let i = interval_entry(CLASSES, cp)?;
     let (lo, _, class, alternate) = CLASSES[i];
@@ -26,7 +83,15 @@ pub(crate) fn to_upper(c: char) -> char {
     }
 }
 
+#[inline]
 fn simple_case(c: char, lower: bool) -> char {
+    if BLOCK_HAS_CASE.get(c as usize >> 4) == Some(&false) {
+        return c;
+    }
+    search_case(c, lower)
+}
+
+fn search_case(c: char, lower: bool) -> char {
     let cp = c as u32;
     let Some(i) = interval_entry(CASES, cp) else {
         return c;
@@ -1387,3 +1452,19 @@ const CASES: &[(u32, u32, i32, i32)] = &[
     (0x1e900, 0x1e921, 0, 34),
     (0x1e922, 0x1e943, -34, 0),
 ];
+
+#[cfg(test)]
+mod block_tests {
+    use super::*;
+
+    #[test]
+    fn blocks_agree_with_the_ranges_for_every_scalar() {
+        for c in '\0'..=char::MAX {
+            assert_eq!(category(c), search_category(c), "{c:?}");
+            assert_eq!(simple_case(c, true), search_case(c, true), "{c:?}");
+            assert_eq!(simple_case(c, false), search_case(c, false), "{c:?}");
+        }
+        let searched = BLOCK_CLASS.iter().filter(|&&b| b == MIXED).count();
+        assert!(searched < 600, "{searched}");
+    }
+}

@@ -101,14 +101,6 @@ impl Scheme {
     fn bonus(&self, prev: CharClass, class: CharClass) -> i16 {
         self.bonuses[prev as usize][class as usize]
     }
-
-    fn bonus_at(&self, text: &Chars, i: usize) -> i16 {
-        if i == 0 {
-            self.white
-        } else {
-            self.bonus(self.class(text.get(i - 1)), self.class(text.get(i)))
-        }
-    }
 }
 
 impl Default for Scheme {
@@ -663,25 +655,53 @@ fn exact_match(
         query.case_sensitive,
         disable_rune_prefilter,
     )?;
-    let (start, end, score) = exact_scored(
-        n,
+    // Choose the representation once, outside the scan. ASCII needs no normalization.
+    let (start, end, score) = match (text.bytes(), text.runes()) {
+        (Some(bytes), _) => {
+            let query = Query {
+                normalize: false,
+                ..query
+            };
+            exact_match_by(scheme, query, n, boundary, |i| char::from(bytes[i]))
+        }
+        (_, Some(runes)) => exact_match_by(scheme, query, n, boundary, |i| runes[i]),
+        _ => unreachable!("text is bytes or runes"),
+    }?;
+    matched(start, end, score, None)
+}
+
+#[inline]
+fn exact_match_by(
+    scheme: &Scheme,
+    query: Query<'_>,
+    len: usize,
+    boundary: bool,
+    get: impl Fn(usize) -> char,
+) -> Option<(usize, usize, i32)> {
+    exact_scored(
+        len,
         query.pattern,
         query.forward,
         boundary,
         scheme.initial,
         scheme.white,
-        |i| query.fold(text.get(i)),
+        |i| query.fold(get(i)),
         |i| {
-            let c = text.get(i);
+            let c = get(i);
             (query.fold(c), scheme.class(c))
         },
-        |i| scheme.class(text.get(i)),
+        |i| scheme.class(get(i)),
         |prev, class| scheme.bonus(prev, class),
-        |i| scheme.bonus_at(text, i),
-        |i| scheme.class(text.get(i)) <= Delimiter,
-        |i| text.get(i) == '_',
-    )?;
-    matched(start, end, score, None)
+        |i| {
+            if i == 0 {
+                scheme.white
+            } else {
+                scheme.bonus(scheme.class(get(i - 1)), scheme.class(get(i)))
+            }
+        },
+        |i| scheme.class(get(i)) <= Delimiter,
+        |i| get(i) == '_',
+    )
 }
 
 pub fn prefix_match(
