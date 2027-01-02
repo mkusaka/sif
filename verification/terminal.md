@@ -50,8 +50,9 @@
 | `atoi`, `digits`, `csi_end`, `string_end`, `mouse_frame`, `offset_reply` | Decimal input either equals the mathematical signed `i32` value or produces the original fallback on malformed/out-of-range input. Digit and framing loops terminate and identify the first matching boundary. Successful mouse and cursor-report frames consume positive lengths within the input slice, with checked numeric parsing even for enormous fields. |
 | `word_begin`, `word_end` | Given a match start inside the corresponding query fragment, the returned cursor is in bounds and the associated deletion range is valid, including the cursor after a forward deletion. |
 
-Color state interpretation and complete terminal event classification are still
-outside the proofs.
+Complete terminal event classification remains outside the proofs. The later
+[view proofs](pview.md) cover SGR interpretation, ANSI extraction, list motion,
+selection, query edits and additional preview/layout logic.
 
 ## Call sites and trust boundaries
 
@@ -90,8 +91,9 @@ outside the proofs.
   tiny layout can have a negative computed base, outside the stated theorem.
   `split_axis` callers supply the clamped preview size and available extent;
   when a configured minimum exceeds the extent, the existing layout can pass
-  a larger span and the nonoverlap theorem does not apply. For `Next`, or the
-  extra stick-right column, the adjustments after splitting are not verified.
+  a larger span and the nonoverlap theorem does not apply. The view proof
+  covers the horizontal stick-right column when the parent grants that extra
+  column; the relocation of `Next` still has no complete fit theorem.
 - Token sinks start empty. `TokenOutput` appends exactly the supplied byte
   fragment (or its existing decoded rune representation), records the supplied
   prefix, and returns `Chars::len`; the proof deliberately does not identify byte
@@ -117,7 +119,8 @@ outside the proofs.
   the suffix/prefix at an already valid cursor; their only reported position
   is the count of chars before that match. This supplies `matched < fragment
   length`. Regex compilation and the broader editing state machine are not
-  modeled. The input framing and `atoi` kernels have no caller preconditions.
+  modeled; buffer edits have their own contracts in [view](pview.md). The
+  input framing and `atoi` kernels have no caller preconditions.
 
 ## Checks
 
@@ -178,13 +181,13 @@ Placeholder expansion, process creation and event-loop mutations.
 
 ### `crates/sif-core/src/terminal/actions_input.rs`
 
-The real query/yank buffers, regex and Unicode match offsets, history, and event dispatch are beyond the word-bound kernels.
+The real query/yank edits call the [view kernels](pview.md). Regex and Unicode match offsets, history, and event dispatch remain outside.
 
 - `del_char`, `rubout`, `find_last_match`, `find_first_match`, `copy_slice`, `do_input_action`
 
 ### `crates/sif-core/src/terminal/actions_list.rs`
 
-Focus changes and selection version/cache updates involve merger snapshots and the renderer’s cached physical row measurement.
+Focus changes and bulk selection version/cache updates involve merger snapshots. `move_page` now uses the [view kernels](pview.md) and the existing cached-row measurement contract.
 
 - `do_list_action`, `set_raw`, `move_page`
 
@@ -197,7 +200,7 @@ Dispatch, mouse hit-testing and resize read mutable windows and terminal state. 
 
 ### `crates/sif-core/src/terminal/actions_preview.rs`
 
-Pane transitions, scheduling, following flags and row measurement depend on asynchronous previews and mutable renderer state; only the offset step is checked.
+Pane transitions, scheduling and following flags depend on asynchronous previews and mutable renderer state. The offset step and measured page computation have separate contracts.
 
 - `do_preview_action`, `change_preview_window`, `flush_preview`, `update_preview_window`, `toggle_preview`, `update_layout`, `set_preview_offset`
 - `scroll_preview_by`, `scroll_preview_page`
@@ -238,7 +241,7 @@ Cross-thread cancellation and platform signal delivery.
 
 ### `crates/sif-core/src/terminal/layout.rs`
 
-Floating-point resolution, role/border selection, and window lifecycle are outside the integer axis contract. Complete rectangle fit is not true unconditionally for tiny terminals or intentional edge overhangs.
+Floating-point resolution, role/border selection, and window lifecycle are outside the integer axis contracts. The [view proofs](pview.md) compose preview bands and content insets when they fit. Complete rectangle fit is not true unconditionally for tiny terminals or intentional edge overhangs.
 
 - `get`, `get_mut`, `content`, `content_mut`, `input_id`, `new`, `ansi_label_printer`
 - `draw`, `border_lines`, `border_columns`, `resolve_input_border_shape`, `input_border_faces_list`, `no_separator_for`, `evaluate_height`
@@ -250,7 +253,7 @@ Floating-point resolution, role/border selection, and window lifecycle are outsi
 
 ### `crates/sif-core/src/terminal/list.rs`
 
-Merger ownership, selection, timed wait/track state, and actual Chars/grapheme row measurement and caching are not modeled. No physical-row or draw-cache consistency theorem.
+Merger ownership, timed wait/track state, and actual Chars/grapheme row measurement and caching are not modeled. The view contracts cover cursor moves and the run/singles selection map, not physical-row or draw-cache consistency.
 
 - `new`, `single`, `as_ref`, `current_item`, `current_index`, `current_owned_item`, `is_current_item_match`
 - `is_item_match`, `visit_lines`, `item_runes`, `get_scrollbar`, `num_item_lines`, `lines`, `bar_col`
@@ -290,7 +293,7 @@ Preview processes, stream collection and invalidation use unspecified I/O; pane 
 
 ### `crates/sif-core/src/terminal/preview_render.rs`
 
-Image/sixel and escape rendering need terminal pixel/grapheme metrics, callbacks, external regexes, and a model of window output. The page/line-height loops and the offset expression lexer are not verified.
+Image/sixel and escape rendering need terminal pixel/grapheme metrics, callbacks, external regexes, and a model of window output. The later view proofs cover measured paging, header fit and the inner line-height loop; the outer subline stream and offset expression lexer remain unchecked.
 
 - `make_image_border`, `find_pass_through`, `wrap_pass_through`, `is_safe_pass_through`, `is_image_pass_through`, `has_visible_content`, `contains_image`
 - `image_columns`, `image_rows`, `extract_pass_throughs`, `has_text`, `parse_preview_line`, `parse_int`, `split_on_ind`
@@ -302,7 +305,7 @@ Image/sixel and escape rendering need terminal pixel/grapheme metrics, callbacks
 
 ### `crates/sif-core/src/terminal/render.rs`
 
-Display widths, ANSI interpretation, mutable renderer/window effects and draw caches; no proved frame or cache consistency invariant.
+Display-width adapters, mutable renderer/window effects and draw caches remain outside the proofs; no proved frame or cache consistency invariant. See [view](pview.md) for trimming and ellipsis contracts.
 
 - `new`, `display_width`, `display_width_with_prefix`, `display_width_without_escapes`, `trim_right`, `trim_right_from`, `display_width_with_limit`
 - `trim_left`, `trim_left_reusing`, `overflow`, `process_tabs_str`, `process_tabs`, `trim_message`, `cell_width`
@@ -316,28 +319,21 @@ Display widths, ANSI interpretation, mutable renderer/window effects and draw ca
 
 ### `crates/sif-core/src/terminal/selection.rs`
 
-Owning chunks, hash maps, ordered selection lists and version wrapping; no proved owner/map consistency invariant.
-
-- `position`, `is_removed`, `remove`, `positions`, `item`, `order`, `iter`
-- `len`, `is_empty`, `clear`, `contains`, `insert`, `restore`, `materialize_run`
-- `retain`, `set_run`, `clear_full_run`, `unordered`, `sorted_singles`, `ordered`, `ordered_owned`
+The run/singles map, its mutations, and materialization are checked in [view](pview.md). Snapshot identity, the retain callback, and the final sorted iterator over real item references remain adapter responsibilities.
 
 ### `crates/sif-core/src/terminal/status.rs`
 
-Shared state projection and JSON formatting/serialization, including invalid input byte decoding.
+Shared state projection, object formatting and invalid input byte decoding remain outside the [JSON string theorem](pview.md).
 
-- `dump_item`, `try_lock`, `dump_status`, `write_json_string`, `write_item`, `status_json`
+- `dump_item`, `try_lock`, `dump_status`, `write_item`, `status_json`
 
 ### `crates/sif-core/src/ansi.rs`
 
-ANSI style transitions, stripping and offset construction, link serialization and callback cancellation still use unproved UTF-8 state, formatting, and Arc-backed objects. The final offset monotonicity theorem was not landed. `first` is the memchr adapter.
-
-- `default`, `colored`, `eq`, `write_ansi`, `fmt`, `first`, `interpret_code`
-- `reset`, `color`, `rune_count`, `strip_ansi`, `extract_color`
+SGR transitions, stripping and span ordering are checked in [view](pview.md). The non-SGR adapter still handles link acceptance, Arc identity and state changes; link serialization and actual callback effects are outside the proofs. `first` is the memchr adapter.
 
 ### `crates/sif-core/src/tokenizer.rs`
 
-Regex/Unicode origin mapping, empty-literal decode, string parsing/formatting, join and transform are outside the byte partition theorem. `push_field` and `next_end` are reviewed adapters. Field selection already calls `field_bounds`.
+Regex/Unicode origin mapping, empty-literal decode and string parsing/formatting are outside the byte partition theorem. `push_field` and `next_end` are reviewed adapters. The [view field theorem](pview.md) connects join and append to the exact slices used by transform; the `Chars` ownership adapter remains unchecked.
 
 - `new`, `is_full`, `ranges_to_string`, `parse_range`, `is_awk`, `regex_matches`, `tokenize`
 - `tokenize_decoded_fields`, `push_field`, `next_end`, `tokenize_impl`, `get_last_delimiter`, `strip_last_delimiter`, `join_tokens`

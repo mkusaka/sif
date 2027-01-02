@@ -23,13 +23,15 @@ Verus does not check, and what is still unproved:
 | [Ordering](ordering.md) | radix sort, merging, snapshots, chunk scan, prefilter, rank points |
 | [Text](text.md) | UTF-8, whitespace, wrapping, width prefixes, versions, Unicode tables |
 | [Terminal](terminal.md) | scrolling, layout, tokens, ANSI, colors, input framing |
+| [View state and output](pview.md) | selection, cursor and query edits, preview paging, ANSI extraction, fields, printer, JSON |
 
-No contract is assumed for code in this repository. Five standard library
+No contract is assumed for code in this repository. Six standard library
 functions without a vstd contract are specified with `assume_specification`:
-`slice::as_chunks`, `char::from_u32`, `slice::to_vec`, `String::with_capacity`
-and `vec::IntoIter::as_slice`. Callbacks (byte search, heap, character access)
-are interface requirements that the adapters must meet; they are reviewed and
-tested, not proved.
+`slice::as_chunks`, `char::from_u32`, `char::encode_utf8`, `slice::to_vec`,
+`String::with_capacity` and `vec::IntoIter::as_slice`. Callbacks (byte search,
+heap, character access, rendering measurements, writers) are interface
+requirements that the adapters must meet; they are reviewed and tested, not
+proved.
 
 ## Scalar kernels
 
