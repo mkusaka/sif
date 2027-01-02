@@ -21,5 +21,5 @@ The Linux binaries are linked statically with musl, and the workflow fails if th
 need a shared library. These builds use mimalloc, as the allocator of musl takes up
 to 1.9 times the instructions in `scripts/instructions.py`.
 
-Searching a million lines on the CI runners, they took 3–5% (Arm) and 17–56% (x86-64)
+Searching a million lines on the CI runners, they took 1–5% (Arm) and 17–56% (x86-64)
 less time than the glibc builds, and about 30% more memory (200 instead of 160 MB).
