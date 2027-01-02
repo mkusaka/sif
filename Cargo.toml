@@ -3,17 +3,17 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.0.1"
 edition = "2024"
 rust-version = "1.96"
 license = "MIT"
 repository = "https://github.com/mkusaka/sif"
 
 [workspace.dependencies]
-sif-util = { path = "crates/sif-util", version = "0.1.0" }
-sif-algo = { path = "crates/sif-algo", version = "0.1.0" }
-sif-tui = { path = "crates/sif-tui", version = "0.1.0" }
-sif-core = { path = "crates/sif-core", version = "0.1.0" }
+sif-util = { path = "crates/sif-util", version = "0.0.1" }
+sif-algo = { path = "crates/sif-algo", version = "0.0.1" }
+sif-tui = { path = "crates/sif-tui", version = "0.0.1" }
+sif-core = { path = "crates/sif-core", version = "0.0.1" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

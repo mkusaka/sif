@@ -11,6 +11,17 @@ printf '%s\n' apple banana cherry | sif --prompt='fruit> '
 find . -type f | sif --filter readme
 ```
 
+## Install
+
+With [Homebrew](https://brew.sh) on macOS or Linux:
+
+```sh
+brew install mkusaka/tap/sif
+```
+
+The [releases](https://github.com/mkusaka/sif/releases) have the same binaries for
+Apple Silicon, Intel Macs, and x86-64 and Arm Linux with glibc 2.35 or later.
+
 ## Build and install from source
 
 Use Rust 1.96 or later on macOS or Linux. The build does not require Go.
