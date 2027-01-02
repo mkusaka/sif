@@ -165,6 +165,85 @@ fn preview_wrapped_image_with_unknown_pixel_height() {
 }
 
 #[test]
+fn initial_preview_offset_waits_for_a_fixed_header_and_requested_line() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    // Bound the parser call as a regression check for progress as well as
+    // the result: a broken component stream could otherwise loop forever.
+    let (done, completed) = mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let term = crate::terminal::test_terminal(Options::default());
+        let pane = new_preview_test_pane(PreviewOpts {
+            header_lines: 1,
+            wrap: true,
+            ..default_preview_opts("")
+        });
+        let mut measure = pane.measure(context());
+        measure.geometry = Some((5, 8));
+        measure.wrap_sign_width = 0;
+        let mut opts = pane.active_opts().clone();
+        let output = [
+            b"abcdefgh".as_slice(),
+            b"2",
+            b"3",
+            b"4",
+            b"5",
+            b"6",
+            b"7",
+            b"8",
+        ];
+        for (scroll, count, spinning, has_window, expected) in [
+            ("", 8, true, true, (0, false)),
+            ("+13-2-/2+70", 8, true, false, (0, true)),
+            // Line 13 minus two, minus half of the six body rows;
+            // the expression after the first fraction is ignored.
+            ("+13-2-/2+70", 8, true, true, (7, false)),
+            ("+13-2-/2+70", 7, true, true, (7, true)),
+            ("+13-2-/2+70", 7, false, true, (7, false)),
+            ("+2-/3", 1, true, true, (0, true)),
+            ("+1/0", 1, true, true, (0, false)),
+            ("+5-2", 8, true, true, (2, false)),
+        ] {
+            opts.scroll = scroll.into();
+            let measure = PreviewMeasure {
+                opts: &opts,
+                geometry: has_window.then_some((5, 8)),
+                ..measure
+            };
+            let result = PreviewResult {
+                lines: lines(&output[..count]),
+                spinner: if spinning {
+                    "*".into()
+                } else {
+                    Default::default()
+                },
+                ..PreviewResult::default()
+            };
+            assert_eq!(
+                measure.evaluate_scroll_offset(
+                    ScrollPlaceholders {
+                        config: &term.0.config,
+                        last_action: &crate::actions::Action::new(
+                            crate::actions::ActionType::Start
+                        ),
+                        prompt: "> "
+                    },
+                    &result,
+                ),
+                expected,
+                "{scroll}, {count} lines, spinning={spinning}, window={has_window}"
+            );
+        }
+        done.send(()).unwrap();
+    });
+    match completed.recv_timeout(Duration::from_millis(400)) {
+        Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => worker.join().unwrap(),
+        Err(mpsc::RecvTimeoutError::Timeout) => panic!("offset expression did not terminate"),
+    }
+}
+
+#[test]
 fn preview_last_page_before_draw() {
     let cursor = [IMAGE, b"\x1b[?25h"].concat();
     let indented = [b"  ".as_slice(), IMAGE, b"\n"].concat();

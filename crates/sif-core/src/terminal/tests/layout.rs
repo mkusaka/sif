@@ -245,6 +245,125 @@ fn preview_placement_preserves_the_outer_right_edge_and_left_gap() {
 }
 
 #[test]
+fn a_side_preview_only_borrows_a_column_from_an_eligible_outer_border() {
+    for (position, outer, border, right_inset) in [
+        (
+            WindowPosition::Left,
+            BorderShape::None,
+            BorderShape::None,
+            0,
+        ),
+        (
+            WindowPosition::Right,
+            BorderShape::None,
+            BorderShape::None,
+            0,
+        ),
+        (
+            WindowPosition::Right,
+            BorderShape::Rounded,
+            BorderShape::Right,
+            2,
+        ),
+    ] {
+        let mut opts = Options {
+            border_shape: outer,
+            ..minimal_opts()
+        };
+        opts.preview.command = "echo preview".into();
+        opts.preview.position = position;
+        opts.preview.border = border;
+        let terminal = terminal(&mut opts, io::sink());
+        let mut state = terminal.0.state.lock().unwrap();
+        state.resize_windows(&terminal.0.config, None, false);
+        let rightmost = if position == WindowPosition::Left {
+            state.windows.get(WindowId::List)
+        } else {
+            state.previews.primary().border.as_ref().unwrap()
+        };
+        assert_eq!(
+            rightmost.left() + rightmost.width(),
+            state.renderer.max_x() - right_inset
+        );
+    }
+}
+
+#[test]
+fn preview_content_reserves_the_border_and_optional_scrollbar() {
+    for (shape, scrollbar, expected) in [
+        (BorderShape::Sharp, true, (3, 5, 16, 8)),
+        (BorderShape::Left, true, (2, 5, 17, 10)),
+        (BorderShape::None, true, (2, 3, 19, 10)),
+        (BorderShape::None, false, (2, 3, 20, 10)),
+    ] {
+        let mut opts = Options {
+            unicode: false,
+            scrollbar: Some(if scrollbar { "#" } else { "" }.into()),
+            ..minimal_opts()
+        };
+        opts.preview.border = shape;
+        let terminal = terminal(&mut opts, io::sink());
+        let mut state = terminal.0.state.lock().unwrap();
+        state.create_preview_windows(2, 3, 20, 10);
+        let pane = state.previews.primary();
+        assert_eq!(geometry(pane.border.as_ref().unwrap()), (2, 3, 20, 10));
+        assert_eq!(
+            geometry(pane.window.as_ref().unwrap()),
+            expected,
+            "{shape:?}"
+        );
+    }
+}
+
+#[test]
+fn separate_sections_align_with_the_list_and_leave_room_for_their_frames() {
+    for (outer, list, header, input_left, header_inset) in [
+        (
+            BorderShape::Rounded,
+            BorderShape::Top,
+            BorderShape::Bottom,
+            0,
+            0,
+        ),
+        (
+            BorderShape::None,
+            BorderShape::Top,
+            BorderShape::Sharp,
+            0,
+            3,
+        ),
+        (
+            BorderShape::None,
+            BorderShape::Rounded,
+            BorderShape::Bottom,
+            2,
+            1,
+        ),
+    ] {
+        let mut opts = Options {
+            border_shape: outer,
+            list_border_shape: list,
+            header_border_shape: header,
+            header: vec!["heading".into()],
+            ..minimal_opts()
+        };
+        let terminal = terminal(&mut opts, io::sink());
+        let mut state = terminal.0.state.lock().unwrap();
+        state.resize_windows(&terminal.0.config, None, false);
+        let frame = state.windows.list_border.as_ref().unwrap();
+        let header = state.windows.get(WindowId::Header);
+        let input = state.windows.get(WindowId::Input);
+        assert_eq!(
+            frame.left() + frame.width(),
+            state.renderer.max_x() - i32::from(outer == BorderShape::Rounded),
+        );
+        assert_eq!(input.left() - frame.left(), input_left);
+        assert_eq!(header.width(), frame.width() - header_inset);
+        assert_eq!(header.height(), 1);
+    }
+}
+
+#[test]
 fn resize_targeting_primary_does_not_reveal_a_hidden_preview() {
     let mut opts = Options::default();
     opts.preview.hidden = true;

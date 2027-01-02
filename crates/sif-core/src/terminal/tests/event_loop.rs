@@ -1,6 +1,8 @@
 use super::*;
+use crate::Revision;
 use crate::actions::{Keymap, parse_single_action_list};
 use crate::options::{Options, parse_preview_window};
+use crate::terminal::tests::publish;
 use sif_tui::{MouseEvent, key};
 
 fn terminal(keymap: Keymap) -> Terminal {
@@ -128,6 +130,243 @@ fn bracketed_paste_fires_change_once() {
     }
 }
 
+fn invoke(loop_: &mut EventLoop<'_>, binding: &str) {
+    let invocations: Vec<_> = actions(binding).into_iter().map(Invocation::from).collect();
+    assert!(loop_.do_actions(&invocations), "{binding}");
+}
+
+#[test]
+fn query_delete_actions_respect_the_cursor_and_eof() {
+    for (query, cursor, binding, expected, expected_cursor, quit) in [
+        ("é猫z", 0, "delete-char/eof", "猫z", 0, false),
+        ("é猫z", 3, "delete-char/eof", "é猫z", 3, false),
+        ("", 0, "delete-char/eof", "", 0, true),
+        ("", 0, "delete-char", "", 0, false),
+        ("é猫z", 2, "backward-delete-char", "éz", 1, false),
+        ("é猫z", 2, "backward-delete-char/eof", "éz", 1, false),
+        ("é猫z", 0, "backward-delete-char", "é猫z", 0, false),
+        ("é猫z", 0, "backward-delete-char/eof", "é猫z", 0, false),
+        ("", 0, "backward-delete-char/eof", "", 0, true),
+    ] {
+        let terminal = terminal(Keymap::new());
+        let (permit, _) = mpsc::sync_channel(1);
+        let mut loop_ = EventLoop::new(&terminal.0, take_inbox(&terminal), permit);
+        loop_.locked.relock();
+        loop_.locked.input.text = query.chars().collect();
+        loop_.locked.input.cx = cursor;
+        invoke(&mut loop_, binding);
+        assert_eq!(input(&loop_), expected, "{binding}");
+        assert_eq!(loop_.locked.input.cx, expected_cursor, "{binding}");
+        assert_eq!(loop_.requests.contains(&Req::Quit), quit, "{binding}");
+    }
+}
+
+#[test]
+fn query_word_motions_and_kills_follow_fzf_boundaries() {
+    // Punctuation separates words, camel-case also separates subwords, and
+    // Unix word rubout treats the entire nonblank stretch as one word.
+    for (cursor, binding, expected, expected_cursor) in [
+        (0, "forward-word+put(|)", "éaCat|.dog tail", 6),
+        (0, "forward-subword+put(|)", "éa|Cat.dog tail", 3),
+        (10, "backward-word+put(|)", "éaCat.|dog tail", 7),
+        (5, "backward-subword+put(|)", "éa|Cat.dog tail", 3),
+        (0, "kill-word+end-of-line+yank", ".dog tailéaCat", 14),
+        (0, "kill-subword+end-of-line+yank", "Cat.dog tailéa", 14),
+        (5, "kill-line+beginning-of-line+yank", ".dog tailéaCat", 9),
+        (
+            9,
+            "unix-line-discard+end-of-line+yank",
+            " tailéaCat.dog",
+            14,
+        ),
+        (9, "unix-word-rubout+end-of-line+yank", " tailéaCat.dog", 14),
+        (
+            9,
+            "backward-kill-word+end-of-line+yank",
+            "éaCat. taildog",
+            14,
+        ),
+        (
+            5,
+            "backward-kill-subword+end-of-line+yank",
+            "éa.dog tailCat",
+            14,
+        ),
+        // An empty kill at end of line must leave the previous yank intact.
+        (
+            0,
+            "kill-subword+end-of-line+kill-word+yank",
+            "Cat.dog tailéa",
+            14,
+        ),
+    ] {
+        let terminal = terminal(Keymap::new());
+        let (permit, _) = mpsc::sync_channel(1);
+        let mut loop_ = EventLoop::new(&terminal.0, take_inbox(&terminal), permit);
+        loop_.locked.relock();
+        loop_.locked.input.text = "éaCat.dog tail".chars().collect();
+        loop_.locked.input.cx = cursor;
+        invoke(&mut loop_, binding);
+        assert_eq!(input(&loop_), expected, "{binding}");
+        assert_eq!(loop_.locked.input.cx, expected_cursor, "{binding}");
+    }
+}
+
+#[test]
+fn position_and_page_bindings_navigate_single_and_multiline_results() {
+    use sif_tui::{WindowType, make_border_style};
+
+    for (multiline, kind, forward, back, page_target) in [
+        (
+            false,
+            crate::options::LayoutType::Default,
+            "page-up",
+            "half-page-down",
+            4,
+        ),
+        (
+            true,
+            crate::options::LayoutType::Reverse,
+            "page-down",
+            "page-up",
+            1,
+        ),
+    ] {
+        let terminal = super::super::test_terminal(Options {
+            inputless: true,
+            read_zero: multiline,
+            multi_line: multiline,
+            layout: kind,
+            scroll_off: 0,
+            ..Options::default()
+        });
+        let row = if multiline {
+            b"a\nb\nc\nd\ne".as_slice()
+        } else {
+            b"a"
+        };
+        publish(&terminal, Revision::default(), true, &[row; 8]);
+        let (permit, _) = mpsc::sync_channel(1);
+        let mut loop_ = EventLoop::new(&terminal.0, take_inbox(&terminal), permit);
+        loop_.locked.relock();
+        loop_.locked.windows.list = Some(loop_.locked.renderer.new_window(
+            0,
+            0,
+            30,
+            5,
+            WindowType::List,
+            make_border_style(BorderShape::None, false),
+            true,
+        ));
+        for (binding, expected) in [
+            ("last", 7),
+            ("pos(-2)", 6),
+            ("pos(3)", 2),
+            ("first", 0),
+            (forward, page_target),
+            (back, if multiline { 0 } else { 2 }),
+        ] {
+            invoke(&mut loop_, binding);
+            assert_eq!(
+                loop_.locked.list.current_index(),
+                Some(expected),
+                "{binding}"
+            );
+        }
+    }
+}
+
+#[test]
+fn toggle_and_move_only_advances_when_the_selection_changes() {
+    let terminal = super::super::test_terminal(Options {
+        multi: 1,
+        ..Options::default()
+    });
+    publish(&terminal, Revision::default(), true, &[b"a", b"b", b"c"]);
+    let (permit, _) = mpsc::sync_channel(1);
+    let mut loop_ = EventLoop::new(&terminal.0, take_inbox(&terminal), permit);
+    loop_.locked.relock();
+    for (binding, current, selected) in [
+        ("toggle+toggle-out", 1, None), // Deselection also allows movement.
+        ("toggle-out", 2, Some(1)),
+        ("toggle-in", 2, Some(1)), // --multi=1 rejects a second selection.
+    ] {
+        invoke(&mut loop_, binding);
+        assert_eq!(
+            loop_.locked.list.current_index(),
+            Some(current),
+            "{binding}"
+        );
+        assert!(
+            loop_
+                .locked
+                .list
+                .selected
+                .ordered()
+                .map(|item| item.index())
+                .eq(selected)
+        );
+    }
+}
+
+#[test]
+fn exit_status_and_stdout_distinguish_accept_from_print_query() {
+    use crate::options::Printer;
+
+    for (rows, binding, request, code, records) in [
+        (
+            &[b"a".as_slice(), b"b", b"c"][..],
+            "last+toggle+first+toggle+print(note)+accept",
+            Req::Close,
+            EXIT_OK,
+            &["é", "", "note", "c", "a"][..],
+        ),
+        (
+            &[b"a".as_slice()][..],
+            "accept",
+            Req::Close,
+            EXIT_OK,
+            &["é", "", "a"][..],
+        ),
+        (&[][..], "accept", Req::Close, EXIT_NO_MATCH, &["é", ""][..]),
+        (
+            &[b"a".as_slice()][..],
+            "print-query",
+            Req::PrintQuery,
+            EXIT_OK,
+            &["é"][..],
+        ),
+        (&[][..], "abort", Req::Quit, EXIT_INTERRUPT, &[][..]),
+    ] {
+        let opts = crate::options::parse_options(
+            false,
+            &[
+                "--multi".into(),
+                "--print-query".into(),
+                "--expect=ctrl-x".into(),
+            ],
+        )
+        .unwrap();
+        let terminal = super::super::test_terminal(opts);
+        publish(&terminal, Revision::default(), true, rows);
+        let (permit, _) = mpsc::sync_channel(1);
+        let (send, receive) = mpsc::channel();
+        let mut loop_ = EventLoop::new(&terminal.0, take_inbox(&terminal), permit);
+        loop_.locked.relock();
+        loop_.locked.output.printer = Printer::records(send);
+        loop_.locked.input.text = vec!['é'];
+        loop_.locked.input.cx = 1;
+        invoke(&mut loop_, binding);
+        assert!(loop_.requests.contains(&request), "{binding}");
+        assert_eq!(loop_.locked.render_exit(request), code, "{binding}");
+        assert_eq!(
+            receive.try_iter().collect::<Vec<_>>(),
+            records.iter().map(|s| s.as_bytes()).collect::<Vec<_>>(),
+            "{binding}"
+        );
+    }
+}
+
 #[test]
 fn binding_slots_survive_trigger_unbind_and_rebind() {
     let a = key('a').into();
@@ -235,6 +474,66 @@ fn input_worker_reads_once_per_permit() {
     expect_blocked();
     drop(permit);
     worker.join().unwrap();
+}
+
+#[test]
+fn manual_preview_scroll_keeps_the_header_and_resumes_follow_at_the_last_page() {
+    use crate::terminal::preview::PreviewResult;
+    use sif_tui::{WindowType, make_border_style};
+
+    let terminal = terminal(Keymap::new());
+    let (permit, _) = mpsc::sync_channel(1);
+    let mut loop_ = EventLoop::new(&terminal.0, take_inbox(&terminal), permit);
+    loop_.locked.relock();
+    let window = loop_.locked.renderer.new_window(
+        0,
+        0,
+        20,
+        3,
+        WindowType::Preview,
+        make_border_style(BorderShape::None, false),
+        true,
+    );
+    let pane = &mut loop_.locked.previews[PaneId::Primary];
+    pane.window = Some(window);
+    pane.active_opts_mut().header_lines = 1;
+    pane.output.following.force(true);
+    pane.output.result = PreviewResult {
+        version: 1,
+        lines: [b"header".as_slice(), b"one", b"two", b"three", b"four"]
+            .map(Arc::from)
+            .into(),
+        ..PreviewResult::default()
+    };
+    for (binding, offset, following) in [
+        ("preview-down", 2, false),
+        ("preview-down", 3, true),
+        ("preview-up", 2, false),
+        ("preview-up", 0, false),
+        ("preview-up", 0, false),
+    ] {
+        loop_.locked.previews[PaneId::Primary].output.offset_pending = true;
+        invoke(&mut loop_, binding);
+        let output = &loop_.locked.previews[PaneId::Primary].output;
+        assert_eq!(output.offset, offset, "{binding}");
+        assert_eq!(output.following.enabled(), following, "{binding}");
+        assert!(
+            !output.offset_pending,
+            "manual scrolling overrides the initial offset"
+        );
+    }
+    let output = &mut loop_.locked.previews[PaneId::Primary].output;
+    output.result.version += 1;
+    output.result.lines = [
+        Arc::from(b"header".as_slice()),
+        Arc::from(b"only line".as_slice()),
+    ]
+    .into();
+    output.offset_pending = true;
+    invoke(&mut loop_, "preview-down");
+    let output = &loop_.locked.previews[PaneId::Primary].output;
+    assert_eq!(output.offset, 0, "all lines fit");
+    assert!(!output.offset_pending);
 }
 
 #[test]

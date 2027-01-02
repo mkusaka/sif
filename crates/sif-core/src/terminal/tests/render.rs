@@ -29,6 +29,8 @@ impl Write for Output {
 // across frames to test that redraws overwrite old content, not just emit text.
 struct Screen {
     cells: Vec<Vec<u8>>,
+    red: Vec<Vec<bool>>,
+    red_fg: bool,
     x: usize,
     y: usize,
 }
@@ -37,6 +39,8 @@ impl Screen {
     fn new(width: usize, height: usize) -> Self {
         Self {
             cells: vec![vec![b' '; width]; height],
+            red: vec![vec![false; width]; height],
+            red_fg: false,
             x: 0,
             y: 0,
         }
@@ -59,7 +63,8 @@ impl Screen {
                         b'A' => self.y -= args.parse::<usize>().unwrap(),
                         b'B' => self.y += args.parse::<usize>().unwrap(),
                         b'G' => self.x = args.parse::<usize>().unwrap() - 1,
-                        b'm' | b'h' | b'l' => (),
+                        b'm' => self.red_fg = args.contains("38;2;255;0;0"),
+                        b'h' | b'l' => (),
                         other => panic!("unexpected CSI {args}{}", char::from(other)),
                     }
                     bytes = &bytes[end + 1..];
@@ -68,6 +73,7 @@ impl Screen {
                     let row = &mut self.cells[self.y];
                     let x = self.x.min(row.len() - 1);
                     row[x] = byte;
+                    self.red[self.y][x] = self.red_fg;
                     self.x += 1;
                 }
                 other => panic!("expected an ASCII screen fixture, got {other:#x}"),
@@ -257,6 +263,82 @@ fn keep_right_with_an_empty_pattern_matches_the_pass_through_list() {
     let mut screen = Screen::new(12, 5);
     screen.apply(&draw(&term, &output));
     assert_eq!(screen.rows(), [">", "  1/1", "> ..ijklmnop", "", ""]);
+}
+
+#[test]
+fn horizontal_scroll_highlights_the_match_between_both_ellipses() {
+    let opts = crate::options::parse_options(
+        false,
+        &[
+            "--layout=reverse".into(),
+            "--hscroll-off=0".into(),
+            "--color=hl+:#ff0000".into(),
+        ],
+    )
+    .unwrap();
+    let (term, output) = terminal(opts, 12, 5);
+    publish(&term, &[b"abcdefghijklzmnopqrstuvw"]);
+    // The row is the sole search result for `lz`; attach its display pattern.
+    term.0.state.lock().unwrap().list.display_pattern = Some(Arc::new(Pattern::new(
+        "lz",
+        Default::default(),
+        Arc::new(Default::default()),
+    )));
+    let mut screen = Screen::new(12, 5);
+    screen.apply(&draw(&term, &output));
+    assert_eq!(screen.rows()[2], "> ..hijklz..");
+    let red: Vec<_> = screen.cells[2]
+        .iter()
+        .zip(&screen.red[2])
+        .filter_map(|(&cell, &red)| red.then_some(cell))
+        .collect();
+    assert_eq!(red, b"lz");
+}
+
+#[test]
+fn an_inline_header_owns_its_frame_colors_below_a_top_margin() {
+    let opts = crate::options::parse_options(
+        false,
+        &[
+            "--layout=reverse".into(),
+            "--list-border=sharp".into(),
+            "--header-border=inline".into(),
+            "--header=heading".into(),
+            "--margin=2,0,0,0".into(),
+            "--color=header-border:#ff0000".into(),
+        ],
+    )
+    .unwrap();
+    let (term, output) = terminal(opts, 80, 24);
+    let (width, height, header_row, list_row, border_col) = {
+        let mut state = term.0.state.lock().unwrap();
+        state.resize_windows(&term.0.config, None, false);
+        (
+            state.renderer.max_x() as usize,
+            state.renderer.max_y() as usize,
+            state.windows.get(WindowId::Header).top() as usize,
+            state.windows.get(WindowId::List).top() as usize,
+            state.windows.list_border.as_ref().unwrap().left() as usize,
+        )
+    };
+    let mut screen = Screen::new(width, height);
+    screen.apply(&draw(&term, &output));
+    assert_eq!(screen.cells[header_row][border_col], b'|');
+    assert!(
+        screen.red[header_row][border_col],
+        "header side uses header-border color"
+    );
+    let divider = header_row + 1;
+    assert_eq!(screen.cells[divider][border_col + 1], b'-');
+    assert!(
+        screen.red[divider][border_col + 1],
+        "the divider belongs to the header"
+    );
+    assert_eq!(screen.cells[list_row][border_col], b'|');
+    assert!(
+        !screen.red[list_row][border_col],
+        "list side keeps its own color"
+    );
 }
 
 #[test]
