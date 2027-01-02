@@ -166,7 +166,7 @@ impl EventLoop<'_> {
                         .get(0)
                         .and_then(|item| self.locked.list.merger.find_index(item.index()))
                         .map(|index| index as i32),
-                    Last => Some(total - 1),
+                    Last => Some(i32::MAX), // vset clamps to the last row.
                     Position => {
                         let Ok(n) = action.a.parse::<i64>() else {
                             return true;
