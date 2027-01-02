@@ -203,6 +203,41 @@ pub proof fn opposite(r: spec_fn(int, int) -> bool, n: int, m: int, forward: boo
     }
 }
 
+/// V1's order on feasible alignments, expressed in physical text coordinates.
+pub open spec fn v1_extremal(r: spec_fn(int, int) -> bool, n: int, m: int, forward: bool, s: int, e: int) -> bool {
+    if forward {
+        &&& forall |a: Seq<int>| a.len() == m && #[trigger] alignment(r, 0, n, a) ==> e <= endpoint(a, 0)
+        &&& forall |a: Seq<int>| a.len() == m && #[trigger] alignment(r, 0, e, a) ==> a[0] <= s
+    } else {
+        &&& forall |a: Seq<int>| a.len() == m && #[trigger] alignment(r, 0, n, a) ==> a[0] <= s
+        &&& forall |a: Seq<int>| a.len() == m && #[trigger] alignment(r, s, n, a) ==> e <= endpoint(a, s)
+    }
+}
+
+pub proof fn v1_extrema(r: spec_fn(int, int) -> bool, n: int, m: int, forward: bool, end: int, back: int)
+    requires
+        0 < m,
+        frontier(oriented(r, n, m, forward), 0, n, m, end),
+        frontier(oriented(r, n, m, !forward), n - end, n, m, back),
+    ensures if forward { v1_extremal(r, n, m, forward, n - back, end) }
+        else { v1_extremal(r, n, m, forward, n - end, back) },
+{
+    let rev = reflected(r, n, m);
+    if forward {
+        assert forall |a: Seq<int>| a.len() == m && #[trigger] alignment(r, 0, end, a) implies a[0] <= n - back by {
+            let b = reflect(r, n, m, 0, end, a);
+            assert(alignment(rev, n - end, n, b));
+            assert(back <= endpoint(b, n - end));
+        }
+    } else {
+        assert forall |a: Seq<int>| a.len() == m && #[trigger] alignment(r, 0, n, a) implies a[0] <= n - end by {
+            let b = reflect(r, n, m, 0, n, a);
+            assert(alignment(rev, 0, n, b));
+            assert(end <= endpoint(b, 0));
+        }
+    }
+}
+
 pub proof fn v1_span(r: spec_fn(int, int) -> bool, n: int, m: int, forward: bool, end: int, back: int)
     requires
         0 < m,

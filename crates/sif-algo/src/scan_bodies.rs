@@ -119,6 +119,7 @@ verified_kernel! {
             &&& s < e <= n
             &&& feasible(r, s as int, e as int, m as int)
             &&& !feasible(r, s as int, e as int - 1, m as int)
+            &&& v1_extremal(r, n as int, m as int, forward, s as int, e as int)
             &&& frontier(oriented(r, n as int, m as int, forward), 0, n as int, m as int, end)
             &&& frontier(oriented(r, n as int, m as int, !forward), n - end, n as int, m as int, back)
         },
@@ -136,7 +137,10 @@ verified_kernel! {
         }
         let back = scan_call!(greedy_window((0..end).rev(), n, m, n - end, n, forward, true, needle, hit)
             ghost [Ghost(keys), Ghost(matches), Ghost(oriented(key_relation(keys, matches), n as int, m as int, !forward))])?;
-        kernel_proof! { v1_span(key_relation(keys, matches), n as int, m as int, forward, end as int, back as int); }
+        kernel_proof! {
+            v1_span(key_relation(keys, matches), n as int, m as int, forward, end as int, back as int);
+            v1_extrema(key_relation(keys, matches), n as int, m as int, forward, end as int, back as int);
+        }
         Some(if forward { (n - back, end) } else { reversed_span(n - back, end, n) })
     }
 }
@@ -625,6 +629,7 @@ verified_kernel! {
             let ((s, e), (score, pos)) = result.unwrap();
             let spec = scoring(r, local_bonus(kind, bonuses, initial), s as int, e as int);
             &&& s < e <= n
+            &&& v1_extremal(r, n as int, pattern.len() as int, forward, s as int, e as int)
             &&& score == spec.points
             &&& pos.is_some() == with_pos
             &&& pos.is_some() ==> pos.unwrap()@.map(|j: int, p: usize| p as int) == spec.positions
