@@ -27,6 +27,69 @@ pub(crate) open spec fn ascii_class(ds: Seq<u8>, b: u8) -> CharClass {
     else { CharClass::NonWord }
 }
 
+use crate::class::{BLOCK_WIDTH, ClassRange};
+use crate::lemmas_ptext::disjoint_ranges;
+
+pub open spec fn ranges_before<A, B>(table: Seq<(u32, u32, A, B)>, at: int, cp: int) -> bool {
+    forall|i: int| 0 <= i < at ==> (#[trigger] table[i]).1 < cp
+}
+
+pub open spec fn range_gap<A, B>(table: Seq<(u32, u32, A, B)>, lo: int, end: int) -> bool {
+    forall|i: int| 0 <= i < table.len() ==> (#[trigger] table[i]).1 < lo || end <= table[i].0
+}
+
+// The cursor skips precisely an initial run of ranges ending below `lo`.
+pub proof fn gap_after_cursor<A, B>(table: Seq<(u32, u32, A, B)>, at: int, lo: int, end: int)
+    requires disjoint_ranges(table), 0 <= at <= table.len(), ranges_before(table, at, lo),
+        at < table.len() ==> end <= table[at].0,
+    ensures range_gap(table, lo, end),
+{
+    assert forall|i: int| 0 <= i < table.len() implies (#[trigger] table[i]).1 < lo || end <= table[i].0 by {
+        if i > at { assert(table[at].0 <= table[at].1 < table[i].0); }
+    }
+}
+
+pub open spec fn category_entry(range: ClassRange, cp: int) -> CharClass {
+    if (cp - range.0) % 2 == 0 { range.2 } else { range.3 }
+}
+
+pub open spec fn category_answer(table: Seq<ClassRange>, cp: int, class: Option<CharClass>) -> bool {
+    &&& class.is_some() ==> exists|i: int| 0 <= i < table.len() && (#[trigger] table[i]).0 <= cp <= table[i].1
+    &&& forall|i: int| 0 <= i < table.len() && (#[trigger] table[i]).0 <= cp <= table[i].1 ==>
+        class == Some(category_entry(table[i], cp))
+}
+
+pub proof fn class_in_gap(table: Seq<ClassRange>, lo: int, end: int, cp: int)
+    requires range_gap(table, lo, end), lo <= cp < end,
+    ensures category_answer(table, cp, None),
+{
+}
+
+pub proof fn class_in_range(table: Seq<ClassRange>, at: int, cp: int)
+    requires disjoint_ranges(table), 0 <= at < table.len(), table[at].0 <= cp <= table[at].1,
+    ensures category_answer(table, cp, Some(category_entry(table[at], cp))),
+{
+    assert(exists|i: int| 0 <= i < table.len() && (#[trigger] table[i]).0 <= cp <= table[i].1) by {
+        assert(table[at].0 <= cp <= table[at].1);
+    }
+    assert forall|i: int| 0 <= i < table.len() && (#[trigger] table[i]).0 <= cp <= table[i].1 implies i == at by {
+        if i < at { assert(table[i].1 < table[at].0); }
+        if at < i { assert(table[at].1 < table[i].0); }
+    }
+}
+
+pub(crate) open spec fn block_category(table: Seq<ClassRange>, block: int, cached: Option<Option<CharClass>>) -> bool {
+    cached.is_some() ==> forall|cp: int| block * BLOCK_WIDTH <= cp < (block + 1) * BLOCK_WIDTH ==>
+        #[trigger] category_answer(table, cp, cached.unwrap())
+}
+
+pub open spec fn case_answer(table: Seq<(u32, u32, i32, i32)>, c: char, lower: bool, result: char) -> bool {
+    let cp = c as int;
+    &&& (forall|i: int| 0 <= i < table.len() ==> !((#[trigger] table[i]).0 <= cp <= table[i].1)) ==> result == c
+    &&& forall|i: int| 0 <= i < table.len() && (#[trigger] table[i]).0 <= cp <= table[i].1 ==>
+        result as int == case_target(table[i], cp, lower)
+}
+
 pub open spec fn scalar(cp: int) -> bool {
     0 <= cp <= 0x10ffff && !(0xd800 <= cp <= 0xdfff)
 }

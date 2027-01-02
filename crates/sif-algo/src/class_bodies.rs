@@ -5,6 +5,8 @@ use super::{
 };
 use CharClass::{Delimiter, Letter, Lower, NonWord, Number, Upper, White};
 
+pub(crate) type ClassRange = (u32, u32, CharClass, CharClass);
+
 verified_constants! {
     pub(crate) const CLASS_COUNT: usize = 7;
     pub(crate) const CLASSES: [CharClass; CLASS_COUNT] = [White, NonWord, Delimiter, Lower, Upper, Letter, Number];
@@ -74,15 +76,149 @@ verified_kernel! {
     }
 }
 
+verified_constants! {
+    // Accented letters, symbols and kana share blocks, so look up the scalars before
+    // the large uniform CJK blocks individually.
+    pub(crate) const SCALAR_LIMIT: usize = 0x3100;
+    pub(crate) const BLOCK_COUNT: usize = 0x1000;
+    pub(crate) const BLOCK_WIDTH: usize = 16;
+    // The outer option means “use the cache”, the inner option is the category.
+    pub(crate) const MIXED: Option<Option<CharClass>> = None;
+}
+
 verified_kernel! {
-    #[inline]
-    fn unicode_category(table: &[(u32, u32, CharClass, CharClass)], c: char) -> [class: Option<CharClass>]
-    requires [crate::lemmas_ptext::disjoint_ranges(table@)]
+    // Advance a monotone cursor to the first range that could intersect the next
+    // scalar or block. The builders scan both the input and output once.
+    const fn advance_ranges<A, B>(table: &[(u32, u32, A, B)], from: usize, cp: u32) -> [at: usize]
+    requires [from <= table.len(), ranges_before(table@, from as int, cp as int)]
     ensures [
-        class.is_some() ==> exists|i: int| 0 <= i < table.len() && (#[trigger] table@[i]).0 <= c as u32 <= table@[i].1,
-        forall|i: int| 0 <= i < table.len() && (#[trigger] table@[i]).0 <= c as u32 <= table@[i].1 ==>
-            class == Some(if (c as int - table@[i].0) % 2 == 0 { table@[i].2 } else { table@[i].3 }),
+        from <= at <= table.len(), ranges_before(table@, at as int, cp as int),
+        at < table.len() ==> cp <= table@[at as int].1,
     ] {
+        let mut at = from;
+        kernel_while!([at < table.len() && table[at].1 < cp] invariant [
+            from <= at <= table.len(), ranges_before(table@, at as int, cp as int),
+        ] decreases [table.len() - at] {
+            at += 1;
+        });
+        at
+    }
+}
+
+verified_kernel! {
+    const fn build_scalar_class(table: &[ClassRange]) -> [classes: [Option<CharClass>; SCALAR_LIMIT]]
+    requires [disjoint_ranges(table@)]
+    ensures [forall|cp: int| 0 <= cp < SCALAR_LIMIT ==>
+        category_answer(table@, cp, #[trigger] classes@[cp])]
+    {
+        let mut classes = [None; SCALAR_LIMIT];
+        let mut cp = 0;
+        let mut at = 0;
+        kernel_while!([cp < SCALAR_LIMIT] invariant [
+            cp <= SCALAR_LIMIT, at <= table.len(), disjoint_ranges(table@),
+            ranges_before(table@, at as int, cp as int),
+            forall|j: int| 0 <= j < cp ==> category_answer(table@, j, #[trigger] classes@[j]),
+        ] decreases [SCALAR_LIMIT - cp] {
+            at = advance_ranges(table, at, cp as u32);
+            classes[cp] = if at == table.len() || (cp as u32) < table[at].0 {
+                kernel_proof! {
+                    gap_after_cursor(table@, at as int, cp as int, cp as int + 1);
+                    class_in_gap(table@, cp as int, cp as int + 1, cp as int);
+                }
+                None
+            } else {
+                let (lo, _, class, alternate) = table[at];
+                let offset = cp as u32 - lo;
+                kernel_proof! {
+                    assert(offset & 1u32 == offset % 2u32) by (bit_vector);
+                    class_in_range(table@, at as int, cp as int);
+                }
+                Some(if offset & 1 == 0 { class } else { alternate })
+            };
+            cp += 1;
+        });
+        classes
+    }
+}
+
+verified_kernel! {
+    const fn build_block_class(table: &[ClassRange]) -> [blocks: [Option<Option<CharClass>>; BLOCK_COUNT]]
+    requires [disjoint_ranges(table@)]
+    ensures [forall|b: int| 0 <= b < BLOCK_COUNT ==> block_category(table@, b, #[trigger] blocks@[b])]
+    {
+        let mut blocks = [MIXED; BLOCK_COUNT];
+        let mut block = 0;
+        let mut at = 0;
+        kernel_while!([block < BLOCK_COUNT] invariant [
+            block <= BLOCK_COUNT, at <= table.len(), disjoint_ranges(table@),
+            ranges_before(table@, at as int, block as int * BLOCK_WIDTH),
+            forall|b: int| 0 <= b < block ==> block_category(table@, b, #[trigger] blocks@[b]),
+        ] decreases [BLOCK_COUNT - block] {
+            let lo = (block * BLOCK_WIDTH) as u32;
+            let end = lo + BLOCK_WIDTH as u32;
+            at = advance_ranges(table, at, lo);
+            blocks[block] = if at == table.len() || end <= table[at].0 {
+                kernel_proof! {
+                    gap_after_cursor(table@, at as int, lo as int, end as int);
+                    assert forall|cp: int| lo <= cp < end implies #[trigger] category_answer(table@, cp, None) by {
+                        class_in_gap(table@, lo as int, end as int, cp);
+                    }
+                }
+                Some(None)
+            } else {
+                let (start, hi, class, alternate) = table[at];
+                if start <= lo && end - 1 <= hi && class as u8 == alternate as u8 {
+                    kernel_proof! {
+                        assert(class == alternate);
+                        assert forall|cp: int| lo <= cp < end implies #[trigger] category_answer(table@, cp, Some(class)) by {
+                            class_in_range(table@, at as int, cp);
+                        }
+                    }
+                    Some(Some(class))
+                } else {
+                    MIXED
+                }
+            };
+            block += 1;
+        });
+        blocks
+    }
+}
+
+verified_kernel! {
+    const fn build_block_has_case(table: &[(u32, u32, i32, i32)]) -> [blocks: [bool; BLOCK_COUNT]]
+    requires [disjoint_ranges(table@)]
+    ensures [forall|b: int| 0 <= b < BLOCK_COUNT && !(#[trigger] blocks@[b]) ==>
+        range_gap(table@, b * BLOCK_WIDTH, (b + 1) * BLOCK_WIDTH)]
+    {
+        let mut blocks = [false; BLOCK_COUNT];
+        let mut block = 0;
+        let mut at = 0;
+        kernel_while!([block < BLOCK_COUNT] invariant [
+            block <= BLOCK_COUNT, at <= table.len(), disjoint_ranges(table@),
+            ranges_before(table@, at as int, block as int * BLOCK_WIDTH),
+            forall|b: int| 0 <= b < block && !(#[trigger] blocks@[b]) ==>
+                range_gap(table@, b * BLOCK_WIDTH, (b + 1) * BLOCK_WIDTH),
+        ] decreases [BLOCK_COUNT - block] {
+            let lo = (block * BLOCK_WIDTH) as u32;
+            let end = lo + BLOCK_WIDTH as u32;
+            at = advance_ranges(table, at, lo);
+            let has_case = at < table.len() && table[at].0 < end;
+            kernel_proof! {
+                if !has_case { gap_after_cursor(table@, at as int, lo as int, end as int); }
+            }
+            blocks[block] = has_case;
+            block += 1;
+        });
+        blocks
+    }
+}
+
+verified_kernel! {
+    #[inline(never)]
+    fn search_category(table: &[ClassRange], c: char) -> [class: Option<CharClass>]
+    requires [disjoint_ranges(table@)]
+    ensures [category_answer(table@, c as int, class)] {
         let cp = c as u32;
         let i = interval_entry(table, cp)?;
         let (lo, _, class, alternate) = table[i];
@@ -96,19 +232,14 @@ verified_kernel! {
 
 verified_kernel! {
     #[inline]
-    fn unicode_case(table: &[(u32, u32, i32, i32)], c: char, lower: bool) -> [result: char]
-    requires [crate::lemmas_ptext::disjoint_ranges(table@), crate::lemmas_pglyph::case_table_valid(table@)]
-    ensures [
-        (forall|i: int| 0 <= i < table.len() ==> !( (#[trigger] table@[i]).0 <= c as u32 <= table@[i].1 )) ==> result == c,
-        forall|i: int| 0 <= i < table.len() && (#[trigger] table@[i]).0 <= c as u32 <= table@[i].1 ==>
-            result as int == crate::lemmas_pglyph::case_target(table@[i], c as int, lower),
-    ] {
+    fn search_case(table: &[(u32, u32, i32, i32)], c: char, lower: bool) -> [result: char]
+    requires [disjoint_ranges(table@), case_table_valid(table@)]
+    ensures [case_answer(table@, c, lower, result)] {
         let cp = c as u32;
         let Some(i) = interval_entry(table, cp) else { return c; };
         let (lo, _, upper_delta, lower_delta) = table[i];
         let delta = if lower { lower_delta } else { upper_delta };
         kernel_proof! {
-            use crate::lemmas_pglyph::*;
             assert(case_range_valid(table@[i as int], cp as int, lower));
         }
         let mapped = if delta == 0x110000 {
@@ -120,14 +251,61 @@ verified_kernel! {
                 assert((d & !1u32) == d - d % 2u32) by (bit_vector);
                 assert(even as int == d as int - d as int % 2);
                 assert(parity == if lower { 1u32 } else { 0u32 });
-                assert(lo as int + even + parity == crate::lemmas_pglyph::case_target(table@[i as int], cp as int, lower));
+                assert(lo as int + even + parity == case_target(table@[i as int], cp as int, lower));
             }
             lo + even + parity
         } else {
             (cp as i32 + delta) as u32
         };
-        kernel_proof! { assert(mapped as int == crate::lemmas_pglyph::case_target(table@[i as int], cp as int, lower)); }
+        kernel_proof! { assert(mapped as int == case_target(table@[i as int], cp as int, lower)); }
         char::from_u32(mapped).expect("valid Unicode case mapping")
+    }
+}
+
+verified_kernel! {
+    #[inline]
+    fn category(table: &[ClassRange], scalars: &[Option<CharClass>; SCALAR_LIMIT],
+        blocks: &[Option<Option<CharClass>>; BLOCK_COUNT], c: char) -> [class: Option<CharClass>]
+    requires [
+        disjoint_ranges(table@),
+        forall|cp: int| 0 <= cp < SCALAR_LIMIT ==> category_answer(table@, cp, #[trigger] scalars@[cp]),
+        forall|b: int| 0 <= b < BLOCK_COUNT ==> block_category(table@, b, #[trigger] blocks@[b]),
+    ]
+    ensures [category_answer(table@, c as int, class)] {
+        let cp = c as usize;
+        if cp < SCALAR_LIMIT {
+            return scalars[cp];
+        }
+        let block = cp / BLOCK_WIDTH;
+        let cached = if block < BLOCK_COUNT { blocks[block] } else { MIXED };
+        if let Some(class) = cached {
+            kernel_proof! {
+                assert(block_category(table@, block as int, blocks@[block as int]));
+                assert(category_answer(table@, cp as int, class));
+            }
+            return class;
+        }
+        search_category(table, c)
+    }
+}
+
+verified_kernel! {
+    #[inline]
+    fn simple_case(table: &[(u32, u32, i32, i32)], blocks: &[bool; BLOCK_COUNT], c: char, lower: bool) -> [result: char]
+    requires [
+        disjoint_ranges(table@), case_table_valid(table@),
+        forall|b: int| 0 <= b < BLOCK_COUNT && !(#[trigger] blocks@[b]) ==>
+            range_gap(table@, b * BLOCK_WIDTH, (b + 1) * BLOCK_WIDTH),
+    ]
+    ensures [case_answer(table@, c, lower, result)] {
+        let block = c as usize / BLOCK_WIDTH;
+        if block < BLOCK_COUNT && !blocks[block] {
+            kernel_proof! {
+                assert(range_gap(table@, block as int * BLOCK_WIDTH, (block as int + 1) * BLOCK_WIDTH));
+            }
+            return c;
+        }
+        search_case(table, c, lower)
     }
 }
 
@@ -208,8 +386,13 @@ verified_kernel! {
 
 verified_kernel! {
     #[inline]
-    fn scorer_class(scheme: &Scheme, table: &[(u32, u32, CharClass, CharClass)], c: char) -> [class: CharClass]
-    requires [crate::lemmas_ptext::disjoint_ranges(table@)]
+    fn scorer_class(scheme: &Scheme, table: &[ClassRange], scalars: &[Option<CharClass>; SCALAR_LIMIT],
+        blocks: &[Option<Option<CharClass>>; BLOCK_COUNT], c: char) -> [class: CharClass]
+    requires [
+        disjoint_ranges(table@),
+        forall|cp: int| 0 <= cp < SCALAR_LIMIT ==> category_answer(table@, cp, #[trigger] scalars@[cp]),
+        forall|b: int| 0 <= b < BLOCK_COUNT ==> block_category(table@, b, #[trigger] blocks@[b]),
+    ]
     ensures [
         (c as int) < 128 ==> class == scheme.ascii@[c as int],
         forall|i: int| c as int >= 128 && 0 <= i < table.len() && (#[trigger] table@[i]).0 <= c as u32 <= table@[i].1
@@ -219,7 +402,7 @@ verified_kernel! {
     ] {
         if c.is_ascii() {
             scheme.ascii[c as usize]
-        } else if let Some(class) = unicode_category(table, c) {
+        } else if let Some(class) = category(table, scalars, blocks, c) {
             class
         } else if c.is_whitespace() {
             White
@@ -313,11 +496,14 @@ mod tests {
         let unix = new_scheme(b"path", false).unwrap();
         assert_eq!(windows.ascii[b'\\' as usize], Delimiter);
         assert_eq!(unix.ascii[b'\\' as usize], NonWord);
-        let categories = [(0x100, 0x101, Upper, Lower)];
-        assert_eq!(scorer_class(&unix, &categories, 'ā'), Lower);
-        assert_eq!(scorer_class(&unix, &categories, '\u{2003}'), White);
-        assert_eq!(scorer_class(&unix, &categories, '🧪'), NonWord);
-        assert_eq!(scorer_class(&unix, &categories, '/'), Delimiter);
+        const CATEGORIES: &[ClassRange] = &[(0x100, 0x101, Upper, Lower)];
+        static SCALARS: [Option<CharClass>; SCALAR_LIMIT] = build_scalar_class(CATEGORIES);
+        static BLOCKS: [Option<Option<CharClass>>; BLOCK_COUNT] = build_block_class(CATEGORIES);
+        let class = |c| scorer_class(&unix, CATEGORIES, &SCALARS, &BLOCKS, c);
+        assert_eq!(class('ā'), Lower);
+        assert_eq!(class('\u{2003}'), White);
+        assert_eq!(class('🧪'), NonWord);
+        assert_eq!(class('/'), Delimiter);
         let ascii = ascii_classes(b"a0 \x2f");
         assert_eq!(ascii[b'a' as usize], Lower);
         assert_eq!(ascii[b'0' as usize], Number);
@@ -333,20 +519,17 @@ mod tests {
                 }
             }
         }
+        assert_eq!(search_category(CATEGORIES, 'ā'), Some(Lower));
         assert_eq!(
-            unicode_category(&[(0x100, 0x101, Upper, Lower)], 'ā'),
-            Some(Lower)
-        );
-        assert_eq!(
-            unicode_case(&[(0x100, 0x101, 0x110000, 0x110000)], 'ā', false),
+            search_case(&[(0x100, 0x101, 0x110000, 0x110000)], 'ā', false),
             'Ā'
         );
         assert_eq!(
-            unicode_case(&[(0x100, 0x101, 0x110000, 0x110000)], 'Ā', true),
+            search_case(&[(0x100, 0x101, 0x110000, 0x110000)], 'Ā', true),
             'ā'
         );
         assert_eq!(
-            unicode_case(&[(0x100, 0x101, 0x110000, 0x110000)], 'Ē', true),
+            search_case(&[(0x100, 0x101, 0x110000, 0x110000)], 'Ē', true),
             'Ē'
         );
         let mut pages = [0; 257];

@@ -92,7 +92,8 @@ fn scans_do_not_allocate_per_record() {
 #[ignore = "profiles an optimized build"]
 fn classes_of_common_text_are_looked_up_without_a_search() {
     for (corpus, query) in [("mixed", "main"), ("cjk", "日本"), ("cjk", "'検索")] {
-        scan(corpus, query, None).spends_at_most(0.02, "search_category");
+        scan(corpus, query, None)
+            .spends_at_most(0.02, "search_category|unicode_category|interval_entry");
     }
 }
 

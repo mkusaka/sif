@@ -14,7 +14,7 @@ use crate::{
     indexbyte2::{index_byte_two, last_index_byte_two},
     kernels::{
         best_v2_single,
-        class::{new_scheme, rune_fuzzy_index, scorer_class},
+        class::{new_scheme, rune_fuzzy_index},
         fill_v2_matrix, scan_v2, scan_v2_two,
         scans::{
             aligned_score, equal_scored, exact_scored, fold_char, folded_subsequence, fuzzy_index,
@@ -23,7 +23,7 @@ use crate::{
         score_split, v2_allowed,
     },
     normalize::normalize_rune,
-    unicode::{category, to_lower, to_upper},
+    unicode::{category, scorer_class, to_lower, to_upper},
 };
 
 pub(crate) use crate::kernels::scans::CharClass;
@@ -42,7 +42,7 @@ impl Scheme {
 
     #[inline]
     fn class(&self, c: char) -> CharClass {
-        scorer_class(self, crate::unicode::CLASSES, c)
+        scorer_class(self, c)
     }
 
     #[inline]
