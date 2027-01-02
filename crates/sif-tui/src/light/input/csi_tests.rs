@@ -178,6 +178,54 @@ fn csi_end() {
 }
 
 #[test]
+fn mouse_reports_cell_and_modifiers_without_treating_drag_as_a_press() {
+    let (_, mut input, _) = super::super::tests::terminal(true, true);
+    for (frame, down, left, scroll, modifiers, press) in [
+        ("\x1b[<0;5;3M", true, true, 0, false, true),
+        ("\x1b[<0;5;3m", false, true, 0, false, false),
+        ("\x1b[<32;5;3M", true, true, 0, false, false),
+        ("\x1b[<92;5;3M", false, false, 1, true, false),
+    ] {
+        // A buffered Escape key must not become part of the mouse report.
+        input.buffer = [b"x\x1b", frame.as_bytes()].concat();
+        input.start = 1;
+        input.prev_down = None;
+        let (event, consumed) = input.esc_sequence();
+        assert_eq!(event.event_type, Mouse);
+        assert_eq!(consumed, frame.len());
+        assert_eq!(input.start, 2);
+        let mouse = event.mouse_event.unwrap();
+        assert_eq!((mouse.x, mouse.y), (4, 2));
+        assert_eq!((mouse.down, mouse.left, mouse.s), (down, left, scroll));
+        assert_eq!(
+            (mouse.ctrl, mouse.alt, mouse.shift),
+            (modifiers, modifiers, modifiers)
+        );
+        // Only an actual press may restart the double-click interval.
+        assert_eq!(input.prev_down.is_some(), press);
+    }
+}
+
+#[test]
+fn two_clicks_on_the_same_cell_only_double_click_within_the_interval() {
+    let (_, mut input, _) = super::super::tests::terminal(true, true);
+    let now = Instant::now();
+    for (timestamp, double) in [
+        (now.checked_sub(DOUBLE_CLICK_DURATION).unwrap(), false),
+        // A future timestamp keeps elapsed() at zero, even if the test is preempted.
+        (now + Duration::from_secs(60), true),
+    ] {
+        input.prev_down = Some(timestamp);
+        input.previous_click = Some((4, 2));
+        input.last_click = Some((4, 2));
+        input.buffer = b"\x1b[<0;5;3m".to_vec();
+        input.start = 0;
+        let (event, _) = input.esc_sequence();
+        assert_eq!(event.mouse_event.unwrap().double, double);
+    }
+}
+
+#[test]
 fn key_after_sequence() {
     let (_, mut input, _) = super::super::tests::terminal(false, true);
     for (sequence, mouse, want, size) in [
