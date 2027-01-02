@@ -192,6 +192,12 @@ impl ItemBuilder {
 mod tests;
 
 fn output_item(item: &Item, opts: &OutputOptions, printer: &mut Printer) {
+    if item.orig_text.is_none()
+        && opts.accept.is_none()
+        && let Some(runes) = item.text.runes()
+    {
+        return printer.print_runes(runes);
+    }
     // Go keeps the raw input only for --with-nth; otherwise it encodes the
     // decoded search text, including one replacement character per bad byte.
     let original = if item.orig_text.is_some() {

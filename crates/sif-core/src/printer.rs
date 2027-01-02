@@ -63,6 +63,26 @@ impl Printer {
         }
     }
 
+    /// Print decoded text without building an intermediate string.
+    pub(crate) fn print_runes(&mut self, runes: &[char]) {
+        let Target::Stream {
+            separator, pending, ..
+        } = &mut self.0
+        else {
+            return self.print(runes.iter().collect::<String>().as_bytes());
+        };
+        let mut end = pending.len();
+        pending.resize(end + runes.len() * 4 + 1, *separator);
+        for rune in runes {
+            end += rune.encode_utf8(&mut pending[end..]).len();
+        }
+        pending[end] = *separator;
+        pending.truncate(end + 1);
+        if pending.len() >= CAPACITY {
+            self.flush();
+        }
+    }
+
     /// Write out every record printed so far. Errors are ignored, as in fzf.
     pub fn flush(&mut self) {
         if let Target::Stream { out, pending, .. } = &mut self.0
@@ -112,6 +132,26 @@ mod tests {
         printer.print(b"b\nc");
         drop(printer);
         assert_eq!(*writes.0.lock().unwrap(), [&b"a\0\0"[..], b"b\nc\0"]);
+    }
+
+    #[test]
+    fn decoded_text_is_printed_as_utf8() {
+        let text = "aé界🙂\0z";
+        let runes: Vec<_> = text.chars().collect();
+        let writes = Writes::default();
+        let mut printer = Printer::stream(writes.clone(), b'\n');
+        printer.print_runes(&runes);
+        printer.print_runes(&[]);
+        printer.flush();
+        assert_eq!(
+            writes.0.lock().unwrap()[0],
+            format!("{text}\n\n").as_bytes()
+        );
+        printer.print_runes(&vec!['界'; CAPACITY / 3]);
+        assert_eq!(writes.0.lock().unwrap()[1].len(), CAPACITY / 3 * 3 + 1);
+        let (sender, receiver) = channel();
+        Printer::records(sender).print_runes(&runes);
+        assert_eq!(receiver.try_recv().unwrap(), text.as_bytes());
     }
 
     #[test]
