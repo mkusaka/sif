@@ -84,6 +84,8 @@ jobs:
       - run: cargo +1.101.0 install -j2 --locked cargo-mutants --version 27.1.0
       # Exit code 3 means that some mutants only timed out: the tests noticed them.
       - run: |
+          # A mutant can loop while it appends. Let its test fail before the runner runs out of memory.
+          ulimit -v 6000000
           features=()
           if [[ -n "$MODULE_FEATURES" ]]; then features=(--features "$MODULE_FEATURES"); fi
           cargo +1.101.0 mutants -j2 -p "$CRATE" -f "$MODULE_GLOB" --shard "$SHARD/$SHARDS" "${features[@]}" || [ $? -eq 3 ]
