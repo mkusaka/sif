@@ -553,10 +553,14 @@ impl State {
 
     pub fn wait_feedback(&self) -> bool {
         self.wait.blocked
-            && self
-                .wait
-                .blocked_at
-                .is_some_and(|at| at.elapsed() > PROGRESS_MIN_DURATION)
+            && self.wait.blocked_at.is_some_and(|at| {
+                #[cfg(not(test))]
+                let elapsed = at.elapsed();
+                #[cfg(test)]
+                let elapsed = super::event_loop::list_updates::wait_elapsed_override()
+                    .unwrap_or_else(|| at.elapsed());
+                elapsed > PROGRESS_MIN_DURATION
+            })
     }
 
     pub fn constrain(&mut self) {
@@ -655,6 +659,10 @@ pub(super) fn block_wait(shared: &Shared, state: &mut State, pending: &[Invocati
     let active = Arc::new(AtomicBool::new(true));
     if let Some(previous) = state.wait.feedback.replace(Arc::clone(&active)) {
         previous.store(false, Ordering::Relaxed);
+    }
+    #[cfg(test)]
+    if super::event_loop::list_updates::wait_elapsed_override().is_some() {
+        return;
     }
     let requests = Arc::downgrade(&shared.req_box);
     std::thread::spawn(move || {

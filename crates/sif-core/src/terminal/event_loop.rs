@@ -29,6 +29,9 @@ use super::{
 };
 
 #[cfg(test)]
+#[path = "tests/list_updates.rs"]
+pub(super) mod list_updates;
+#[cfg(test)]
 #[path = "tests/event_loop.rs"]
 mod tests;
 
