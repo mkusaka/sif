@@ -376,3 +376,24 @@ pub fn post_process_options(opts: &mut Options) {
         opts.min_height = min_height.min(i64::from(i32::MAX)) as i32;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spinner_diagnostic_quotes_like_go_strconv() {
+        // The quote helper follows Go's strconv.Quote, even for characters
+        // that cannot reach it through the CLI's first-line spinner option.
+        for (input, expected) in [
+            ("\"\\\n\r\t\x07\x08\x0b\x0c", r#""\"\\\n\r\t\a\b\v\f""#),
+            (
+                "\0\x1f\x7f\u{85}\u{a0}\u{ffff}\u{100000}",
+                r#""\x00\x1f\x7f\u0085\u00a0\uffff\U00100000""#,
+            ),
+            ("e\u{301} 猫 🙂", "\"e\u{301} 猫 🙂\""),
+        ] {
+            assert_eq!(go_quote(input), expected);
+        }
+    }
+}

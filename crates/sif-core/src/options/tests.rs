@@ -954,3 +954,5 @@ fn undelimited_multi_byte_action_arguments() {
     let error = crate::actions::parse_single_action_list("put日本", true).unwrap_err();
     assert_eq!(error, "unknown action: put日本");
 }
+
+mod coverage;

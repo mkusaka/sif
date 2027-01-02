@@ -751,8 +751,8 @@ fn parse_preview_window_impl(
         {
             return Err("preview2 position is determined by the primary preview".into());
         }
+        // TOKEN always captures at least one non-separator byte.
         match token {
-            "" => {}
             "default" => {
                 *inherits_alternative = false;
                 *opts = default_preview_opts(std::mem::take(&mut opts.command));

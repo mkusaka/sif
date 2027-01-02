@@ -174,3 +174,280 @@ fn external_actions_affect_automatic_scheme_selection() {
         assert!(!process_execution(kind), "{}", kind.name());
     }
 }
+
+#[test]
+fn named_key_chords_and_aliases() {
+    use EventType::*;
+    // The spellings in Go parseKeyChords, including aliases.
+    let cases: &[(&[&str], EventType)] = &[
+        (&["up"], Up),
+        (&["down"], Down),
+        (&["left"], Left),
+        (&["right"], Right),
+        (&["enter", "return"], Enter),
+        (&["backspace", "bspace", "bs"], Backspace),
+        (&["ctrl-space"], CtrlSpace),
+        (&["ctrl-^", "ctrl-6"], CtrlCaret),
+        (&["ctrl-/", "ctrl-_"], CtrlSlash),
+        (&["ctrl-\\"], CtrlBackSlash),
+        (&["ctrl-]"], CtrlRightBracket),
+        (&["change"], Change),
+        (&["backward-eof"], BackwardEOF),
+        (&["start"], Start),
+        (&["load"], Load),
+        (&["focus"], Focus),
+        (&["result"], Result),
+        (&["result-final"], ResultFinal),
+        (&["resize"], Resize),
+        (&["one"], One),
+        (&["zero"], Zero),
+        (&["jump"], Jump),
+        (&["jump-cancel"], JumpCancel),
+        (&["click-header"], ClickHeader),
+        (&["click-footer"], ClickFooter),
+        (&["multi"], Multi),
+        (&["alt-bs", "alt-bspace", "alt-backspace"], AltBackspace),
+        (&["ctrl-bs", "ctrl-bspace", "ctrl-backspace"], CtrlBackspace),
+        (
+            &["ctrl-alt-bs", "ctrl-alt-bspace", "ctrl-alt-backspace"],
+            CtrlAltBackspace,
+        ),
+        (&["alt-up"], AltUp),
+        (&["alt-down"], AltDown),
+        (&["alt-left"], AltLeft),
+        (&["alt-right"], AltRight),
+        (&["alt-home"], AltHome),
+        (&["alt-end"], AltEnd),
+        (&["alt-delete"], AltDelete),
+        (&["alt-page-up"], AltPageUp),
+        (&["alt-page-down"], AltPageDown),
+        (&["tab"], Tab),
+        (&["btab", "shift-tab"], ShiftTab),
+        (&["esc"], Esc),
+        (&["delete", "del"], Delete),
+        (&["home"], Home),
+        (&["end"], End),
+        (&["insert"], Insert),
+        (&["pgup", "page-up"], PageUp),
+        (&["pgdn", "page-down"], PageDown),
+        (&["alt-shift-up", "shift-alt-up"], AltShiftUp),
+        (&["alt-shift-down", "shift-alt-down"], AltShiftDown),
+        (&["alt-shift-left", "shift-alt-left"], AltShiftLeft),
+        (&["alt-shift-right", "shift-alt-right"], AltShiftRight),
+        (&["alt-shift-home", "shift-alt-home"], AltShiftHome),
+        (&["alt-shift-end", "shift-alt-end"], AltShiftEnd),
+        (&["alt-shift-delete", "shift-alt-delete"], AltShiftDelete),
+        (&["alt-shift-page-up", "shift-alt-page-up"], AltShiftPageUp),
+        (
+            &["alt-shift-page-down", "shift-alt-page-down"],
+            AltShiftPageDown,
+        ),
+        (&["ctrl-up"], CtrlUp),
+        (&["ctrl-down"], CtrlDown),
+        (&["ctrl-right"], CtrlRight),
+        (&["ctrl-left"], CtrlLeft),
+        (&["ctrl-home"], CtrlHome),
+        (&["ctrl-end"], CtrlEnd),
+        (&["ctrl-delete"], CtrlDelete),
+        (&["ctrl-page-up"], CtrlPageUp),
+        (&["ctrl-page-down"], CtrlPageDown),
+        (&["ctrl-alt-up", "alt-ctrl-up"], CtrlAltUp),
+        (&["ctrl-alt-down", "alt-ctrl-down"], CtrlAltDown),
+        (&["ctrl-alt-right", "alt-ctrl-right"], CtrlAltRight),
+        (&["ctrl-alt-left", "alt-ctrl-left"], CtrlAltLeft),
+        (&["ctrl-alt-home", "alt-ctrl-home"], CtrlAltHome),
+        (&["ctrl-alt-end", "alt-ctrl-end"], CtrlAltEnd),
+        (&["ctrl-alt-delete", "alt-ctrl-delete"], CtrlAltDelete),
+        (&["ctrl-alt-page-up", "alt-ctrl-page-up"], CtrlAltPageUp),
+        (
+            &["ctrl-alt-page-down", "alt-ctrl-page-down"],
+            CtrlAltPageDown,
+        ),
+        (&["ctrl-shift-up", "shift-ctrl-up"], CtrlShiftUp),
+        (&["ctrl-shift-down", "shift-ctrl-down"], CtrlShiftDown),
+        (&["ctrl-shift-right", "shift-ctrl-right"], CtrlShiftRight),
+        (&["ctrl-shift-left", "shift-ctrl-left"], CtrlShiftLeft),
+        (&["ctrl-shift-home", "shift-ctrl-home"], CtrlShiftHome),
+        (&["ctrl-shift-end", "shift-ctrl-end"], CtrlShiftEnd),
+        (&["ctrl-shift-delete", "shift-ctrl-delete"], CtrlShiftDelete),
+        (
+            &["ctrl-shift-page-up", "shift-ctrl-page-up"],
+            CtrlShiftPageUp,
+        ),
+        (
+            &["ctrl-shift-page-down", "shift-ctrl-page-down"],
+            CtrlShiftPageDown,
+        ),
+        (&["ctrl-alt-shift-up"], CtrlAltShiftUp),
+        (&["ctrl-alt-shift-down"], CtrlAltShiftDown),
+        (&["ctrl-alt-shift-right"], CtrlAltShiftRight),
+        (&["ctrl-alt-shift-left"], CtrlAltShiftLeft),
+        (&["ctrl-alt-shift-home"], CtrlAltShiftHome),
+        (&["ctrl-alt-shift-end"], CtrlAltShiftEnd),
+        (&["ctrl-alt-shift-delete"], CtrlAltShiftDelete),
+        (&["ctrl-alt-shift-page-up"], CtrlAltShiftPageUp),
+        (&["ctrl-alt-shift-page-down"], CtrlAltShiftPageDown),
+        (&["shift-up"], ShiftUp),
+        (&["shift-down"], ShiftDown),
+        (&["shift-left"], ShiftLeft),
+        (&["shift-right"], ShiftRight),
+        (&["shift-home"], ShiftHome),
+        (&["shift-end"], ShiftEnd),
+        (&["shift-delete"], ShiftDelete),
+        (&["shift-page-up"], ShiftPageUp),
+        (&["shift-page-down"], ShiftPageDown),
+        (&["left-click"], LeftClick),
+        (&["right-click"], RightClick),
+        (&["shift-left-click"], SLeftClick),
+        (&["shift-right-click"], SRightClick),
+        (&["double-click"], DoubleClick),
+        (&["scroll-up"], ScrollUp),
+        (&["scroll-down"], ScrollDown),
+        (&["shift-scroll-up"], SScrollUp),
+        (&["shift-scroll-down"], SScrollDown),
+        (&["preview2-scroll-up"], Preview2ScrollUp),
+        (&["preview2-scroll-down"], Preview2ScrollDown),
+        (&["preview-scroll-up"], PreviewScrollUp),
+        (&["preview-scroll-down"], PreviewScrollDown),
+        (&["f10"], F10),
+        (&["f11"], F11),
+        (&["f12"], F12),
+    ];
+    let check = |name: &str, event: BindingEvent| {
+        assert_eq!(
+            parse_key_chords(name, "missing").unwrap(),
+            (KeyChords::from([(event, name.into())]), vec![event]),
+            "{name}"
+        );
+    };
+    for &(names, event) in cases {
+        for name in names {
+            check(name, event.into());
+        }
+    }
+    for (letter, event) in ('a'..='z').zip([
+        CtrlA,
+        CtrlB,
+        CtrlC,
+        CtrlD,
+        CtrlE,
+        CtrlF,
+        CtrlG,
+        CtrlBackspace,
+        Tab,
+        CtrlJ,
+        CtrlK,
+        CtrlL,
+        Enter,
+        CtrlN,
+        CtrlO,
+        CtrlP,
+        CtrlQ,
+        CtrlR,
+        CtrlS,
+        CtrlT,
+        CtrlU,
+        CtrlV,
+        CtrlW,
+        CtrlX,
+        CtrlY,
+        CtrlZ,
+    ]) {
+        check(&format!("ctrl-{letter}"), event.into());
+        check(
+            &format!("ctrl-alt-{letter}"),
+            if letter == 'h' {
+                CtrlAltBackspace.into()
+            } else {
+                ctrl_alt_key(letter).into()
+            },
+        );
+    }
+    for (n, event) in (1..=12).zip([F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12]) {
+        check(&format!("f{n}"), event.into());
+    }
+    for (name, event) in [
+        ("space", key(' ')),
+        ("alt-space", alt_key(' ')),
+        ("alt-enter", ctrl_alt_key('m')),
+        ("alt-return", ctrl_alt_key('m')),
+        ("alt-,", alt_key(',')),
+        (",", key(',')),
+        ("β", key('β')),
+        ("Alt-β", alt_key('β')),
+        ("Z", key('Z')),
+    ] {
+        check(name, event.into());
+    }
+    assert_eq!(
+        parse_key_chords(",,a,,b,", "missing").unwrap().1,
+        [key('a').into(), key('b').into(), key(',').into()]
+    );
+    for (name, error) in [
+        ("", "missing"),
+        ("Alt-ab", "unsupported key: Alt-ab"),
+        ("Every(1", "unsupported key: Every(1"),
+    ] {
+        assert_eq!(parse_key_chords(name, "missing").unwrap_err(), error);
+    }
+}
+
+#[test]
+fn rebinding_and_delimited_actions() {
+    let mut map = Keymap::from([(key(',').into(), vec![Action::new(Down)])]);
+    for (open, close) in [
+        ('(', ')'),
+        ('{', '}'),
+        ('[', ']'),
+        ('<', '>'),
+        ('~', '~'),
+        ('!', '!'),
+        ('@', '@'),
+        ('#', '#'),
+        ('$', '$'),
+        ('%', '%'),
+        ('^', '^'),
+        ('&', '&'),
+        ('*', '*'),
+        (';', ';'),
+        ('/', '/'),
+        ('|', '|'),
+    ] {
+        let binding = format!(",:+execute{open}a+b,c{close}+accept");
+        parse_keymap(&mut map, &binding).unwrap();
+        assert_eq!(
+            map,
+            Keymap::from([(
+                key(',').into(),
+                vec![
+                    Action::new(Down),
+                    Action {
+                        a: "a+b,c".into(),
+                        ..Action::new(Execute)
+                    },
+                    Action::new(Accept),
+                ]
+            )]),
+            "{binding}"
+        );
+        parse_keymap(&mut map, ",:down").unwrap();
+    }
+    for (binding, error) in [
+        ("f1:unbind()", "unbind target required"),
+        ("f1:rebind(no-such-key)", "unsupported key: no-such-key"),
+        ("f1:toggle-bind()", "toggle-bind target required"),
+        ("f1:accept++abort", "unknown action: "),
+    ] {
+        assert_eq!(parse_keymap(&mut map, binding).unwrap_err(), error);
+    }
+    parse_toggle_sort(&mut map, "f2").unwrap();
+    assert_eq!(map[&EventType::F2.into()], [Action::new(ToggleSort)]);
+    assert_eq!(
+        parse_toggle_sort(&mut map, "f1,f2").unwrap_err(),
+        "multiple keys specified"
+    );
+    assert_eq!(
+        default_keymap()[&EventType::CtrlZ.into()],
+        [Action::new(SigStop)]
+    );
+}

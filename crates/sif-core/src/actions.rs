@@ -557,9 +557,8 @@ pub fn default_keymap() -> Keymap {
     ] {
         keymap.insert(event.into(), to_actions(&[action]));
     }
-    if !cfg!(windows) {
-        keymap.insert(EventType::CtrlZ.into(), to_actions(&[SigStop]));
-    }
+    #[cfg(not(windows))]
+    keymap.insert(EventType::CtrlZ.into(), to_actions(&[SigStop]));
     for (key, action) in [
         ('/', ToggleWrapWord),
         ('z', ToggleZoom),
