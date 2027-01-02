@@ -162,6 +162,30 @@ fn query_delete_actions_respect_the_cursor_and_eof() {
 }
 
 #[test]
+fn backward_eof_fires_only_when_the_query_was_empty_before_the_edit() {
+    for action in [
+        "backward-delete-char",
+        "unix-line-discard",
+        "unix-word-rubout",
+    ] {
+        for (query, expected) in [("é", ""), ("", "eof")] {
+            let terminal = terminal(Keymap::from([
+                (key('x').into(), actions(action)),
+                (EventType::BackwardEOF.into(), actions("put(eof)")),
+            ]));
+            let (permit, _) = mpsc::sync_channel(1);
+            let mut loop_ = EventLoop::new(&terminal.0, take_inbox(&terminal), permit);
+            loop_.locked.relock();
+            loop_.locked.input.text = query.chars().collect();
+            loop_.locked.input.cx = query.chars().count();
+            assert!(loop_.prepare_batch(LoopEvent::Key(key('x'))));
+            assert!(loop_.process_iteration());
+            assert_eq!(input(&loop_), expected, "{action}, {query:?}");
+        }
+    }
+}
+
+#[test]
 fn query_word_motions_and_kills_follow_fzf_boundaries() {
     // Punctuation separates words, camel-case also separates subwords, and
     // Unix word rubout treats the entire nonblank stretch as one word.
@@ -198,6 +222,18 @@ fn query_word_motions_and_kills_follow_fzf_boundaries() {
             "kill-subword+end-of-line+kill-word+yank",
             "Cat.dog tailéa",
             14,
+        ),
+        (
+            0,
+            "kill-subword+unix-line-discard+yank",
+            "éaCat.dog tail",
+            2,
+        ),
+        (
+            0,
+            "forward-char+forward-char+backward-char+put(|)",
+            "é|aCat.dog tail",
+            2,
         ),
     ] {
         let terminal = terminal(Keymap::new());
@@ -364,6 +400,62 @@ fn exit_status_and_stdout_distinguish_accept_from_print_query() {
             records.iter().map(|s| s.as_bytes()).collect::<Vec<_>>(),
             "{binding}"
         );
+    }
+}
+
+#[test]
+fn history_replays_edits_in_the_session_without_overwriting_saved_queries() {
+    use crate::{functions::TestDir, history::History};
+
+    let dir = TestDir::new();
+    let path = dir.0.join("history");
+    std::fs::write(&path, b"first\nsecond\n").unwrap();
+    let terminal = super::super::test_terminal(Options {
+        history: Some(History::new(&path, 10).unwrap()),
+        ..Options::default()
+    });
+    publish(&terminal, Revision::default(), true, &[b"replacement"]);
+    let (permit, _) = mpsc::sync_channel(1);
+    let mut loop_ = EventLoop::new(&terminal.0, take_inbox(&terminal), permit);
+    loop_.locked.relock();
+    for (binding, expected) in [
+        ("replace-query+put(!)", "replacement!"),
+        ("prev-history", "second"),
+        ("put(?)+prev-history", "first"),
+        ("next-history", "second?"),
+        ("next-history", "replacement!"),
+        ("clear-query", ""),
+    ] {
+        invoke(&mut loop_, binding);
+        assert_eq!(input(&loop_), expected, "{binding}");
+        assert_eq!(loop_.locked.input.cx, expected.len(), "{binding}");
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), b"first\nsecond\n");
+}
+
+#[test]
+fn only_successful_finishes_and_become_write_the_query_to_history() {
+    use crate::{functions::TestDir, history::History};
+
+    let dir = TestDir::new();
+    let path = dir.0.join("history");
+    for (request, code, expected) in [
+        (Req::Close, EXIT_NO_MATCH, "saved\nquery\n"),
+        (Req::PrintQuery, EXIT_OK, "saved\nquery\n"),
+        (Req::Become, EXIT_BECOME, "saved\nquery\n"),
+        (Req::Quit, EXIT_INTERRUPT, "saved\n"),
+        (Req::Fatal, EXIT_ERROR, "saved\n"),
+    ] {
+        std::fs::write(&path, b"saved\n").unwrap();
+        let terminal = super::super::test_terminal(Options {
+            history: Some(History::new(&path, 10).unwrap()),
+            ..Options::default()
+        });
+        let mut locked = LockedState::lock(&terminal.0, true);
+        locked.input.text = "query".chars().collect();
+        locked.input.cx = 5;
+        assert_eq!(locked.render_exit(request), code);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
     }
 }
 

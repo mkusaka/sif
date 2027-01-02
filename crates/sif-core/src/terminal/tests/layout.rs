@@ -317,7 +317,7 @@ fn preview_content_reserves_the_border_and_optional_scrollbar() {
 
 #[test]
 fn separate_sections_align_with_the_list_and_leave_room_for_their_frames() {
-    for (outer, list, header, input_left, header_inset) in [
+    for (outer, list, header_shape, input_left, header_inset) in [
         (
             BorderShape::Rounded,
             BorderShape::Top,
@@ -343,7 +343,7 @@ fn separate_sections_align_with_the_list_and_leave_room_for_their_frames() {
         let mut opts = Options {
             border_shape: outer,
             list_border_shape: list,
-            header_border_shape: header,
+            header_border_shape: header_shape,
             header: vec!["heading".into()],
             ..minimal_opts()
         };
@@ -358,6 +358,10 @@ fn separate_sections_align_with_the_list_and_leave_room_for_their_frames() {
             state.renderer.max_x() - i32::from(outer == BorderShape::Rounded),
         );
         assert_eq!(input.left() - frame.left(), input_left);
+        assert_eq!(
+            header.left() - frame.left(),
+            if header_shape.has_left() { 2 } else { 0 }
+        );
         assert_eq!(header.width(), frame.width() - header_inset);
         assert_eq!(header.height(), 1);
     }

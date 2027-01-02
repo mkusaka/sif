@@ -23,6 +23,8 @@ fn bulk_run_reselection_appends_in_both_orders_across_index_wrap() {
         let merger = pass(i32::MAX - 65, tac, 1);
         let mut selections = Selections::default();
         let count = merger.len() - 1; // finite --multi
+        assert!(!selections.set_run(&merger, 2, 1));
+        assert!(selections.is_empty());
         assert!(selections.set_run(&merger, count, 1));
         assert!(!selections.clear_full_run(&merger));
         assert_eq!(selections.len(), count);
@@ -98,8 +100,10 @@ fn bulk_run_releases_expired_snapshot_and_keeps_original_order() {
             .map(|(order, item)| (order, item.index())),
         Some((101, 128))
     );
-    selections.retain(|index| (5..=8).contains(&index));
+    selections.retain(|index| index < 65);
+    assert_eq!(selections.len(), 65);
     assert!(owner.upgrade().is_none());
+    selections.retain(|index| (5..=8).contains(&index));
     let mut retained: Vec<_> = selections
         .unordered()
         .map(|(order, item)| (order, item.index()))
