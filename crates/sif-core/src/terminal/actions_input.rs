@@ -34,10 +34,6 @@ pub(super) fn find_first_match(pattern: &str, text: &str) -> Option<usize> {
     rx.find(text).map(|m| text[..m.start()].chars().count())
 }
 
-pub(super) fn copy_slice<T: Copy>(slice: &[T]) -> Vec<T> {
-    slice.to_vec()
-}
-
 impl EventLoop<'_> {
     /// Query/cursor edits, kill/yank, history and bracketed paste.
     pub fn do_input_action(&mut self, action: &Action) -> bool {
