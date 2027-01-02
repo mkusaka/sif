@@ -1,15 +1,13 @@
 // Generated from Go's Unicode 15.0.0 tables (https://www.unicode.org/license.html).
 // Inclusive scalar ranges, with the Go category used by the scorer.
-use crate::algo::CharClass;
+use crate::{algo::CharClass, kernels::text::interval_entry};
 use CharClass::{Letter, Lower, Number, Upper};
 
 pub(crate) fn category(c: char) -> Option<CharClass> {
     let cp = c as u32;
-    let i = CLASSES
-        .partition_point(|&(lo, _, _, _)| lo <= cp)
-        .checked_sub(1)?;
-    let (lo, hi, class, alternate) = CLASSES[i];
-    (cp <= hi).then(|| if (cp - lo) & 1 == 0 { class } else { alternate })
+    let i = interval_entry(CLASSES, cp)?;
+    let (lo, _, class, alternate) = CLASSES[i];
+    Some(if (cp - lo) & 1 == 0 { class } else { alternate })
 }
 
 pub fn to_lower(c: char) -> char {
@@ -30,16 +28,10 @@ pub(crate) fn to_upper(c: char) -> char {
 
 fn simple_case(c: char, lower: bool) -> char {
     let cp = c as u32;
-    let Some(i) = CASES
-        .partition_point(|&(lo, _, _, _)| lo <= cp)
-        .checked_sub(1)
-    else {
+    let Some(i) = interval_entry(CASES, cp) else {
         return c;
     };
-    let (lo, hi, upper_delta, lower_delta) = CASES[i];
-    if cp > hi {
-        return c;
-    }
+    let (lo, _, upper_delta, lower_delta) = CASES[i];
     let delta = if lower { lower_delta } else { upper_delta };
     let mapped = if delta == 0x110000 {
         // Alternating uppercase/lowercase pairs.
@@ -1049,6 +1041,20 @@ const CLASSES: &[(u32, u32, CharClass, CharClass)] = &[
     (0x30000, 0x3134a, Letter, Letter),
     (0x31350, 0x323af, Letter, Letter),
 ];
+
+// Check the actual compiled tables, not an independently generated copy.
+const fn assert_disjoint<A, B>(table: &[(u32, u32, A, B)]) {
+    let mut i = 0;
+    while i < table.len() {
+        assert!(table[i].0 <= table[i].1);
+        assert!(i == 0 || table[i - 1].1 < table[i].0);
+        i += 1;
+    }
+}
+const _: () = {
+    assert_disjoint(CLASSES);
+    assert_disjoint(CASES);
+};
 
 // Inclusive scalar ranges and deltas for simple uppercase and lowercase.
 const CASES: &[(u32, u32, i32, i32)] = &[

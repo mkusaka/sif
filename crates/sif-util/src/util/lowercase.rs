@@ -184,3 +184,12 @@ pub(super) static RANGES: &[(u32, u32, u32, i32)] = &[
     (0x16e40, 0x16e5f, 1, 32),
     (0x1e900, 0x1e921, 1, 34),
 ];
+
+const _: () = {
+    let mut i = 0;
+    while i < RANGES.len() {
+        assert!(RANGES[i].0 <= RANGES[i].1 && RANGES[i].2 > 0);
+        assert!(i == 0 || RANGES[i - 1].1 < RANGES[i].0);
+        i += 1;
+    }
+};

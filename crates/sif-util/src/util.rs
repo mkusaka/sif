@@ -1,8 +1,8 @@
 mod lowercase;
 
 use crate::{
-    kernels::{self, repeat_division, tab_width},
-    width::{AmbiguousWidth, Cluster, decode, graphemes},
+    kernels::{self, repeat_division, tab_width, width_prefix},
+    width::{AmbiguousWidth, Cluster, decode, graphemes, step},
 };
 
 /// Width with CR and LF each taking one column.
@@ -52,30 +52,28 @@ pub fn runes_width_with(
     let Some(&first) = runes.first() else {
         return (0, None);
     };
-    let mut cluster = Cluster::new(first, ambiguous);
-    let mut start = 0;
-    let mut width = 0;
-    for (end, &ch) in runes.iter().enumerate().skip(1) {
-        if let Some(w) = cluster.push(ch, ambiguous) {
-            width += match &runes[start..end] {
-                ['\t'] => tab_width(width, prefix_width, tabstop),
-                ['\r', '\n'] => 2,
-                ['\r' | '\n'] => 1,
-                _ => w,
+    let initial = Cluster::new(first, ambiguous);
+    let (end, width, overflow) = width_prefix(runes, limit, initial, |text, width, mut cluster| {
+        let mut end = 1;
+        let cells = loop {
+            let Some(&ch) = text.get(end) else {
+                break cluster.width;
             };
-            if width > limit {
-                return (width, Some(start));
+            if let Some(completed) = cluster.push(ch, ambiguous) {
+                break completed;
             }
-            start = end;
-        }
-    }
-    width += match &runes[start..] {
-        ['\t'] => tab_width(width, prefix_width, tabstop),
-        ['\r', '\n'] => 2,
-        ['\r' | '\n'] => 1,
-        _ => cluster.width,
-    };
-    (width, (width > limit).then_some(start))
+            end += 1;
+        };
+        let (current, rest) = text.split_at(end);
+        let w = match current {
+            ['\t'] => tab_width(width, prefix_width, tabstop),
+            ['\r', '\n'] => 2,
+            ['\r' | '\n'] => 1,
+            _ => cells,
+        };
+        Some((rest, w, cluster))
+    });
+    (overflow.unwrap_or(width), overflow.map(|_| end))
 }
 
 /// Like [`runes_width`], but on UTF-8 bytes. Invalid UTF-8 counts as one
@@ -96,20 +94,21 @@ pub fn strings_width_with(
     limit: i32,
     ambiguous: AmbiguousWidth,
 ) -> (i32, Option<usize>) {
-    let mut width = 0;
-    let mut idx = 0;
-    for (cluster, w) in graphemes(input.as_ref(), ambiguous) {
-        width += if cluster == b"\t" {
+    let input = input.as_ref();
+    let (end, width, overflow) = width_prefix(input, limit, (), |text, width, ()| {
+        let (cluster, rest, w) = step(text, ambiguous)?;
+        let w = if cluster == b"\t" {
             tab_width(width, prefix_width, tabstop)
         } else {
             newline_width(cluster, w)
         };
-        if width > limit {
-            return (width, Some(idx));
-        }
-        idx += scalars(cluster).count();
+        Some((rest, w, ()))
+    });
+    if let Some(w) = overflow {
+        (w, Some(kernels::decoded_count(&input[..end])))
+    } else {
+        (width, None)
     }
-    (width, None)
 }
 
 fn scalars(mut input: &[u8]) -> impl Iterator<Item = char> + '_ {
@@ -134,16 +133,10 @@ pub fn truncate_with(
     ambiguous: AmbiguousWidth,
 ) -> (Vec<char>, i32) {
     let input = input.as_ref();
-    let mut width = 0;
-    let mut end = 0;
-    for (cluster, w) in graphemes(input, ambiguous) {
-        let w = newline_width(cluster, w);
-        if width + w > limit {
-            break;
-        }
-        width += w;
-        end += cluster.len();
-    }
+    let (end, width, _) = width_prefix(input, limit, (), |text, _, ()| {
+        let (cluster, rest, w) = step(text, ambiguous)?;
+        Some((rest, newline_width(cluster, w), ()))
+    });
     (scalars(&input[..end]).collect(), width)
 }
 
@@ -248,15 +241,8 @@ pub fn repeat_to_fill_with(
 }
 
 pub fn to_kebab_case(input: &str) -> String {
-    let mut output = String::with_capacity(input.len());
-    for (index, ch) in input.char_indices() {
-        if index > 0 && ch.is_ascii_uppercase() {
-            output.push('-');
-        }
-        // Go uses simple lowercase, not contextual or multi-scalar mapping.
-        output.push(simple_lowercase(ch));
-    }
-    output
+    // Go uses simple lowercase, not contextual or multi-scalar mapping.
+    kernels::kebab_case(input, simple_lowercase)
 }
 
 fn simple_lowercase(ch: char) -> char {
@@ -319,18 +305,5 @@ fn simple_lowercase_table_matches_go_15() {
 
 /// Compare dotted decimal fields as Go `int`s. Invalid/missing fields are zero.
 pub fn compare_versions(v1: &str, v2: &str) -> i32 {
-    let mut a = v1.split('.');
-    let mut b = v2.split('.');
-    let number = |part: Option<&str>| part.and_then(|s| s.parse::<isize>().ok()).unwrap_or(0);
-    loop {
-        let (x, y) = (a.next(), b.next());
-        if x.is_none() && y.is_none() {
-            return 0;
-        }
-        match number(x).cmp(&number(y)) {
-            std::cmp::Ordering::Less => return -1,
-            std::cmp::Ordering::Greater => return 1,
-            std::cmp::Ordering::Equal => (),
-        }
-    }
+    kernels::compare_version_fields(v1.as_bytes(), v2.as_bytes())
 }

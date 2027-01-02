@@ -2,28 +2,26 @@
 
 mod graphic;
 
-use sif_util::width::{AmbiguousWidth, graphemes};
-pub(crate) use sif_util::width::{decode, rune_width};
+pub(crate) use sif_util::width::{decode, rune_width, truncate_bytes as truncate};
 
 pub(crate) fn is_graphic(c: char) -> bool {
-    let c = u32::from(c);
-    let ranges = graphic::GRAPHIC;
-    let i = ranges.partition_point(|&(_, end)| end < c);
-    ranges.get(i).is_some_and(|&(start, _)| start <= c)
+    crate::kernels::graphic_member(graphic::GRAPHIC, u32::from(c))
 }
 
-pub(crate) fn truncate(text: &[u8], limit: i32, ambiguous: AmbiguousWidth) -> (&[u8], i32) {
-    let (mut end, mut width) = (0, 0);
-    for (cluster, w) in graphemes(text, ambiguous) {
-        let w = w + cluster
-            .iter()
-            .filter(|&&b| matches!(b, b'\r' | b'\n'))
-            .count() as i32;
-        if width + w > limit {
-            break;
+#[cfg(test)]
+#[test]
+fn graphic_lookup_includes_endpoints_but_not_gaps() {
+    use crate::kernels::graphic_member;
+    let ranges = graphic::GRAPHIC;
+    assert!(!graphic_member(&[], 0));
+    for (i, &(lo, hi)) in ranges.iter().enumerate() {
+        assert!(graphic_member(ranges, lo));
+        assert!(graphic_member(ranges, hi));
+        if i == 0 && lo > 0 || i > 0 && ranges[i - 1].1 + 1 < lo {
+            assert!(!graphic_member(ranges, lo - 1));
         }
-        width += w;
-        end += cluster.len();
     }
-    (&text[..end], width)
+    assert!(!graphic_member(ranges, u32::MAX));
+    assert!(is_graphic('é'));
+    assert!(!is_graphic('\n'));
 }

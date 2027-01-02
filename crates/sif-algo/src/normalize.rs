@@ -2,6 +2,8 @@
 
 use sif_util::chars::may_fold_to_ascii;
 
+use crate::kernels::text::normalize_at;
+
 pub fn normalize_rune(r: char) -> char {
     // Every key maps to ASCII and is marked by the inexpensive fold bitmap.
     if !may_fold_to_ascii(r) {
@@ -11,14 +13,7 @@ pub fn normalize_rune(r: char) -> char {
 }
 
 pub(crate) fn normalize_unchecked(r: char) -> char {
-    let cp = r as u32;
-    let page = PAGES[(cp >> 8).min(256) as usize];
-    let normalized = DATA[page as usize][(cp & 255) as usize];
-    if normalized == 0 {
-        r
-    } else {
-        char::from(normalized)
-    }
+    normalize_at(&PAGES, &DATA, r)
 }
 
 pub fn normalize_runes(runes: &[char]) -> Vec<char> {
@@ -598,4 +593,18 @@ static DATA: [[u8; 256]; 10] = {
     data[9][0x5e] = b'~';
     data[9][0x61] = b'.';
     data
+};
+
+const _: () = {
+    assert!(PAGES[256] == 0);
+    let mut page = 0;
+    while page < PAGES.len() {
+        assert!((PAGES[page] as usize) < DATA.len());
+        page += 1;
+    }
+    let mut index = 0;
+    while index < DATA[0].len() {
+        assert!(DATA[0][index] == 0);
+        index += 1;
+    }
 };

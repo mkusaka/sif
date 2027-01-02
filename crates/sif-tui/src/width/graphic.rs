@@ -713,3 +713,12 @@ pub(super) const GRAPHIC: &[(u32, u32)] = &[
     (0x31350, 0x323AF),
     (0xE0100, 0xE01EF),
 ];
+
+const _: () = {
+    let mut i = 0;
+    while i < GRAPHIC.len() {
+        assert!(GRAPHIC[i].0 <= GRAPHIC[i].1);
+        assert!(i == 0 || GRAPHIC[i - 1].1 < GRAPHIC[i].0);
+        i += 1;
+    }
+};

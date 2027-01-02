@@ -52,6 +52,19 @@ macro_rules! verified_kernel {
             $body
         }
     };
+    ($(#[$attr:meta])* fn $name:ident<$($param:ident),+>
+        ($($arg:ident: $ty:ty),*) -> [$out:ident: $ret:ty]
+        $(ghost [$($witness:ident: $witness_ty:ty),+])?
+        requires [$($pre:tt)*] ensures [$($post:tt)*] $body:block) => {
+        use vstd::prelude::*;
+        vstd::prelude::verus! {
+            $(#[$attr])*
+            pub(crate) fn $name<$($param),+>($($arg: $ty),* $(, $(Ghost($witness): Ghost<$witness_ty>),+)?) -> ($out: $ret)
+                requires $($pre)*
+                ensures $($post)*
+            $body
+        }
+    };
     // Contracts about products and quotients of variables.
     ($(#[$attr:meta])* fn $name:ident($($arg:ident: $ty:ty),*) -> [$out:ident: $ret:ty]
         $(ghost [$witness:ident: $witness_ty:ty])?
@@ -76,6 +89,14 @@ macro_rules! kernel_while {
     ([true] invariant [$($invariant:tt)*] decreases [$($decreases:tt)*] $body:block) => {
         vstd::prelude::verus_exec_expr! {
             loop invariant $($invariant)* decreases $($decreases)* $body
+        }
+    };
+    ([loop] invariant [$($invariant:tt)*] decreases [$($decreases:tt)*] $body:block) => {
+        vstd::prelude::verus_exec_expr! {
+            loop
+                invariant $($invariant)*
+                decreases $($decreases)*
+            $body
         }
     };
     ([$cond:expr] invariant [$($invariant:tt)*] decreases [$($decreases:tt)*] $body:block) => {
@@ -136,6 +157,21 @@ macro_rules! v2_closure {
     };
 }
 
+macro_rules! kernel_with_snapshot {
+    ($name:ident = [$($expr:tt)*] $body:block) => {
+        vstd::prelude::verus_exec_expr! {{
+            let ghost $name = $($expr)*;
+            $body
+        }}
+    };
+    ([$name:ident] = [$($expr:tt)*] $body:block) => {
+        vstd::prelude::verus_exec_expr! {{
+            let ghost mut $name = $($expr)*;
+            $body
+        }}
+    };
+}
+
 mod lemmas_algo;
 mod lemmas_pv2;
 #[path = "../crates/sif-algo/src/v2_bodies.rs"]
@@ -191,9 +227,15 @@ macro_rules! pterm_sink {
 mod screen;
 #[path = "../crates/sif-tui/src/input_bodies.rs"]
 mod input;
+mod lemmas_ptext;
 
 #[path = "../crates/sif-util/src/kernel_bodies.rs"]
 mod text;
+use text::{continuation_bits, trimmed_len};
+#[path = "../crates/sif-util/src/text_bodies.rs"]
+mod text_loops;
+#[path = "../crates/sif-algo/src/table_bodies.rs"]
+mod text_search;
 #[path = "../crates/sif-algo/src/kernel_bodies.rs"]
 mod matching;
 #[path = "../crates/sif-core/src/kernel_bodies.rs"]

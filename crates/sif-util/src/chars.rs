@@ -10,7 +10,10 @@ use std::sync::{
 };
 
 use crate::kernels::{
-    continuation_bits, raw_span_end, shared_trim_end, trim_right_end, trimmed_len,
+    FOLD, KNOWN, bitmap_contains, byte_offset, cache_trim, copy_byte_runes, copy_char_runes,
+    count_runes, discard_trim, leading_bytes, leading_runes, num_byte_lines, num_rune_lines,
+    raw_span_end, shared_trim_end, split_lines, suffix_bytes, suffix_runes, trailing_bytes,
+    trailing_runes, trim_right_end, trimmed_bytes, trimmed_runes, width_prefix, wrap_lines,
 };
 
 #[derive(Clone, Debug)]
@@ -154,9 +157,6 @@ pub struct Chars {
     pub index: i32,
 }
 
-const FOLD: u32 = 1 << 31;
-const KNOWN: u32 = 1 << 16;
-
 impl Default for Chars {
     fn default() -> Self {
         to_chars([])
@@ -210,23 +210,7 @@ static FOLDABLE: [u8; FOLD_BYTES] = {
 };
 
 pub fn may_fold_to_ascii(r: char) -> bool {
-    let i = (r as u32).wrapping_sub(FOLD_LO) as usize;
-    FOLDABLE
-        .get(i >> 3)
-        .is_some_and(|b| b & (1 << (i & 7)) != 0)
-}
-
-fn count_runes(bytes: &[u8]) -> usize {
-    let (chunks, remainder) = bytes.as_chunks::<8>();
-    let count: usize = chunks
-        .iter()
-        .map(|&chunk| {
-            let word = u64::from_ne_bytes(chunk);
-            // Count the bytes that are not continuation bytes. Invalid UTF-8 can undercount.
-            8 - continuation_bits(word).count_ones() as usize
-        })
-        .sum();
-    count + remainder.iter().filter(|&&b| b & 0xc0 != 0x80).count()
+    bitmap_contains(&FOLDABLE, FOLD_LO, r as u32)
 }
 
 pub fn to_chars(bytes: impl AsRef<[u8]>) -> Chars {
@@ -313,7 +297,7 @@ impl Chars {
     pub fn uncached_copy(&self) -> Self {
         Self {
             text: self.text.clone(),
-            metadata: AtomicU32::new(self.metadata.load(Relaxed) & FOLD),
+            metadata: AtomicU32::new(discard_trim(self.metadata.load(Relaxed))),
             index: self.index,
         }
     }
@@ -394,25 +378,11 @@ impl Chars {
     }
 
     pub fn num_lines(&self, at_most: usize) -> (usize, bool) {
-        let mut lines = 1;
         if let Some(bytes) = self.bytes() {
-            for &b in bytes {
-                if b == b'\n' {
-                    lines += 1;
-                    if lines > at_most {
-                        return (at_most, true);
-                    }
-                }
-            }
-        } else if let Some(runes) = self.runes() {
-            for &r in runes {
-                lines += usize::from(r == '\n');
-                if lines > at_most {
-                    return (at_most, true);
-                }
-            }
+            num_byte_lines(bytes, at_most)
+        } else {
+            num_rune_lines(self.runes().unwrap(), at_most)
         }
-        (lines, false)
     }
 
     pub fn trim_length(&self) -> u16 {
@@ -420,32 +390,30 @@ impl Chars {
         if cached & KNOWN != 0 {
             return cached as u16;
         }
-        let len = self.len();
-        let trailing = self.trailing_whitespaces();
-        // If a non-space exists, the two whitespace runs cannot overlap.
-        let leading = if len == trailing {
-            0
+        let trim = if let Some(bytes) = self.bytes() {
+            trimmed_bytes(bytes)
         } else {
-            self.leading_whitespaces()
+            trimmed_runes(self.runes().unwrap())
         };
-        let trim = trimmed_len(len, leading, trailing).min(u16::MAX.into()) as u16;
         // Readers can race to compute the same value from the immutable text.
-        self.metadata
-            .store(cached | KNOWN | u32::from(trim), Relaxed);
+        self.metadata.store(cache_trim(cached, trim), Relaxed);
         trim
     }
 
     pub fn leading_whitespaces(&self) -> usize {
-        (0..self.len())
-            .take_while(|&i| self.get(i).is_whitespace())
-            .count()
+        if let Some(bytes) = self.bytes() {
+            leading_bytes(bytes)
+        } else {
+            leading_runes(self.runes().unwrap())
+        }
     }
 
     pub fn trailing_whitespaces(&self) -> usize {
-        (0..self.len())
-            .rev()
-            .take_while(|&i| self.get(i).is_whitespace())
-            .count()
+        if let Some(bytes) = self.bytes() {
+            trailing_bytes(bytes)
+        } else {
+            trailing_runes(self.runes().unwrap())
+        }
     }
 
     pub fn trim_trailing_whitespaces(&mut self, max_index: usize) {
@@ -457,12 +425,12 @@ impl Chars {
     }
 
     pub fn trim_suffix(&mut self, suffix: &[char]) {
-        if let Some(start) = self.len().checked_sub(suffix.len())
-            && suffix
-                .iter()
-                .enumerate()
-                .all(|(i, &c)| self.get(start + i) == c)
-        {
+        let start = if let Some(bytes) = self.bytes() {
+            suffix_bytes(bytes, suffix)
+        } else {
+            suffix_runes(self.runes().unwrap(), suffix)
+        };
+        if let Some(start) = start {
             self.slice_right(start);
         }
     }
@@ -482,7 +450,8 @@ impl Chars {
                 invalid.bytes = invalid.bytes[..byte_offset(&invalid.bytes, end)].into();
             }
         }
-        *self.metadata.get_mut() &= FOLD;
+        let metadata = self.metadata.get_mut();
+        *metadata = discard_trim(*metadata);
     }
 
     /// Borrow ASCII, otherwise encode the displayed runes as UTF-8.
@@ -522,14 +491,9 @@ impl Chars {
 
     pub fn copy_runes(&self, dest: &mut [char], from: usize) {
         if let Some(bytes) = self.bytes() {
-            let source = &bytes[from..][..dest.len()];
-            for (dest, &b) in dest.iter_mut().zip(source) {
-                *dest = char::from(b);
-            }
+            copy_byte_runes(bytes, dest, from);
         } else if let Some(runes) = self.runes() {
-            let source = &runes[from..];
-            let n = source.len().min(dest.len());
-            dest[..n].copy_from_slice(&source[..n]);
+            copy_char_runes(runes, dest, from);
         }
     }
 
@@ -586,57 +550,24 @@ impl Chars {
             return (vec![self.to_runes().into_owned()], false);
         }
         let text = self.to_runes();
-        let mut lines = Vec::new();
-        let mut overflow = false;
-        if multi_line {
-            let mut start = 0;
-            for (i, &c) in text.iter().enumerate() {
-                if c == '\n' {
-                    lines.push(&text[start..=i]);
-                    start = i + 1;
-                    if lines.len() >= max_lines {
-                        break;
-                    }
-                }
-            }
-            if lines.len() >= max_lines {
-                overflow = true;
-            } else {
-                lines.push(&text[start..]);
-            }
+        let (lines, overflow) = if multi_line {
+            split_lines(&text, max_lines)
         } else {
-            lines.push(&text[..]);
-        }
+            (vec![&text[..]], false)
+        };
         if wrap_cols == 0 {
             return (lines.into_iter().map(<[char]>::to_vec).collect(), overflow);
         }
 
-        let mut wrapped = Vec::new();
-        for mut line in lines {
-            let content_len = line.len() - usize::from(line.ends_with(&['\n']));
-            let mut content = &line[..content_len];
-            let mut cols = wrap_cols;
-            loop {
-                if wrapped.len() >= max_lines {
-                    return (wrapped, true);
-                }
-                let Some(i) = width_overflow(content, tabstop, cols) else {
-                    wrapped.push(line.to_vec());
-                    break;
-                };
-                let mut end = i.max(1);
-                if wrap_word
-                    && let Some(i) = content[..end].iter().rposition(|&c| c == ' ' || c == '\t')
-                {
-                    end = i + 1;
-                }
-                wrapped.push(line[..end].to_vec());
-                line = &line[end..];
-                content = &content[end..];
-                cols = wrap_cols - wrap_sign_width;
-            }
-        }
-        (wrapped, overflow)
+        let (wrapped, clipped) = wrap_lines(
+            &lines,
+            max_lines,
+            wrap_cols,
+            wrap_sign_width,
+            wrap_word,
+            |content, cols| width_overflow(content, tabstop, cols),
+        );
+        (wrapped, overflow || clipped)
     }
 }
 
@@ -653,71 +584,46 @@ impl fmt::Display for Chars {
     }
 }
 
-fn byte_offset(bytes: &[u8], mut count: usize) -> usize {
-    let mut offset = 0;
-    for chunk in bytes.utf8_chunks() {
-        for c in chunk.valid().chars() {
-            if count == 0 {
-                return offset;
-            }
-            offset += c.len_utf8();
-            count -= 1;
-        }
-        let invalid = chunk.invalid().len();
-        if count <= invalid {
-            return offset + count;
-        }
-        count -= invalid;
-        offset += invalid;
-    }
-    offset
-}
-
 fn width_overflow(text: &[char], tabstop: i32, limit: i32) -> Option<usize> {
-    let mut i = 0;
-    let mut width = 0;
-    let mut state = 0;
-    let mut next = text.first().copied().map(grapheme_info);
-    if let Some((prop, _)) = next {
-        state = TRANSITIONS[0][prop] & 15;
-    }
-    while let Some((first_prop, mut cell)) = next {
-        let start = i;
-        let first = text[i];
-        i += 1;
-        while let Some(&c) = text.get(i) {
-            let (prop, w) = grapheme_info(c);
-            let step = TRANSITIONS[state as usize][prop];
-            state = step & 15;
-            next = Some((prop, w));
-            if step & 16 != 0 {
-                break;
-            }
-            if first_prop == PICTOGRAPHIC {
-                match c {
-                    '\u{fe0e}' => cell = 1,
-                    '\u{fe0f}' => cell = 2,
-                    _ => {}
+    let (prop, cells) = grapheme_info(*text.first()?);
+    let initial = (TRANSITIONS[0][prop] & 15, prop, cells);
+    let (end, _, overflow) = width_prefix(
+        text,
+        limit,
+        initial,
+        |text, width, (mut state, first_prop, mut cell)| {
+            let mut i = 1;
+            let mut next = (first_prop, cell);
+            while let Some(&c) = text.get(i) {
+                let (prop, w) = grapheme_info(c);
+                let step = TRANSITIONS[state as usize][prop];
+                state = step & 15;
+                if step & 16 != 0 {
+                    next = (prop, w);
+                    break;
                 }
-            } else if first_prop != REGIONAL && first_prop != HANGUL_L {
-                cell += w;
+                if first_prop == PICTOGRAPHIC {
+                    match c {
+                        '\u{fe0e}' => cell = 1,
+                        '\u{fe0f}' => cell = 2,
+                        _ => {}
+                    }
+                } else if first_prop != REGIONAL && first_prop != HANGUL_L {
+                    cell += w;
+                }
+                cell += i32::from(c == '\r' || c == '\n');
+                i += 1;
             }
-            cell += i32::from(c == '\r' || c == '\n');
-            i += 1;
-        }
-        if i == text.len() {
-            next = None;
-        }
-        width += if first == '\t' {
-            tabstop - width % tabstop
-        } else {
-            cell + i32::from(first == '\r' || first == '\n')
-        };
-        if width > limit {
-            return Some(start);
-        }
-    }
-    None
+            let first = text[0];
+            let advance = if first == '\t' {
+                tabstop - width % tabstop
+            } else {
+                cell + i32::from(first == '\r' || first == '\n')
+            };
+            Some((&text[i..], advance, (state, next.0, next.1)))
+        },
+    );
+    overflow.map(|_| end)
 }
 
 // Grapheme boundaries and cell widths follow the Unicode 15.0 tables and
@@ -1955,6 +1861,15 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn overwide_cluster_wraps_one_scalar_at_a_time_without_losing_any() {
+        let text = "👩\u{200d}🔬";
+        let (lines, clipped) = to_chars(text).lines(false, 10, 1, 0, 8, false);
+        assert!(!clipped);
+        assert_eq!(lines[0], ['👩']);
+        assert_eq!(lines.concat().into_iter().collect::<String>(), text);
     }
 
     #[test]

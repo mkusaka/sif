@@ -1,6 +1,12 @@
 // Keep executable bodies in kernel_bodies.rs. Normal builds discard contracts;
 // verification/main.rs reads the same bodies with a Verus-aware macro.
 macro_rules! verified_kernel {
+    ($(#[$attr:meta])* fn $name:ident<$($param:ident),+>
+        ($($arg:ident: $ty:ty),*) -> [$out:ident: $ret:ty]
+        requires [$($pre:tt)*] ensures [$($post:tt)*] $body:block) => {
+        $(#[$attr])*
+        pub(crate) fn $name<$($param),+>($($arg: $ty),*) -> $ret $body
+    };
     ($(#[$attr:meta])* fn $name:ident generics [$($params:tt)*]
         ($($arg:ident: $ty:ty),*) -> [$out:ident: $ret:ty]
         ghost [$($witness:ident: $witness_ty:ty),+] requires [$($pre:tt)*] ensures [$($post:tt)*] $body:block) => {
@@ -17,6 +23,22 @@ macro_rules! verified_kernel {
 
 macro_rules! verified_constants {
     ($($item:item)*) => { $($item)* };
+}
+
+macro_rules! verified_for {
+    ($pat:pat in $iter:expr, $ghost:ident, invariant [$($inv:tt)*] $body:block) => {
+        for $pat in $iter $body
+    };
+}
+
+macro_rules! kernel_while {
+    ([$cond:expr] invariant [$($invariant:tt)*] decreases [$($decreases:tt)*] $body:block) => {
+        while $cond $body
+    };
+}
+
+macro_rules! kernel_proof {
+    ($($proof:tt)*) => {{}};
 }
 
 #[path = "kernel_bodies.rs"]
@@ -40,20 +62,10 @@ macro_rules! v2_call {
     ($f:ident $(::<$last:tt>)? ($($arg:expr),*), [$($ghost:tt)*]) => { $f $(::<$last>)? ($($arg),*) };
 }
 
-macro_rules! kernel_while {
-    ([$cond:expr] invariant [$($invariant:tt)*] decreases [$($decreases:tt)*] $body:block) => {
-        while $cond $body
-    };
-}
-
 macro_rules! scan_while {
     ([$cond:expr] invariant [$($inv:tt)*] ensures [$($post:tt)*] decreases [$($dec:tt)*] $body:block) => {
         while $cond $body
     };
-}
-
-macro_rules! kernel_proof {
-    ($($proof:tt)*) => {{}};
 }
 
 macro_rules! scan_imports {
@@ -68,12 +80,6 @@ macro_rules! scan_imports {
 macro_rules! scan_snapshot {
     ([$name:ident = $($expr:tt)*] $body:block) => {
         $body
-    };
-}
-
-macro_rules! verified_for {
-    ($pat:pat in $iter:expr, $ghost:ident, invariant [$($inv:tt)*] $body:block) => {
-        for $pat in $iter $body
     };
 }
 
@@ -99,3 +105,6 @@ macro_rules! v2_closure {
 #[path = "v2_bodies.rs"]
 mod v2;
 pub(crate) use v2::*;
+
+#[path = "table_bodies.rs"]
+pub(crate) mod text;

@@ -23,7 +23,7 @@
 
 mod tables;
 
-use crate::kernels::width_run;
+use crate::kernels::{decode_scalar, width_prefix, width_run};
 
 /// The width assigned to East Asian Ambiguous characters. Set `Wide` for fzf's
 /// `--ambidouble`. Other widths and segmentation do not depend on this choice.
@@ -124,25 +124,9 @@ pub fn rune_width(ch: char, ambiguous: AmbiguousWidth) -> i32 {
 
 /// Decode one scalar, consuming exactly one byte on error (like Go's
 /// `utf8.DecodeRune`). Empty input returns the replacement character and zero.
+#[inline]
 pub fn decode(input: &[u8]) -> (char, usize) {
-    let Some(&first) = input.first() else {
-        return (char::REPLACEMENT_CHARACTER, 0);
-    };
-    let len = match first {
-        0..=0x7f => return (char::from(first), 1),
-        0xc2..=0xdf => 2,
-        0xe0..=0xef => 3,
-        0xf0..=0xf4 => 4,
-        _ => return (char::REPLACEMENT_CHARACTER, 1),
-    };
-    if let Some(prefix) = input.get(..len)
-        && let Some(ch) = std::str::from_utf8(prefix)
-            .ok()
-            .and_then(|s| s.chars().next())
-    {
-        return (ch, len);
-    }
-    (char::REPLACEMENT_CHARACTER, 1)
+    decode_scalar(input)
 }
 
 #[derive(Clone, Copy)]
@@ -271,6 +255,21 @@ pub fn graphemes(input: &[u8], ambiguous: AmbiguousWidth) -> impl Iterator<Item 
         rest = next;
         Some((cluster, width))
     })
+}
+
+/// Return the longest fitting cluster-aligned byte prefix. Each CR or LF
+/// occupies one column, including both bytes in a CRLF cluster.
+#[inline]
+pub fn truncate_bytes(input: &[u8], limit: i32, ambiguous: AmbiguousWidth) -> (&[u8], i32) {
+    let (end, width, _) = width_prefix(input, limit, (), |text, _, ()| {
+        let (cluster, rest, w) = step(text, ambiguous)?;
+        let width = w + cluster
+            .iter()
+            .filter(|&&b| matches!(b, b'\r' | b'\n'))
+            .count() as i32;
+        Some((rest, width, ()))
+    });
+    (&input[..end], width)
 }
 
 /// Raw uniseg width (CR, LF and tab take zero columns).
