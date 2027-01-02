@@ -597,15 +597,34 @@ fn exact_match(
         let fold = |i| query.fold(get(i));
         // A bypassed rune prefilter returns a full-width scope, so we never
         // jump when folding could hide a raw hit.
-        if n >= 64 && offset >= 16 {
-            let head = query.pattern[if query.forward { 0 } else { m - 1 }];
+        let head = || query.pattern[if query.forward { 0 } else { m - 1 }];
+        let find = |runes: &[char], head: char, from| {
+            if head.is_ascii() {
+                index_ascii_rune(runes, query.case_sensitive, head as u8, from)
+            } else {
+                index_rune(runes, head, from)
+            }
+        };
+        let first = offset + usize::from(query.forward && offset != 0);
+        let seek = n >= 64
+            && offset >= 16
+            && (first / 2 >= n - first || {
+                let lo = first + 1;
+                let hi = (lo + 8).min(n);
+                let sample = if query.forward {
+                    &runes[lo..hi]
+                } else {
+                    &runes[n - hi..n - lo]
+                };
+                find(sample, head(), 0).is_none()
+            });
+        if seek {
+            let head = head();
             exact_match_by(scheme, query, n, boundary, get, fold, |i| {
-                if query.forward {
-                    if head.is_ascii() {
-                        index_ascii_rune(runes, query.case_sensitive, head as u8, i)
-                    } else {
-                        index_rune(runes, head, i)
-                    }
+                if i == 0 {
+                    Some(first)
+                } else if query.forward {
+                    find(runes, head, i)
                 } else {
                     let prefix = &runes[..n - i];
                     let last = if head.is_ascii() {

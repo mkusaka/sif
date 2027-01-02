@@ -18,7 +18,8 @@ QUERIES = {
     'mixed': ("'main", "'cafe", "'カナ", "'日本", "'nomatch"),
     'cjk': COMMON + ("'日本", "'東京", "'京語", "'界界"),
     'long': COMMON + ("'needle", "'nomatch", "'MAIN"),
-    'decoded-long': ("'main", "'日本", "'京語", "'界界", "'aaab"),
+    'decoded-long': COMMON + ("'日本", "'京語", "'界界"),
+    'dense-cjk': ("'漢", "'漢字", '!漢', "'字字字郎"),
     'dense': ("'e", "'ea", '!e', "'aaab"),
     'dense-short': ("'e", "'ea", '!e', "'aaab"),
     'dense-offset': ("'e", "'ea", '!e', "'aaab"),
@@ -40,6 +41,9 @@ def fixture(path, corpus):
             prefix = 'x' * 40 if corpus == 'dense-offset' else ''
             if corpus == 'decoded-long':
                 unit, suffix = '漢a', ' 日本語 main' if i % 3 == 0 else ''
+            elif corpus == 'dense-cjk':
+                prefix = '文' * 40
+                unit, suffix = ('漢', '漢字', '漢世界語', '字')[i % 4], ' 文郎' + '山' * 40
             elif corpus == 'long':
                 unit, suffix = 'a', ' src/MAIN main' if i % 3 == 0 else ''
                 suffix += ' needle' if i % 997 == 0 else ''
