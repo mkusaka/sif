@@ -618,6 +618,40 @@ fn wrap_width_and_scrollbar_follow_window_edges_and_visible_row_heights() {
 }
 
 #[test]
+fn wrapped_scrollbar_can_sample_near_the_end_of_a_billion_rows() {
+    use crate::chunklist::CHUNK_SIZE;
+
+    let term = terminal(&["--no-input", "--read0"]);
+    let total = (1 << 30) + CHUNK_SIZE;
+    let tail = total - CHUNK_SIZE;
+    let chunk = |first: usize| {
+        Arc::new(Chunk::new(
+            (first..first + CHUNK_SIZE)
+                .map(|i| Item::new(b"line 1\nline 2\nline 3", i as i32))
+                .collect(),
+        ))
+    };
+    // Reuse storage for unseen rows. The records in the sampled tail chunk
+    // have their real indexes, and the merger has the full logical length.
+    let mut chunks = vec![chunk(0); tail / CHUNK_SIZE];
+    chunks.push(chunk(tail));
+    let merger = Arc::new(Merger::pass(chunks.into(), false, Revision::default(), 0));
+    term.update_list(
+        MatchResult {
+            merger: Some(Arc::clone(&merger)),
+            pass_merger: Some(merger),
+            ..MatchResult::default()
+        },
+        None,
+    );
+    let mut state = term.0.state.lock().unwrap();
+    list_window(&mut state, 4, 20);
+    state.list.offset = total as i32 - 4;
+    assert_eq!(state.avg_num_lines(), 3);
+    assert_eq!(state.get_scrollbar(), (1, 3));
+}
+
+#[test]
 fn tracking_updates_keep_the_item_and_its_screen_row_when_possible() {
     let rows = &[b"a".as_slice(), b"b", b"c", b"d", b"e", b"f", b"g"];
     for (track, reload, cy, offset, matches, expected) in [
@@ -1049,7 +1083,7 @@ fn wait_feedback_and_tracking_do_not_reveal_a_hidden_cursor_early() {
 }
 
 #[test]
-fn a_second_sync_reload_preserves_pending_ids_without_resurrecting_disabled_selections() {
+fn consecutive_sync_reloads_preserve_pending_ids_but_do_not_save_single_mode_selections() {
     for disable_multi in [false, true] {
         let term = terminal(&["--id-nth=1", "--multi", "--with-nth=1"]);
         let mut loop_ = harness(&term);
