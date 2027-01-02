@@ -1,4 +1,6 @@
-use super::matching::{BONUS_BOUNDARY, V2_MAX_PATTERN, first_match_score, first_row, matrix_index, score_cell};
+use super::matching::{
+    BONUS_BOUNDARY, V2_MAX_PATTERN, first_match_score, first_row, matrix_index, score_cell,
+};
 
 verified_kernel! {
     #[inline]
@@ -35,11 +37,12 @@ verified_kernel! {
         let mut in_gap = false;
         let mut left = 0;
         let (mut best, mut best_at) = (0, 0);
+        // Like the zipped iterators, bound the loop by every stream once
+        // rather than testing each slice index on every cell.
         let n = text.len().min(h.len()).min(c.len()).min(diag_h.len()).min(diag_c.len());
         let row_bonuses = &bonuses[col..];
         let n = n.min(row_bonuses.len());
-        let mut i = 0;
-        kernel_while!([i < n] invariant [
+        verified_for!(i in 0..n, seen, invariant [
             n == text.len(), row_bonuses@ == bonuses@.subrange(col as int, bonuses.len() as int),
             1 <= row < V2_MAX_PATTERN,
             0 < col, 0 < text.len(), text[0] == needle,
@@ -49,23 +52,23 @@ verified_kernel! {
             forall |k: int| 0 <= k < bonuses.len() ==> 0 <= #[trigger] bonuses[k] <= MAX_BONUS,
             forall |k: int| 0 <= k < text.len() ==> crate::lemmas_pv2::cell_bounds(
                 row, col + k - 1, #[trigger] diag_h[k], #[trigger] diag_c[k]),
-            0 <= i <= text.len(),
+            0 <= seen.index@ <= text.len(),
             0 <= left <= crate::lemmas_algo::row_ceiling(row + 1),
-            left == if i == 0 { 0 } else { h[i-1] },
-            in_gap == (i > 0 && c[i-1] == 0),
-            forall |k: int| 0 <= k < i ==> #[trigger] crate::lemmas_pv2::row_step(
+            left == if seen.index@ == 0 { 0 } else { h[seen.index@-1] },
+            in_gap == (seen.index@ > 0 && c[seen.index@-1] == 0),
+            forall |k: int| 0 <= k < seen.index@ ==> #[trigger] crate::lemmas_pv2::row_step(
                 h@, c@, diag_h@, diag_c@, text@, bonuses@, col as int, k, needle),
-            forall |k: int| 0 <= k < i ==> crate::lemmas_pv2::cell_bounds(
+            forall |k: int| 0 <= k < seen.index@ ==> crate::lemmas_pv2::cell_bounds(
                 row + 1, col + k, #[trigger] h[k], #[trigger] c[k]),
-            i > 0 ==> h[0] > 0,
-            forall |k: int| 0 <= k < i && #[trigger] text[k] != needle ==>
+            seen.index@ > 0 ==> h[0] > 0,
+            forall |k: int| 0 <= k < seen.index@ && #[trigger] text[k] != needle ==>
                 h[k] <= if k == 0 { 0 } else { h[k-1] }
                 && (h[k] > 0 ==> k > 0 && h[k] < h[k-1]),
-            !LAST || i == 0 ==> best == 0 && best_at == 0,
-            LAST && i > 0 ==> col <= best_at < col as int + i && best == h[best_at - col],
-            LAST ==> forall |k: int| 0 <= k < i ==> crate::lemmas_pv2::wins(
+            !LAST || seen.index@ == 0 ==> best == 0 && best_at == 0,
+            LAST && seen.index@ > 0 ==> col <= best_at < col as int + seen.index@ && best == h[best_at - col],
+            LAST ==> forall |k: int| 0 <= k < seen.index@ ==> crate::lemmas_pv2::wins(
                 best as int, best_at as int, #[trigger] h[k] as int, col + k, forward),
-        ] decreases [text.len() - i] {
+        ] {
             let diag = (diag_h[i], diag_c[i]);
             let bonus = row_bonuses[i];
             let hit = text[i] == needle;
@@ -96,7 +99,6 @@ verified_kernel! {
             if LAST && (left > best || (!forward && left == best)) {
                 (best, best_at) = (left, col + i);
             }
-            i += 1;
         });
         (best, best_at)
     }
@@ -178,17 +180,17 @@ verified_kernel! {
     fn scan_v2(
         text: &mut [char], pattern: &[char], bonuses: &mut [i16], h: &mut [i16], c: &mut [i16],
         first: &mut [usize], initial: usize, forward: bool,
-        prepare: impl Fn(char, usize) -> (char, usize, i16)
-    ) -> [scan: (usize, usize, i16, usize, usize)]
+        prepare: impl Fn(char, usize) -> (Option<char>, usize, i16)
+    ) -> [scan: (usize, usize, i16, usize, usize, Option<(usize, usize)>)]
     ghost [fold: spec_fn(char) -> char, class: spec_fn(char) -> int, bonus_for: spec_fn(int, int) -> i16]
     requires [
         0 < pattern.len() <= V2_MAX_PATTERN, old(first).len() == pattern.len(),
         old(bonuses).len() == old(text).len(), old(h).len() == old(text).len(), old(c).len() == old(text).len(),
         initial < 7,
         forall |r: char, prev: usize| prev < 7 ==> #[trigger] prepare.requires((r, prev)),
-        forall |r: char, prev: usize, prepared: (char, usize, i16)| prev < 7
+        forall |r: char, prev: usize, prepared: (Option<char>, usize, i16)| prev < 7
             && #[trigger] prepare.ensures((r, prev), prepared) ==>
-            prepared.0 == fold(r) && prepared.1 == class(r) && prepared.1 < 7
+            prepared.0.unwrap_or(r) == fold(r) && prepared.1 == class(r) && prepared.1 < 7
             && 0 <= prepared.2 <= MAX_BONUS && prepared.2 == bonus_for(prev as int, class(r)),
     ]
     ensures [
@@ -207,6 +209,14 @@ verified_kernel! {
         forall |j: int| 0 <= j < scan.4 ==> #[trigger] crate::lemmas_pv2::first_step(
             final(h)@, final(c)@, final(text)@, final(bonuses)@, j, pattern[0]),
         forall |j: int| 0 <= j < scan.4 ==> crate::lemmas_pv2::cell_bounds(1, j, #[trigger] final(h)[j], #[trigger] final(c)[j]),
+        scan.0 == pattern.len() && pattern.len() > 1 ==> {
+            let width = scan.1 as int - final(first)[0] + 1;
+            grid_input(final(first)@, final(text)@, pattern@, final(bonuses)@, width)
+                && (scan.5.is_some() == (width * pattern.len() <= isize::MAX / 2))
+                && (scan.5.is_some() ==> scan.5.unwrap().0 == width
+                    && scan.5.unwrap().1 == width * pattern.len())
+        },
+        scan.0 != pattern.len() || pattern.len() == 1 ==> scan.5.is_none(),
         pattern.len() == 1 ==> crate::lemmas_pv2::single_stop(final(text)@, final(bonuses)@, pattern[0], forward, scan.4 as int),
         pattern.len() == 1 && scan.0 == 1 ==> scan.3 < scan.4 && final(text)[scan.3 as int] == pattern[0]
             && scan.2 == final(h)[scan.3 as int],
@@ -230,9 +240,9 @@ verified_kernel! {
             source@ == old(text)@,
             folded@ == crate::lemmas_pv2::fold_text(source@, fold),
             forall |r: char, prev: usize| prev < 7 ==> #[trigger] prepare.requires((r, prev)),
-            forall |r: char, prev: usize, prepared: (char, usize, i16)| prev < 7
+            forall |r: char, prev: usize, prepared: (Option<char>, usize, i16)| prev < 7
                 && #[trigger] prepare.ensures((r, prev), prepared) ==>
-                prepared.0 == fold(r) && prepared.1 == class(r) && prepared.1 < 7
+                prepared.0.unwrap_or(r) == fold(r) && prepared.1 == class(r) && prepared.1 < 7
                 && 0 <= prepared.2 <= MAX_BONUS && prepared.2 == bonus_for(prev as int, class(r)),
             forall |j: int| 0 <= j < i ==> #[trigger] text[j] == fold(source@[j]),
             forall |j: int| i <= j < text.len() ==> #[trigger] text[j] == source@[j],
@@ -252,7 +262,8 @@ verified_kernel! {
                 ==> crate::lemmas_pv2::wins(best as int, best_at as int, h[j] as int, j, forward),
             m == 1 ==> forall |j: int| 0 <= j < i && #[trigger] text[j] == head ==> !forward || bonuses[j] < 8,
         ] decreases [text.len() - i] {
-            let (rune, class, bonus) = prepare(text[i], previous);
+            let original = text[i];
+            let (replacement, class, bonus) = prepare(original, previous);
             v2_ghost!(tt: Seq<char> = (text@));
             v2_ghost!(bb: Seq<i16> = (bonuses@));
             v2_ghost!(hh: Seq<i16> = (h@));
@@ -260,7 +271,12 @@ verified_kernel! {
             v2_ghost!(ff: Seq<usize> = (first@));
             v2_ghost!(old_count: int = (count as int));
             v2_ghost!(old_last: int = (last as int));
-            text[i] = rune;
+            let rune = if let Some(rune) = replacement {
+                text[i] = rune;
+                rune
+            } else {
+                original
+            };
             bonuses[i] = bonus;
             previous = class;
             if rune == pattern[count.min(m - 1)] {
@@ -310,14 +326,20 @@ verified_kernel! {
                     scan_post(first@, folded@, text@, pattern@, count as int, i as int, last as int);
                     assert(folded@ == crate::lemmas_pv2::fold_text(old(text)@, fold));
                 }
-                return (count, last, best, best_at, i);
+                return (count, last, best, best_at, i, None);
             }
         });
         kernel_proof! {
             use crate::lemmas_pv2::*;
             scan_post(first@, folded@, text@, pattern@, count as int, i as int, last as int);
         }
-        (count, last, best, best_at, i)
+        let shape = if count == m && m > 1 {
+            kernel_proof! { completed_grid(first@, text@, pattern@, bonuses@, last as int); }
+            v2_matrix_size(first[0], last, m)
+        } else {
+            None
+        };
+        (count, last, best, best_at, i, shape)
     }
 }
 
@@ -374,6 +396,8 @@ verified_kernel! {
     ensures [
         final(h).len() == old(h).len(), final(c).len() == old(c).len(),
         grid_prefix(final(h)@, final(c)@, first@, text@, pattern@, b@, width as int, row as int + 1),
+        final(h)@.take(slot as int) == old(h)@.take(slot as int),
+        final(c)@.take(slot as int) == old(c)@.take(slot as int),
         LAST ==> first[row as int] <= best.1 < first[0] as int + width
             && best.0 == written(final(h)@, first@, width as int, row as int)[best.1 - first[row as int]],
         LAST ==> forall |j: int| first[row as int] <= j < first[0] as int + width ==> wins(
@@ -460,6 +484,8 @@ verified_kernel! {
     ensures [
         final(h).len() == old(h).len(), final(c).len() == old(c).len(),
         grid_prefix(final(h)@, final(c)@, first@, text@, pattern@, b@, width as int, first.len() as int),
+        written(final(h)@, first@, width as int, 0) == h0@.subrange(first[0] as int, first[0] as int + width),
+        written(final(c)@, first@, width as int, 0) == c0@.subrange(first[0] as int, first[0] as int + width),
         first[first.len()-1] <= result.1 < first[0] as int + width,
         result.0 == written(final(h)@, first@, width as int, first.len() as int - 1)[result.1 - first[first.len()-1]],
         forall |j: int| first[first.len()-1] <= j < first[0] as int + width ==> wins(
@@ -483,16 +509,33 @@ verified_kernel! {
         let mut slot = width;
         kernel_while!([row < m - 1] invariant [
             grid_input(first@, text@, pattern@, b@, width as int),
-            m == first.len(), 1 <= row < m, slot == row as int * width,
+            m == first.len(), f0 == first[0], 1 <= row < m, slot == row as int * width,
+            h0.len() == c0.len() == text.len(),
             h.len() == c.len() == first.len() as int * width,
             grid_prefix(h@, c@, first@, text@, pattern@, b@, width as int, row as int),
+            h@.take(width as int) == h0@.subrange(f0 as int, f0 as int + width),
+            c@.take(width as int) == c0@.subrange(f0 as int, f0 as int + width),
+            0 < width <= slot,
         ] decreases [m - row] {
+            v2_ghost!(hh: Seq<i16> = (h@));
+            v2_ghost!(cc: Seq<i16> = (c@));
             fill_matrix_row::<false>(h, c, text, pattern, b, first, width, row, slot, forward);
-            kernel_proof! { row_math(width as int, row as int, m as int); }
+            kernel_proof! {
+                row_math(width as int, row as int, m as int);
+                keep_subrange(hh@, h@, slot as int, 0, width as int);
+                keep_subrange(cc@, c@, slot as int, 0, width as int);
+            }
             slot += width;
             row += 1;
         });
+        v2_ghost!(hh: Seq<i16> = (h@));
+        v2_ghost!(cc: Seq<i16> = (c@));
         let (best, best_at) = fill_matrix_row::<true>(h, c, text, pattern, b, first, width, row, slot, forward);
+        kernel_proof! {
+            row_math(width as int, row as int, m as int);
+            keep_subrange(hh@, h@, slot as int, 0, width as int);
+            keep_subrange(cc@, c@, slot as int, 0, width as int);
+        }
         let (start, positions) = if with_pos {
             v2_ghost!(hv: Seq<i16> = (h@));
             v2_ghost!(score: TraceScore = (|r: int, j: int| hv@[crate::lemmas_algo::matrix_slot(r, width as int, j, f0 as int)]));
@@ -726,5 +769,74 @@ verified_kernel! {
             (offset + f0, None)
         };
         Some((best, best_at, start, positions))
+    }
+}
+
+verified_kernel! {
+    #[inline]
+    #[allow(clippy::question_mark, reason = "The failure branches prove that no longer prefix can be embedded")]
+    fn fuzzy_scope(
+        pattern: &[char], n: usize, find: impl Fn(char, usize) -> Option<usize>,
+        last: impl Fn(char, usize) -> Option<usize>
+    ) -> [result: Option<(usize, usize)>]
+    ghost [hit: spec_fn(char, int) -> bool]
+    requires [
+        forall |c: char, from: usize| from <= n ==> #[trigger] find.requires((c, from)),
+        forall |c: char, from: usize| from <= n ==> #[trigger] last.requires((c, from)),
+        forall |c: char, from: usize, at: Option<usize>| from <= n && #[trigger] find.ensures((c, from), at)
+            ==> first_hit(hit, c, from as int, n as int, at),
+        forall |c: char, from: usize, at: Option<usize>| from <= n && #[trigger] last.ensures((c, from), at)
+            ==> last_hit(hit, c, from as int, n as int, at),
+    ]
+    ensures [
+        result.is_some() == (pattern.len() > 0 && greedy_end(pattern@, hit, n as int, pattern.len() as int).is_some()),
+        result.is_some() ==> {
+            let (start, end) = result.unwrap();
+            let first = leftmost(hit, pattern[0], 0, n as int).unwrap();
+            let lo = greedy_end(pattern@, hit, n as int, pattern.len() as int).unwrap();
+            let tail = pattern[pattern.len()-1];
+            start == vstd::math::max(0, first as int - 1) && start < lo <= end <= n
+            && hit(tail, end as int - 1)
+            && (forall |j: int| end <= j < n ==> !#[trigger] hit(tail, j))
+        },
+    ] {
+        if pattern.is_empty() {
+            return None;
+        }
+        let _ = n;
+        let found = find(pattern[0], 0);
+        kernel_proof! {
+            reveal(greedy_end);
+            greedy_endpoint(pattern@, hit, n as int, 0, 0, found);
+            first_hit_unique(hit, pattern[0], 0, n as int, found);
+        }
+        let Some(first) = found else {
+            kernel_proof! { greedy_no_extension(pattern@, hit, n as int, 1, pattern.len() as int); }
+            return None;
+        };
+        let mut end = first + 1;
+        let mut k = 1;
+        kernel_while!([k < pattern.len()] invariant [
+            1 <= k <= pattern.len(), first < end <= n,
+            hit(pattern[k-1], end as int - 1),
+            greedy_end(pattern@, hit, n as int, k as int) == Some(end as int),
+            forall |c: char, from: usize| from <= n ==> #[trigger] find.requires((c, from)),
+            forall |c: char, from: usize, at: Option<usize>| from <= n && #[trigger] find.ensures((c, from), at)
+                ==> first_hit(hit, c, from as int, n as int, at),
+        ] decreases [pattern.len() - k] {
+            let found = find(pattern[k], end);
+            kernel_proof! { greedy_endpoint(pattern@, hit, n as int, k as int, end as int, found); }
+            let Some(i) = found else {
+                kernel_proof! { greedy_no_extension(pattern@, hit, n as int, k as int + 1, pattern.len() as int); }
+                return None;
+            };
+            end = i + 1;
+            k += 1;
+        });
+        if let Some(i) = last(pattern[pattern.len()-1], end) {
+            end = i + 1;
+        }
+        // Step back one character to account for the preceding character's bonus.
+        Some((first.saturating_sub(1), end))
     }
 }

@@ -14,9 +14,8 @@ use crate::{
     indexbyte2::{index_byte_two, last_index_byte_two},
     kernels::{
         BONUS_BOUNDARY, BONUS_CAMEL_123, BONUS_CONSECUTIVE, BONUS_FIRST_CHAR_MULTIPLIER,
-        BONUS_NON_WORD, MAX_BONUS, SCORE_MATCH, gap,
-        best_v2_single, fill_v2_matrix, index_at, reversed_span, scan_v2, scan_v2_two, score_split,
-        v2_allowed, v2_matrix_size,
+        BONUS_NON_WORD, MAX_BONUS, SCORE_MATCH, best_v2_single, fill_v2_matrix, fuzzy_scope, gap,
+        index_at, reversed_span, scan_v2, scan_v2_two, score_split, v2_allowed,
     },
     normalize::normalize_rune,
     runeindex::{index_ascii_rune, index_rune, last_index_ascii_rune, last_index_rune},
@@ -173,7 +172,6 @@ impl Query<'_> {
         let c = if self.case_sensitive { c } else { to_lower(c) };
         if self.normalize { normalize_rune(c) } else { c }
     }
-
 }
 
 fn matched(start: usize, end: usize, score: i32, pos: Option<Vec<usize>>) -> MatchResult {
@@ -215,6 +213,7 @@ fn rune_fuzzy_index(
 ) -> Option<Range<usize>> {
     fuzzy_index(
         pattern,
+        runes.len(),
         |c, from| {
             if c.is_ascii() {
                 index_ascii_rune(runes, case_sensitive, c as u8, from)
@@ -235,18 +234,11 @@ fn rune_fuzzy_index(
 #[inline]
 fn fuzzy_index(
     pattern: &[char],
+    n: usize,
     find: impl Fn(char, usize) -> Option<usize>,
     last: impl Fn(char, usize) -> Option<usize>,
 ) -> Option<Range<usize>> {
-    let (&head, tail) = pattern.split_first()?;
-    let first = find(head, 0)?;
-    let mut end = first + 1;
-    for &c in tail {
-        end = find(c, end)? + 1;
-    }
-    end = last(*pattern.last().unwrap(), end).map_or(end, |i| i + 1);
-    // Step back one character to account for the preceding character's bonus.
-    Some(first.saturating_sub(1)..end)
+    fuzzy_scope(pattern, n, find, last).map(|(start, end)| start..end)
 }
 
 fn ascii_fuzzy_index(
@@ -262,6 +254,7 @@ fn ascii_fuzzy_index(
         }
         return fuzzy_index(
             pattern,
+            bytes.len(),
             |c, from| try_skip(&bytes[from..], case_sensitive, c as u8).map(|i| from + i),
             |c, from| try_skip_backwards(&bytes[from..], case_sensitive, c as u8).map(|i| from + i),
         );
@@ -355,11 +348,18 @@ impl<T> DerefMut for Scratch<'_, T> {
 
 fn fuzzy_match_v2_single(scheme: &Scheme, query: Query<'_>, bytes: &[u8], b: u8) -> MatchResult {
     let (score, best, _) = best_v2_single(
-        bytes, b, query.case_sensitive, query.forward,
+        bytes,
+        b,
+        query.case_sensitive,
+        query.forward,
         |from| try_skip(&bytes[from..], query.case_sensitive, b).map(|i| from + i),
         |i| {
             let class = scheme.ascii[bytes[i] as usize];
-            let prev = if i == 0 { scheme.initial } else { scheme.ascii[bytes[i - 1] as usize] };
+            let prev = if i == 0 {
+                scheme.initial
+            } else {
+                scheme.ascii[bytes[i - 1] as usize]
+            };
             scheme.bonus(prev, class)
         },
     );
@@ -389,12 +389,26 @@ fn fuzzy_match_v2_two(
     );
     let (p0, p1) = (query.pattern[0] as u8, query.pattern[1] as u8);
     let (best, best_at, start, positions) = scan_v2_two(
-        &bytes[scope.clone()], p0, p1, query.case_sensitive, query.forward, scope.start,
-        &mut h0, &mut c0, &mut h1, &mut c1, query.with_pos, scheme.initial as usize,
+        &bytes[scope.clone()],
+        p0,
+        p1,
+        query.case_sensitive,
+        query.forward,
+        scope.start,
+        &mut h0,
+        &mut c0,
+        &mut h1,
+        &mut c1,
+        query.with_pos,
+        scheme.initial as usize,
         |b, previous| {
             let class = scheme.ascii[b as usize] as usize;
             let bonus = scheme.bonuses[previous][class];
-            let b = if query.case_sensitive { b } else { b.to_ascii_lowercase() };
+            let b = if query.case_sensitive {
+                b
+            } else {
+                b.to_ascii_lowercase()
+            };
             (b, class, bonus)
         },
     )?;
@@ -506,19 +520,26 @@ fn fuzzy_match_v2_inner(
     input.copy_runes(&mut text, offset);
 
     // Phase 2: bonuses, the first row, and bounds for subsequent rows.
-    let (count, last, best, best_at, _) = scan_v2(
-        &mut text, query.pattern, &mut bonuses, &mut h0, &mut c0, &mut first,
-        scheme.initial as usize, query.forward,
-        |mut c, previous| {
+    let (count, _, best, best_at, _, shape) = scan_v2(
+        &mut text,
+        query.pattern,
+        &mut bonuses,
+        &mut h0,
+        &mut c0,
+        &mut first,
+        scheme.initial as usize,
+        query.forward,
+        |c, previous| {
             let class = scheme.class(c);
-            if !query.case_sensitive && class == Upper {
-                c = to_lower(c);
-            }
-            if query.normalize && !c.is_ascii() {
-                c = normalize_rune(c);
-            }
+            let lower = !query.case_sensitive && class == Upper;
+            let folded = if lower { to_lower(c) } else { c };
+            let replacement = if query.normalize && !folded.is_ascii() {
+                Some(normalize_rune(folded))
+            } else {
+                lower.then_some(folded)
+            };
             let class = class as usize;
-            (c, class, scheme.bonuses[previous][class])
+            (replacement, class, scheme.bonuses[previous][class])
         },
     );
     if count != m {
@@ -530,12 +551,22 @@ fn fuzzy_match_v2_inner(
     }
 
     // Phase 3: fill the score and consecutive-length matrices, without omissions.
-    let (width, cells) = v2_matrix_size(first[0], last, m).expect("V2 score matrix size overflow");
+    let (width, cells) = shape.expect("V2 score matrix size overflow");
     let mut h = Scratch::take(&mut pool, cells, 0);
     let mut c = Scratch::take(&mut pool, cells, 0);
     let (best, best_at, start, positions) = fill_v2_matrix(
-        &mut h, &mut c, &h0, &c0, &text, query.pattern, &bonuses, &first, width, offset,
-        query.forward, query.with_pos,
+        &mut h,
+        &mut c,
+        &h0,
+        &c0,
+        &text,
+        query.pattern,
+        &bonuses,
+        &first,
+        width,
+        offset,
+        query.forward,
+        query.with_pos,
     );
     matched(start, offset + best_at + 1, best.into(), positions)
 }
@@ -915,3 +946,5 @@ mod fastpath_equiv_tests;
 mod runeprefilter_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod v2_kernel_tests;

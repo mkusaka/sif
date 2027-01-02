@@ -15,8 +15,8 @@ macro_rules! verified_constants {
 
 #[path = "kernel_bodies.rs"]
 mod bodies;
-pub(crate) use bodies::*;
 use bodies as matching;
+pub(crate) use bodies::*;
 
 macro_rules! v2_specs {
     ($($tt:tt)*) => {};
@@ -37,6 +37,12 @@ macro_rules! v2_call {
 macro_rules! kernel_while {
     ([$cond:expr] invariant [$($invariant:tt)*] decreases [$($decreases:tt)*] $body:block) => {
         while $cond $body
+    };
+}
+
+macro_rules! verified_for {
+    ($pat:pat in $iter:expr, $ghost:ident, invariant [$($inv:tt)*] $body:block) => {
+        for $pat in $iter $body
     };
 }
 

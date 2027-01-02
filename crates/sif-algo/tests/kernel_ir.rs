@@ -3,7 +3,7 @@
 
 use ir_assert::assert_ir;
 
-#[allow(dead_code)]
+#[allow(dead_code, unused_imports)]
 #[path = "../src/kernels.rs"]
 mod kernels;
 

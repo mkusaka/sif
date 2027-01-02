@@ -339,7 +339,7 @@ pub proof fn keep_row(
     assert(matrix_row(h0, c0, first, text, pattern, b, width, r));
 }
 
-proof fn keep_subrange(a: Seq<i16>, b: Seq<i16>, upto: int, lo: int, hi: int)
+pub proof fn keep_subrange(a: Seq<i16>, b: Seq<i16>, upto: int, lo: int, hi: int)
     requires 0 <= lo <= hi <= upto <= a.len() == b.len(), a.take(upto) == b.take(upto),
     ensures a.subrange(lo, hi) == b.subrange(lo, hi),
 {
@@ -627,4 +627,91 @@ pub proof fn two_trace(bytes: Seq<u8>, p0: u8, p1: u8, case_sensitive: bool, b: 
     }
 }
 
+}
+
+verus! {
+
+pub open spec fn first_hit(hit: spec_fn(char, int) -> bool, needle: char, lo: int, hi: int, at: Option<usize>) -> bool {
+    if let Some(i) = at {
+        lo <= i < hi && hit(needle, i as int)
+        && (forall |j: int| lo <= j < i ==> !#[trigger] hit(needle, j))
+    } else {
+        forall |j: int| lo <= j < hi ==> !#[trigger] hit(needle, j)
+    }
+}
+
+pub open spec fn last_hit(hit: spec_fn(char, int) -> bool, needle: char, lo: int, hi: int, at: Option<usize>) -> bool {
+    if let Some(i) = at {
+        lo <= i < hi && hit(needle, i as int)
+        && (forall |j: int| i < j < hi ==> !#[trigger] hit(needle, j))
+    } else {
+        forall |j: int| lo <= j < hi ==> !#[trigger] hit(needle, j)
+    }
+}
+
+pub open spec fn leftmost(hit: spec_fn(char, int) -> bool, needle: char, lo: int, hi: int) -> Option<usize> {
+    choose |at: Option<usize>| #[trigger] first_hit(hit, needle, lo, hi, at)
+}
+
+pub proof fn first_hit_unique(hit: spec_fn(char, int) -> bool, needle: char, lo: int, hi: int, at: Option<usize>)
+    requires first_hit(hit, needle, lo, hi, at),
+    ensures at == leftmost(hit, needle, lo, hi),
+{
+    let other = leftmost(hit, needle, lo, hi);
+    if let Some(o) = other { assert(hit(needle, o as int)); }
+    if let Some(i) = at { assert(hit(needle, i as int)); }
+}
+
+/// The endpoint after one past the earliest embedding of a pattern prefix.
+#[verifier::opaque]
+pub open spec fn greedy_end(p: Seq<char>, hit: spec_fn(char, int) -> bool, n: int, prefix: int) -> Option<int>
+    decreases prefix,
+{
+    if prefix <= 0 { Some(0) }
+    else if let Some(lo) = greedy_end(p, hit, n, prefix - 1) {
+        match leftmost(hit, p[prefix - 1], lo, n) {
+            Some(i) => Some(i as int + 1),
+            None => None,
+        }
+    } else { None }
+}
+
+pub proof fn greedy_endpoint(p: Seq<char>, hit: spec_fn(char, int) -> bool, n: int, k: int, lo: int, at: Option<usize>)
+    requires 0 <= k < p.len(), greedy_end(p, hit, n, k) == Some(lo), first_hit(hit, p[k], lo, n, at),
+    ensures greedy_end(p, hit, n, k + 1) == match at { Some(i) => Some(i as int + 1), None => None },
+{
+    reveal(greedy_end);
+    first_hit_unique(hit, p[k], lo, n, at);
+}
+
+pub proof fn greedy_no_extension(p: Seq<char>, hit: spec_fn(char, int) -> bool, n: int, lo: int, hi: int)
+    requires 0 <= lo <= hi, greedy_end(p, hit, n, lo).is_none(),
+    ensures greedy_end(p, hit, n, hi).is_none(),
+    decreases hi - lo,
+{
+    reveal(greedy_end);
+    if lo < hi { greedy_no_extension(p, hit, n, lo, hi - 1); }
+}
+
+}
+
+verus! {
+pub proof fn completed_grid(first: Seq<usize>, text: Seq<char>, pattern: Seq<char>, b: Seq<i16>, last: int)
+    requires
+        1 < first.len() == pattern.len() <= 1000,
+        text.len() == b.len(),
+        greedy_prefix(first, text, pattern, pattern.len() as int, text.len() as int),
+        last_choice(first, text, pattern, pattern.len() as int, text.len() as int, last),
+        forall |i: int| 0 <= i < b.len() ==> 0 <= #[trigger] b[i] <= 10,
+    ensures first[0] <= last < text.len(),
+        grid_input(first, text, pattern, b, last - first[0] + 1),
+{
+    reveal(greedy_prefix);
+    reveal(last_choice);
+    assert(first[0] < first[first.len()-1]);
+    assert forall |k: int| 0 <= k < first.len() implies #[trigger] first[k] <= last by {
+        if k < first.len() - 1 { assert(first[k] < first[first.len()-1]); }
+    }
+    assert(embedding(first, text, pattern, pattern.len() as int, last + 1));
+}
 }
