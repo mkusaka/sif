@@ -25,9 +25,11 @@ QUERIES = {
     'dense-short': ("'e", "'ea", '!e', "'aaab"),
     'dense-offset': ("'e", "'ea", '!e', "'aaab"),
     'fold-short': FOLD,
+    'fold-ascii': FOLD,
     'fold-one': FOLD,
     'fold-five': FOLD,
     'fold-many': FOLD,
+    'fold-alternating': FOLD,
     'fold-cjk': FOLD,
     'fold-kana': FOLD,
     'fold-adversarial': ("'aaab", 'aaab', '!aaab'),
@@ -51,14 +53,16 @@ def fold_fixture(path, corpus):
                 if corpus == 'fold-adversarial':
                     line = list('a' * 792 + f'/{i:06d}/')
                 else:
-                    unit = 'éàñóúâ' if corpus == 'fold-many' else 'src/pkg/lib/test.rs/'
+                    unit = {'fold-many': 'éàñóúâ', 'fold-alternating': 'xéxa'}.get(
+                        corpus, 'src/pkg/lib/test.rs/',
+                    )
                     line = list((unit * 800)[:800])
                     end = f'/{i:06d}/'
                     line[-len(end):] = end
                     word = f'/{word}{rare}/'
                     at = (37, 390, 755)[i % 3]
                     line[at:at + len(word)] = word
-                accents = 5 if corpus == 'fold-five' else 1
+                accents = {'fold-ascii': 0, 'fold-five': 5}.get(corpus, 1)
                 for j in range(accents):
                     line[(i * 47 + j * 137) % 790] = 'é'
                 line = ''.join(line)
