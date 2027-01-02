@@ -198,20 +198,7 @@ impl Default for PatternOptions {
 
 impl PatternOptions {
     pub fn set_criteria(&mut self, criteria: Vec<Criterion>) {
-        self.forward = true;
-        self.with_pos = false;
-        for c in criteria.iter().skip(1).rev() {
-            match c {
-                Criterion::Chunk => self.with_pos = true,
-                Criterion::End => self.forward = false,
-                Criterion::Begin => self.forward = true,
-                Criterion::Pathname => {
-                    self.with_pos = true;
-                    self.forward = false;
-                }
-                _ => (),
-            }
-        }
+        (self.forward, self.with_pos) = crate::kernels::pattern_criteria(&criteria);
         self.criteria = criteria;
     }
 }

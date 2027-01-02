@@ -6,8 +6,8 @@ use std::{
 
 use crate::chunklist::{CHUNK_SIZE, Chunks, count_items};
 use crate::kernels::{
-    Priority, PriorityQueue, find_ranked, merge_through, pass_find, pass_location, pass_order,
-    pass_orient,
+    Priority, PriorityQueue, find_ranked, merge_priority, merge_through, pass_find, pass_location,
+    pass_order, pass_orient,
 };
 use crate::result::{ItemRef, RankedItem};
 
@@ -70,12 +70,7 @@ struct MergeState {
 }
 
 fn priority(chunks: &Chunks, rank: RankedItem, list: usize, sorted: bool, tac: bool) -> Priority {
-    let index = rank.resolve(chunks).index();
-    (
-        if sorted { rank.sort_key() } else { 0 },
-        if sorted && tac { !index } else { index },
-        list,
-    )
+    merge_priority(rank, rank.resolve(chunks).index(), list, sorted, tac)
 }
 
 impl Merger {

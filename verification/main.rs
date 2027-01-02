@@ -79,17 +79,9 @@ macro_rules! kernel_proof {
 
 mod lemmas_algo;
 mod lemmas_core;
+#[macro_use]
 mod lemmas_psort;
 mod lemmas_util;
-
-macro_rules! order_imports {
-    ($($item:item)*) => { $($item)* };
-}
-macro_rules! order_ghost {
-    (let $($decl:tt)*) => {
-        vstd::prelude::proof_decl! { let ghost $($decl)*; }
-    };
-}
 
 #[path = "../crates/sif-util/src/kernel_bodies.rs"]
 mod text;
@@ -97,38 +89,6 @@ mod text;
 mod matching;
 #[path = "../crates/sif-core/src/kernel_bodies.rs"]
 mod engine;
-use engine as kernels;
-macro_rules! order_trait {
-    (trait $name:ident $(<$type_arg:ident>)? { spec [$($spec:tt)*] $(fn $method:ident($($args:tt)*) -> [$out:ident: $ret:ty]
-        ensures [$($post:tt)*];)* }) => {
-        vstd::prelude::verus! {
-            pub(crate) trait $name $(<$type_arg>)? {
-                $($spec)*
-                $(fn $method($($args)*) -> ($out: $ret) ensures $($post)*;)*
-            }
-        }
-    };
-}
-macro_rules! order_generic {
-    ($(#[$attr:meta])* fn $name:ident<$($tyvar:ident),+ $(; $($gvar:ident),+)?>($($arg:ident: $ty:ty),*) -> [$out:ident: $ret:ty]
-        $(ghost [$($ghost:ident: $gty:ty),+])? requires [$($pre:tt)*] ensures [$($post:tt)*] $body:block) => {
-        vstd::prelude::verus! {
-            $(#[$attr])*
-            pub(crate) fn $name<$($tyvar),+ $(, $($gvar),+)?>($($arg: $ty,)* $($(Ghost($ghost): Ghost<$gty>),+)?) -> ($out: $ret)
-                requires $($pre)*
-                ensures $($post)*
-            $body
-        }
-    };
-}
-macro_rules! order_call {
-    ($name:ident($($arg:expr),*), $($ghost:expr),+) => {
-        vstd::prelude::verus_exec_expr! { $name($($arg,)* $(Ghost($ghost)),+) }
-    };
-}
-macro_rules! order_structs {
-    ($($item:item)*) => { vstd::prelude::verus! { $($item)* } };
-}
 #[path = "../crates/sif-core/src/order_bodies.rs"]
 mod order;
 #[path = "../crates/sif-tui/src/kernel_bodies.rs"]

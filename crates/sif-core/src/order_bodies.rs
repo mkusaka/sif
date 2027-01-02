@@ -1,9 +1,34 @@
 use std::cmp::Ordering;
 use std::vec::IntoIter;
 
-use crate::kernels::{pack_rank, radix_pass};
+order_uses!(
+    pack_rank,
+    radix_pass,
+    reverse_index,
+    bitmap_test,
+    bitmap_write
+);
 
 pub(crate) type Priority = (u64, i32, usize);
+
+verified_kernel! {
+    #[inline]
+    fn merge_priority(rank: RankedItem, index: i32, list: usize, sorted: bool, tac: bool) -> [priority: Priority]
+    requires []
+    ensures [
+        priority.0 == if sorted { rank_key(rank) } else { 0u64 },
+        priority.1 as int == if sorted && tac { -1 - index as int } else { index as int },
+        priority.2 == list,
+    ] {
+        let tie = if sorted && tac { !index } else { index };
+        kernel_proof! {
+            if sorted && tac {
+                assert(tie == (-1i32).wrapping_sub(index)) by (bit_vector) requires tie == !index;
+            }
+        }
+        (if sorted { order_key(rank) } else { 0 }, tie, list)
+    }
+}
 pub(crate) type ChunkBitmap = [u64; CHUNK_SIZE / 64];
 
 order_imports! {
@@ -246,10 +271,10 @@ verified_kernel! {
                      get: impl Fn(usize) -> char + Copy, trim: impl Fn() -> u16) -> [points: [u16; 4]]
     ghost [text: Seq<char>, trimmed: u16]
     requires [
-        n == text.len(), n <= 0x1_0000_0000int, text_access(get, text),
+        n == text.len(), n <= 0x3fff_ffff_ffffint, text_access(get, text),
         trim.requires(()), forall |m: u16| #[trigger] trim.ensures((), m) ==> m == trimmed,
-        bounds.valid ==> bounds.min_begin <= 0x1_0000_0000int && bounds.min_end <= 0x1_0000_0000int
-            && -0x1_0000_0000int <= bounds.max_end as i64 <= 0x1_0000_0000int,
+        bounds.valid ==> bounds.min_begin <= 0x3fff_ffff_ffffint && bounds.min_end <= 0x3fff_ffff_ffffint
+            && -0x3fff_ffff_ffffint <= bounds.max_end as i64 <= 0x3fff_ffff_ffffint,
         bounds.valid && criteria@.take(vstd::math::min(4, criteria.len() as int)).contains(Criterion::Chunk)
             ==> bounds.min_begin <= n,
     ]
@@ -263,10 +288,10 @@ verified_kernel! {
         let end = criteria.len().min(4);
         kernel_while!([i < end] invariant [
             end == vstd::math::min(4, criteria.len() as int), i <= end,
-            n == text.len(), n <= 0x1_0000_0000int, text_access(get, text),
+            n == text.len(), n <= 0x3fff_ffff_ffffint, text_access(get, text),
             trim.requires(()), forall |m: u16| #[trigger] trim.ensures((), m) ==> m == trimmed,
-            bounds.valid ==> bounds.min_begin <= 0x1_0000_0000int && bounds.min_end <= 0x1_0000_0000int
-                && -0x1_0000_0000int <= bounds.max_end as i64 <= 0x1_0000_0000int,
+            bounds.valid ==> bounds.min_begin <= 0x3fff_ffff_ffffint && bounds.min_end <= 0x3fff_ffff_ffffint
+                && -0x3fff_ffff_ffffint <= bounds.max_end as i64 <= 0x3fff_ffff_ffffint,
             bounds.valid && criteria@.take(end as int).contains(Criterion::Chunk) ==> bounds.min_begin <= n,
             forall |j: int| 0 <= j < i ==>
                 point_for(*bounds, criteria@[j], text, trimmed, score, #[trigger] points@[3 - j]),
@@ -372,6 +397,44 @@ verified_kernel! {
 
 verified_kernel! {
     #[inline]
+    fn or_key(acc: u64, next: &RankedItem) -> [combined: u64]
+    requires []
+    ensures [combined == acc | rank_key(*next)] {
+        acc | order_key(*next)
+    }
+}
+
+verified_kernel! {
+    #[inline]
+    fn keys_or(items: &[RankedItem]) -> [keys: u64]
+    requires []
+    ensures [
+        forall |i: int, s: u32| 0 <= i < items.len() && s < 64 && (keys >> s) as u8 == 0 ==>
+            #[trigger] crate::lemmas_core::radix_digit(items@[i], s) == 0,
+        forall |s: u32| s < 64 ==> #[trigger] crate::lemmas_core::word_bit(keys, s) ==
+            (exists |i: int| 0 <= i < items.len() && #[trigger] crate::lemmas_core::word_bit(rank_key(items@[i]), s)),
+    ] {
+        let iter = items.iter();
+        order_ghost!(let stream = iter.remaining());
+        order_ghost!(let produced = iter.produces());
+        let keys = iter.fold(0, or_key);
+        kernel_proof! {
+            use vstd::std_specs::iter::fold_prefix;
+            let trace = choose |t: Seq<u64>| #[trigger] fold_prefix(stream, produced, 0u64, or_key, t)
+                && t.len() == stream.len() + 1 && t.last() == keys;
+            assert forall |j: int| 0 <= j < items.len() implies
+                trace[j + 1] == #[trigger] trace[j] | rank_key(items@[j]) by {
+                assert(*stream[j] == items@[j]);
+                assert(or_key.ensures((trace[j], stream[j]), trace[j + 1]));
+            }
+            or_trace(items@, trace, items.len() as int);
+        }
+        keys
+    }
+}
+
+verified_kernel! {
+    #[inline]
     fn radix_lsd(items: &mut [RankedItem], scratch: &mut [RankedItem]) -> [unit: ()]
     requires [old(items).len() > 0, old(items).len() == old(scratch).len()]
     ensures [
@@ -383,21 +446,7 @@ verified_kernel! {
         order_ghost!(let workspace = final(scratch)@);
         let (mut src, mut dst) = (&mut *items, &mut *scratch);
         let mut swapped = false;
-        let mut key_or = 0u64;
-        verified_for!(rank in src.iter(), seen, invariant [
-            forall |i: int, s: u32| 0 <= i < seen.index@ && s < 64 && (key_or >> s) as u8 == 0 ==>
-                #[trigger] crate::lemmas_core::radix_digit(src@[i], s) == 0,
-        ] {
-            let key = order_key(*rank);
-            kernel_proof! {
-                assert forall |i: int, s: u32| 0 <= i <= seen.index@ && s < 64 && ((key_or | key) >> s) as u8 == 0 implies
-                    #[trigger] crate::lemmas_core::radix_digit(src@[i], s) == 0 by {
-                    assert(((key_or | key) >> s) as u8 == 0 ==> (key_or >> s) as u8 == 0 && (key >> s) as u8 == 0) by (bit_vector);
-                    if i == seen.index@ { assert(src@[i] == *rank); }
-                }
-            }
-            key_or |= key;
-        });
+        let key_or = keys_or(src);
         let mut shift = 0u32;
         order_ghost!(let mut pos: spec_fn(int) -> int = |i: int| i);
         kernel_while!([shift < 64] invariant [
@@ -411,16 +460,8 @@ verified_kernel! {
             swapped ==> final(dst)@ == output && final(src)@ == workspace,
         ] decreases [64 - shift] {
             order_ghost!(let before = src@);
-            if (key_or >> shift) as u8 != 0 {
-                let written = radix_pass(src, dst, shift);
-                if written {
-                    std::mem::swap(&mut src, &mut dst);
-                    swapped = !swapped;
-                }
-                kernel_proof! {
-                    extend_order(original, before, src@, pos, written, shift);
-                    pos = composed(pos, pass_map(before, shift, written));
-                }
+            let written = if (key_or >> shift) as u8 != 0 {
+                radix_pass(src, dst, shift)
             } else {
                 kernel_proof! {
                     assert forall |i: int| 0 <= i < before.len() implies
@@ -428,9 +469,16 @@ verified_kernel! {
                         let j = placed_input(original, before, pos, i);
                         assert(before[i] == original[j]);
                     }
-                    extend_order(original, before, src@, pos, false, shift);
-                    pos = composed(pos, pass_map(before, shift, false));
-                }
+                    }
+                false
+            };
+            if written {
+                std::mem::swap(&mut src, &mut dst);
+                swapped = !swapped;
+            }
+            kernel_proof! {
+                extend_order(original, before, src@, pos, written, shift);
+                pos = composed(pos, pass_map(before, shift, written));
             }
             shift += 8;
         });
@@ -551,17 +599,18 @@ verified_kernel! {
         radix_lsd(items, scratch.as_mut_slice());
         order_ghost!(let sorted = items@);
         order_ghost!(let p = choose |p: spec_fn(int) -> int| #[trigger] placement(original, sorted, p) && occurrence_order(original, p, 64, false));
-        kernel_proof! { placed_sorted(original, sorted, p, false); }
+        kernel_proof! {
+            placed_sorted(original, sorted, p, false);
+            placed_multiset(original, sorted, p);
+        }
         if tac {
             reverse_ties(items);
             kernel_proof! {
                 let q = choose |q: spec_fn(int) -> int| #[trigger] placement(sorted, items@, q) && occurrence_order(sorted, q, 64, true);
                 compose_tac(original, sorted, items@, p, q);
                 placed_sorted(original, items@, composed(p, q), true);
-                placed_multiset(original, items@, composed(p, q));
+                placed_multiset(sorted, items@, q);
             }
-        } else {
-            kernel_proof! { placed_multiset(original, sorted, p); }
         }
     }
 }
@@ -571,7 +620,7 @@ verified_kernel! {
     fn pass_orient(index: usize, count: usize, reverse: bool) -> [oriented: usize]
     requires [index < count]
     ensures [oriented < count, oriented == oriented_index(index as int, count as int, reverse)] {
-        if reverse { crate::kernels::reverse_index(index, count) } else { index }
+        if reverse { reverse_index(index, count) } else { index }
     }
 }
 
@@ -657,6 +706,42 @@ verified_kernel! {
     }
 }
 
+order_generic! {
+    #[inline]
+    fn push_record<C, T>(chunks: &mut std::collections::VecDeque<C>, filling: &mut Vec<T>, count: &mut usize,
+                         capacity: usize, item: T, publish: impl Fn(Vec<T>) -> C) -> [unit: ()]
+    ghost [view: spec_fn(C) -> Seq<T>]
+    requires [
+        old(filling).len() < capacity,
+        *old(count) < usize::MAX,
+        *old(count) as int == records(old(chunks)@, view).len() as int + old(filling).len(),
+        forall |items: Vec<T>| #[trigger] items.len() == capacity ==> publish.requires((items,)),
+        forall |items: Vec<T>, chunk: C| items.len() == capacity && #[trigger] publish.ensures((items,), chunk)
+            ==> view(chunk) == items@,
+    ]
+    ensures [
+        final(filling).len() < capacity,
+        *final(count) as int == *old(count) as int + 1,
+        *final(count) as int == records(final(chunks)@, view).len() as int + final(filling).len(),
+        records(final(chunks)@, view) + final(filling)@ == (records(old(chunks)@, view) + old(filling)@).push(item),
+    ] {
+        let (next, full) = after_push(*count, filling.len(), capacity);
+        *count = next;
+        filling.push(item);
+        if full {
+            let mut batch = Vec::new();
+            std::mem::swap(&mut batch, filling);
+            kernel_proof! { assert(batch.len() == capacity); }
+            let chunk = publish(batch);
+            chunks.push_back(chunk);
+            kernel_proof! { records_append(old(chunks)@, chunk, view); }
+        }
+        kernel_proof! {
+            assert(records(chunks@, view) + filling@ =~= (records(old(chunks)@, view) + old(filling)@).push(item));
+        }
+    }
+}
+
 verified_kernel! {
     #[inline]
     fn cache_search<const N: usize>(key: &[u8], get: impl Fn(&[u8]) -> Option<[u64; N]>)
@@ -732,8 +817,9 @@ order_generic! {
     #[inline]
     fn trim_chunks<C; T>(chunks: &mut std::collections::VecDeque<C>, n: usize, length: impl Fn(&C) -> usize,
                          retire: impl Fn(&C), partial: impl Fn(&C, usize) -> C) -> [drain: usize]
-    ghost [view: spec_fn(C) -> Seq<T>]
+    ghost [view: spec_fn(C) -> Seq<T>, filling: Seq<T>]
     requires [
+        n <= records(old(chunks)@, view).len() as int + filling.len(),
         chunk_lengths(length, view),
         forall |c: &C| retire.requires((c,)),
         forall |c: &C, i: usize| i < view(*c).len() ==> partial.requires((c, i)),
@@ -743,6 +829,9 @@ order_generic! {
     ensures [
         drain == vstd::math::max(0, n as int - records(old(chunks)@, view).len()),
         records(final(chunks)@, view) == dropping(records(old(chunks)@, view), n as int),
+        drain <= filling.len(),
+        records(final(chunks)@, view) + filling.skip(drain as int) ==
+            (records(old(chunks)@, view) + filling).skip(n as int),
     ] {
         let mut skip = n;
         order_ghost!(let before = records(chunks@, view));
@@ -754,12 +843,17 @@ order_generic! {
             forall |c: &C, i: usize, tail: C| i < view(*c).len() && #[trigger] partial.ensures((c, i), tail)
                 ==> view(tail) == view(*c).skip(i as int),
             before == records(old(chunks)@, view), requested == n,
+            n <= before.len() as int + filling.len(),
             records(chunks@, view).len() as int - skip == before.len() as int - requested,
             dropping(records(chunks@, view), skip as int) == dropping(before, requested),
         ] decreases [chunks.len()] {
             order_ghost!(let current = chunks@);
             let Some(first) = chunks.pop_front() else {
-                kernel_proof! { records_empty(chunks@, view); }
+                kernel_proof! {
+                    records_empty(chunks@, view);
+                    assert(dropping(records(chunks@, view), skip as int) =~= records(chunks@, view));
+                    trim_reconstruct(before, filling, records(chunks@, view), requested, skip as int);
+                }
                 return skip;
             };
             retire(&first);
@@ -775,12 +869,16 @@ order_generic! {
                 kernel_proof! {
                     records_head(chunks@, view);
                     assert(chunks@.drop_first() =~= rest);
+                    trim_reconstruct(before, filling, records(chunks@, view), requested, 0);
                 }
                 return 0;
             }
             skip -= len;
         });
-        kernel_proof! { assert(dropping(records(chunks@, view), 0) =~= records(chunks@, view)); }
+        kernel_proof! {
+            assert(dropping(records(chunks@, view), 0) =~= records(chunks@, view));
+            trim_reconstruct(before, filling, records(chunks@, view), requested, 0);
+        }
         0
     }
 }
@@ -887,6 +985,9 @@ verified_kernel! {
         final(lists).len() == before.len(),
         index < final(merged).len(), final(merged)@[index as int] == rank,
         final(merged)@.take(old(merged).len() as int) == old(merged)@,
+        merge_ordered(final(merged)@, key),
+        index as int + 1 == old(merged).len() as int + before.flatten().len() ==>
+            final(merged)@.to_multiset() == old(merged)@.to_multiset().add(before.flatten().to_multiset()),
         exists |after: Seq<Seq<RankedItem>>| after.len() == final(lists).len() &&
             (forall |i: int| 0 <= i < after.len() ==> #[trigger] final(lists)@[i].remaining() == after[i]) &&
             #[trigger] frontier(after, key, final(heap).members()) &&
@@ -941,6 +1042,11 @@ verified_kernel! {
         });
         kernel_proof! {
             assert(exists |after: Seq<Seq<RankedItem>>| after == pending && #[trigger] frontier(after, key, heap.members()));
+            if index as int + 1 == old(merged).len() as int + before.flatten().len() {
+                broadcast use vstd::multiset::group_multiset_axioms;
+                broadcast use vstd::seq_lib::group_to_multiset_ensures;
+                assert(pending.flatten() =~= Seq::<RankedItem>::empty());
+            }
         }
         merged[index]
     }
@@ -993,13 +1099,13 @@ order_generic! {
             }
             let item = &items[i];
             if driver.eligible(item, i) && match &cached {
-                Some(b) => crate::kernels::bitmap_test(b, i),
+                Some(b) => bitmap_test(b, i),
                 None => true,
             } {
                 let decision = driver.score(item, i);
                 if !matches!(decision, MatchDecision::Miss) {
                     order_ghost!(let before = bits);
-                    crate::kernels::bitmap_write(&mut bits, i, true);
+                    bitmap_write(&mut bits, i, true);
                     kernel_proof! { bitmap_bit_update(before, bits, i, true); }
                 }
                 if let MatchDecision::Matched(points) = decision {
@@ -1182,24 +1288,23 @@ verified_kernel! {
         let _ = head;
         let mut hit = hits.next_hit();
         let mut start = 0usize;
-        let mut index = first;
         order_ghost!(let head_pair = byte_pair(head, sensitive));
         order_ghost!(let needle = seq![head_pair] + pairs(tail@, sensitive));
         order_ghost!(let mut probe = 0int);
-        verified_for!(&absolute in ends.iter(), seen, invariant [
+        verified_for!((offset, &absolute) in ends.iter().enumerate(), seen, invariant [
             valid_run(bytes@, ends@, base as int), bytes.len() < usize::MAX,
             first as int + ends.len() <= CHUNK_SIZE,
             (head as u32) < 128, forall |i: int| 0 <= i < tail.len() ==> ((#[trigger] tail@[i]) as u32) < 128,
             repeated ==> forall |i: int| 0 <= i < tail.len() ==> #[trigger] tail@[i] == head,
-            index as int == first as int + seen.index@,
             start as int == run_start(ends@, base as int, seen.index@),
             head_pair == byte_pair(head, sensitive), needle == seq![head_pair] + pairs(tail@, sensitive),
             hits.bytes() == bytes@, hits.pair() == head_pair, hits.cursor() == next_cursor(bytes@, hit),
             first_byte(bytes@, head_pair, probe, hit), 0 <= probe <= start, byte_search(find),
             forall |j: int| 0 <= j < CHUNK_SIZE ==> #[trigger] bitmap_at(*candidates, j) ==
-                (bitmap_at(*old(candidates), j) && (first <= j < index ==>
+                (bitmap_at(*old(candidates), j) && (first <= j < first as int + seen.index@ ==>
                     run_pass(bytes@, needle, ends@, base as int, j - first))),
         ] {
+            let index = first + offset;
             let end = absolute as usize - base;
             kernel_proof! {
                 assert(start <= end <= bytes.len());
@@ -1253,11 +1358,10 @@ verified_kernel! {
             }
             if !passes {
                 order_ghost!(let before = *candidates);
-                crate::kernels::bitmap_write(candidates, index, false);
+                bitmap_write(candidates, index, false);
                 kernel_proof! { bitmap_bit_update(before, *candidates, index, false); }
             }
             start = end + 1;
-            index += 1;
         });
     }
 }
@@ -1322,5 +1426,33 @@ verified_kernel! {
         });
         kernel_proof! { assert(offsets@.take(offsets.len() as int) =~= offsets@); }
         bounds
+    }
+}
+
+verified_kernel! {
+    #[inline]
+    fn pattern_criteria(criteria: &[Criterion]) -> [flags: (bool, bool)]
+    requires []
+    ensures [criteria_flags(criteria@, 1, flags.0, flags.1)] {
+        let mut forward = true;
+        let mut with_pos = false;
+        let mut i = criteria.len();
+        kernel_while!([i > 1] invariant [
+            i <= criteria.len(),
+            i == 0 ==> criteria.len() == 0 && forward && !with_pos,
+            criteria_flags(criteria@, i as int, forward, with_pos),
+        ] decreases [i] {
+            i -= 1;
+            order_ghost!(let before = (forward, with_pos));
+            match criteria[i] {
+                Criterion::Chunk => with_pos = true,
+                Criterion::End => forward = false,
+                Criterion::Begin => forward = true,
+                Criterion::Pathname => { with_pos = true; forward = false; }
+                _ => (),
+            }
+            kernel_proof! { flags_step(criteria@, i as int, before, (forward, with_pos)); }
+        });
+        (forward, with_pos)
     }
 }

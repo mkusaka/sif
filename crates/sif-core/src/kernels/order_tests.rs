@@ -51,6 +51,11 @@ fn radix_composition_preserves_occurrences_and_reverses_only_ties() {
             .collect::<Vec<_>>()
     };
     let mut scratch = vec![RankedItem::default(); 300];
+    assert_eq!(keys_or(&[]), 0);
+    assert_eq!(
+        keys_or(&make(|i| [0x0100, (i % 8) as u16, 0, 0x0020])),
+        0x0020_0000_0007_0100
+    );
     for input in [
         make(|_| [0; 4]),                                    // No pass writes.
         make(|_| [u16::MAX; 4]),                             // Every digit is uniform, nonzero.
@@ -161,6 +166,24 @@ fn rank_points_scan_both_word_edges_and_clamp_signed_scores() {
 }
 
 #[test]
+fn the_first_directional_criterion_after_score_wins() {
+    use Criterion::*;
+    for (criteria, flags) in [
+        (&[][..], (true, false)),
+        (&[End][..], (true, false)),
+        (&[Score, Chunk, Begin, End][..], (true, true)),
+        (&[Score, Length, End, Begin][..], (false, false)),
+        (&[Score, Begin, Pathname][..], (true, true)),
+        (&[Score, Pathname, Begin][..], (false, true)),
+    ] {
+        let mut options = crate::pattern::PatternOptions::default();
+        options.set_criteria(criteria.to_vec());
+        assert_eq!((options.forward, options.with_pos), flags);
+        assert_eq!(options.criteria, criteria);
+    }
+}
+
+#[test]
 fn chunk_prefixes_flatten_across_empty_and_partial_chunks() {
     let make = |indices: &[i32]| {
         Arc::new(Chunk::new(
@@ -223,6 +246,22 @@ fn snapshot_tail_preserves_pinned_headers_when_draining_chunks_and_filling() {
 
 #[test]
 fn lazy_merger_consumes_repeated_priorities_once_and_uses_tac_indices() {
+    let r = RankedItem {
+        points: [21, 0, 0, 0],
+        ..RankedItem::default()
+    };
+    assert_eq!(
+        merge_priority(r, i32::MIN, 2, true, true),
+        (21, i32::MAX, 2)
+    );
+    assert_eq!(
+        merge_priority(r, i32::MAX, 2, true, true),
+        (21, i32::MIN, 2)
+    );
+    assert_eq!(
+        merge_priority(r, i32::MAX, 2, false, true),
+        (0, i32::MAX, 2)
+    );
     let chunks = Arc::from([Arc::new(Chunk::new(
         (0..7).map(|i| Item::new(b"row", i)).collect(),
     ))]);

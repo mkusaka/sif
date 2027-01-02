@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use crate::{
     item::Item,
     kernels::{
-        after_push, after_trim, count_chunks, skip_chunks, tail_drop, take_items, trim_chunks,
+        after_trim, count_chunks, push_record, skip_chunks, tail_drop, take_items, trim_chunks,
     },
     merger::Revision,
     tokenizer::Token,
@@ -235,13 +235,14 @@ impl<B> ChunkList<B> {
     }
 
     fn push_item(&mut self, item: Item) {
-        let (count, full) = after_push(self.count, self.filling.len(), CHUNK_SIZE);
-        self.count = count;
-        self.filling.push(item);
-        if full {
-            self.chunks
-                .push_back(Arc::new(Chunk::new(std::mem::take(&mut self.filling))));
-        }
+        push_record(
+            &mut self.chunks,
+            &mut self.filling,
+            &mut self.count,
+            CHUNK_SIZE,
+            item,
+            |items| Arc::new(Chunk::new(items)),
+        );
     }
 
     pub fn len(&self) -> usize {

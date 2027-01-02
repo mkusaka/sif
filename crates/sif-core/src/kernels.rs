@@ -28,6 +28,10 @@ macro_rules! kernel_while {
     };
 }
 
+macro_rules! order_uses {
+    ($($name:ident),+) => { use crate::kernels::{$($name),+}; };
+}
+
 macro_rules! order_imports {
     ($($tt:tt)*) => {};
 }

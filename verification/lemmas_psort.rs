@@ -1,3 +1,47 @@
+macro_rules! order_imports {
+    ($($item:item)*) => { $($item)* };
+}
+macro_rules! order_ghost {
+    (let $($decl:tt)*) => {
+        vstd::prelude::proof_decl! { let ghost $($decl)*; }
+    };
+}
+
+macro_rules! order_trait {
+    (trait $name:ident $(<$type_arg:ident>)? { spec [$($spec:tt)*] $(fn $method:ident($($args:tt)*) -> [$out:ident: $ret:ty]
+        ensures [$($post:tt)*];)* }) => {
+        vstd::prelude::verus! {
+            pub(crate) trait $name $(<$type_arg>)? {
+                $($spec)*
+                $(fn $method($($args)*) -> ($out: $ret) ensures $($post)*;)*
+            }
+        }
+    };
+}
+macro_rules! order_generic {
+    ($(#[$attr:meta])* fn $name:ident<$($tyvar:ident),+ $(; $($gvar:ident),+)?>($($arg:ident: $ty:ty),*) -> [$out:ident: $ret:ty]
+        $(ghost [$($ghost:ident: $gty:ty),+])? requires [$($pre:tt)*] ensures [$($post:tt)*] $body:block) => {
+        vstd::prelude::verus! {
+            $(#[$attr])*
+            pub(crate) fn $name<$($tyvar),+ $(, $($gvar),+)?>($($arg: $ty,)* $($(Ghost($ghost): Ghost<$gty>),+)?) -> ($out: $ret)
+                requires $($pre)*
+                ensures $($post)*
+            $body
+        }
+    };
+}
+macro_rules! order_call {
+    ($name:ident($($arg:expr),*), $($ghost:expr),+) => {
+        vstd::prelude::verus_exec_expr! { $name($($arg,)* $(Ghost($ghost)),+) }
+    };
+}
+macro_rules! order_structs {
+    ($($item:item)*) => { vstd::prelude::verus! { $($item)* } };
+}
+macro_rules! order_uses {
+    ($($name:ident),+) => { use crate::engine::{$($name),+}; };
+}
+
 use crate::lemmas_core::{radix_digit, radix_position, radix_position_order};
 use crate::result::RankedItem;
 use vstd::{multiset::Multiset, prelude::*};
@@ -93,6 +137,50 @@ pub(crate) proof fn rank_total(a: RankedItem, b: RankedItem, c: RankedItem, tac:
                 + 0x1_0000_0000_0000u64 * b3 as u64) as u64;
         assert(x@ =~= y@);
         assert(x =~= y);
+    }
+}
+
+pub(crate) proof fn or_trace(items: Seq<RankedItem>, trace: Seq<u64>, n: int)
+    requires trace.len() == items.len() + 1, 0 <= n <= items.len(),
+        trace[0] == 0,
+        forall |j: int| 0 <= j < items.len() ==> trace[j + 1] == #[trigger] trace[j] | rank_key(items[j]),
+    ensures
+        forall |i: int, s: u32| 0 <= i < n && s < 64 && (trace[n] >> s) as u8 == 0 ==>
+            #[trigger] radix_digit(items[i], s) == 0,
+        forall |s: u32| s < 64 ==> #[trigger] crate::lemmas_core::word_bit(trace[n], s) ==
+            (exists |i: int| 0 <= i < n && #[trigger] crate::lemmas_core::word_bit(rank_key(items[i]), s)),
+    decreases n,
+{
+    if n > 0 {
+        or_trace(items, trace, n - 1);
+        let old = trace[n - 1];
+        let new = trace[n];
+        let key = rank_key(items[n - 1]);
+        assert(new == old | key);
+        assert forall |i: int, s: u32| 0 <= i < n && s < 64 && (new >> s) as u8 == 0 implies
+            #[trigger] radix_digit(items[i], s) == 0 by {
+            assert(new == old | key);
+            assert((new >> s) as u8 == 0 ==> (old >> s) as u8 == 0 && (key >> s) as u8 == 0) by (bit_vector)
+                requires new == old | key;
+            if i < n - 1 { assert(radix_digit(items[i], s) == 0); }
+        }
+        assert forall |s: u32| s < 64 implies #[trigger] crate::lemmas_core::word_bit(new, s) ==
+            (exists |i: int| 0 <= i < n && #[trigger] crate::lemmas_core::word_bit(rank_key(items[i]), s)) by {
+            use crate::lemmas_core::word_bit;
+            assert(word_bit(new, s) == (word_bit(old, s) || word_bit(key, s))) by (bit_vector)
+                requires new == old | key;
+            if word_bit(key, s) {
+                assert(word_bit(rank_key(items[n - 1]), s));
+            } else if !word_bit(old, s) {
+                assert forall |i: int| 0 <= i < n implies !#[trigger] word_bit(rank_key(items[i]), s) by {
+                    if i < n - 1 { assert(!word_bit(rank_key(items[i]), s)); }
+                }
+            }
+        }
+    } else {
+        assert forall |s: u32| s < 64 implies !#[trigger] crate::lemmas_core::word_bit(trace[n], s) by {
+            assert(!crate::lemmas_core::word_bit(0, s)) by (bit_vector);
+        }
     }
 }
 
@@ -413,6 +501,13 @@ pub(crate) proof fn records_head<C, T>(chunks: Seq<C>, view: spec_fn(C) -> Seq<T
     assert(segs.drop_first() =~= chunks.drop_first().map_values(view));
 }
 
+pub(crate) proof fn records_append<C, T>(chunks: Seq<C>, next: C, view: spec_fn(C) -> Seq<T>)
+    ensures records(chunks.push(next), view) == records(chunks, view) + view(next),
+{
+    assert(chunks.push(next).map_values(view) =~= chunks.map_values(view).push(view(next)));
+    chunks.map_values(view).lemma_flatten_push(view(next));
+}
+
 pub(crate) proof fn records_empty<C, T>(chunks: Seq<C>, view: spec_fn(C) -> Seq<T>)
     requires chunks.len() == 0,
     ensures records(chunks, view) == Seq::<T>::empty(),
@@ -436,6 +531,38 @@ pub(crate) proof fn dropping_concat<T>(a: Seq<T>, b: Seq<T>, n: int)
     if n >= a.len() { assert(dropping(a + b, n) =~= dropping(b, n - a.len())); }
     else { assert(dropping(a + b, n) =~= a.skip(n) + b); }
 }
+
+pub(crate) proof fn trim_reconstruct<T>(chunks: Seq<T>, filling: Seq<T>, kept: Seq<T>, n: int, drain: int)
+    requires
+        0 <= n <= chunks.len() as int + filling.len(),
+        drain == vstd::math::max(0, n - chunks.len()),
+        kept == dropping(chunks, n),
+    ensures 0 <= drain <= filling.len(),
+        kept + filling.skip(drain) == (chunks + filling).skip(n),
+{
+    dropping_concat(chunks, filling, n);
+    if n >= chunks.len() {
+        assert(kept =~= Seq::empty());
+        assert(dropping(filling, drain) =~= filling.skip(drain));
+    } else {
+        assert(filling.skip(0) =~= filling);
+        assert(kept =~= chunks.skip(n));
+    }
+}
+
+/// A completed, uncancelled fetch-add schedule starts at zero, reaches the
+/// first out-of-range ticket, and does not wrap. In modification order its
+/// successful in-range tickets then identify each chunk exactly once.
+pub(crate) proof fn scan_coverage(total: usize, workers: usize, issued: Seq<usize>)
+    requires
+        0 < workers <= total, total as int + workers <= usize::MAX,
+        total < issued.len() <= total as int + workers,
+        forall |i: int| 0 <= i < issued.len() ==> #[trigger] issued[i] == i,
+    ensures
+        forall |chunk: int| 0 <= chunk < total ==> (#[trigger] issued[chunk]) == chunk,
+        forall |i: int, j: int| 0 <= i < j < issued.len() ==> #[trigger] issued[i] != #[trigger] issued[j],
+        forall |i: int| total <= i < issued.len() ==> #[trigger] issued[i] >= total,
+{}
 
 pub(crate) open spec fn taking<T>(values: Seq<T>, count: int) -> Seq<T> {
     values.take(vstd::math::min(count, values.len() as int))
@@ -863,6 +990,42 @@ pub(crate) proof fn extend_bounds(s: Seq<[i32; 2]>, offset: [i32; 2], a: crate::
     if b.max_end > 0 && !(valid_offset(offset) && b.max_end == ends(offset)) {
         let i = choose |i: int| 0 <= i < n && #[trigger] valid_offset(s[i]) && a.max_end == ends(s[i]);
         assert(valid_offset(t[i]) && b.max_end == ends(t[i]));
+    }
+}
+
+pub(crate) open spec fn match_direction(c: crate::order::Criterion) -> Option<bool> {
+    use crate::order::Criterion::*;
+    match c { Begin => Some(true), End | Pathname => Some(false), _ => None }
+}
+
+pub(crate) open spec fn needs_pos(c: crate::order::Criterion) -> bool {
+    c == crate::order::Criterion::Chunk || c == crate::order::Criterion::Pathname
+}
+
+pub(crate) open spec fn criteria_flags(s: Seq<crate::order::Criterion>, start: int, forward: bool, with_pos: bool) -> bool {
+    (with_pos <==> exists |i: int| start <= i < s.len() && #[trigger] needs_pos(s[i])) &&
+    ((forall |i: int| start <= i < s.len() ==> #[trigger] match_direction(s[i]).is_none()) ==> forward) &&
+    (forall |i: int| start <= i < s.len() && #[trigger] match_direction(s[i]).is_some() &&
+        (forall |j: int| start <= j < i ==> #[trigger] match_direction(s[j]).is_none()) ==>
+        match_direction(s[i]) == Some(forward))
+}
+
+pub(crate) proof fn flags_step(s: Seq<crate::order::Criterion>, i: int, before: (bool, bool), after: (bool, bool))
+    requires 0 <= i < s.len(), criteria_flags(s, i + 1, before.0, before.1),
+        after.1 == (needs_pos(s[i]) || before.1),
+        after.0 == if match_direction(s[i]).is_some() { match_direction(s[i]).unwrap() } else { before.0 },
+    ensures criteria_flags(s, i, after.0, after.1),
+{
+    assert(after.1 <==> exists |j: int| i <= j < s.len() && #[trigger] needs_pos(s[j])) by {
+        if before.1 {
+            let j = choose |j: int| i + 1 <= j < s.len() && #[trigger] needs_pos(s[j]);
+            assert(i <= j < s.len());
+        }
+    }
+    assert forall |j: int| i <= j < s.len() && #[trigger] match_direction(s[j]).is_some() &&
+        (forall |k: int| i <= k < j ==> #[trigger] match_direction(s[k]).is_none()) implies
+        match_direction(s[j]) == Some(after.0) by {
+        if j != i { assert(match_direction(s[i]).is_none()); }
     }
 }
 
