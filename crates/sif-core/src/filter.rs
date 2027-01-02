@@ -1,5 +1,4 @@
 use std::{
-    borrow::Cow,
     io::{self, Write},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -16,7 +15,7 @@ use sif_util::{
 
 use crate::{
     actions::ActionType,
-    ansi::{AnsiOffset, AnsiState, extract_color},
+    ansi::{AnsiOffset, AnsiState, extract_color, extract_record_color},
     cache::ChunkCache,
     chunklist::{ChunkList, count_items},
     constants::{EXIT_ERROR, EXIT_NO_MATCH, EXIT_OK, SLAB16_SIZE, SLAB32_SIZE},
@@ -57,6 +56,8 @@ pub struct ItemBuilder {
     index: i32,
     state: Option<AnsiState>,
     previous_state: Option<AnsiState>,
+    ansi_bytes: Vec<u8>,
+    ansi_offsets: Vec<AnsiOffset>,
 }
 
 impl ItemBuilder {
@@ -69,16 +70,23 @@ impl ItemBuilder {
             index: 0,
             state: None,
             previous_state: None,
+            ansi_bytes: Vec::new(),
+            ansi_offsets: Vec::new(),
         }
     }
 
-    fn process<'a>(&mut self, bytes: &'a [u8]) -> (Cow<'a, [u8]>, Vec<AnsiOffset>) {
+    fn process<'a>(&'a mut self, bytes: &'a [u8]) -> (&'a [u8], bool, Option<Arc<[AnsiOffset]>>) {
         if !self.ansi {
-            return (Cow::Borrowed(bytes), Vec::new());
+            return (bytes, false, None);
         }
         self.previous_state = self.state.take();
-        let (text, mut offsets, mut state) =
-            extract_color(bytes, self.previous_state.as_ref(), None);
+        let (text, rewritten, mut state) = extract_record_color(
+            bytes,
+            self.previous_state.as_ref(),
+            &mut self.ansi_bytes,
+            &mut self.ansi_offsets,
+        );
+        let offsets = &mut self.ansi_offsets;
         if let Some(state) = &mut state
             && state.lbg.0 >= 0
             && let Some(last) = offsets.last()
@@ -91,7 +99,9 @@ impl ItemBuilder {
             state.lbg = Color::DEFAULT;
         }
         self.state = state;
-        (text, offsets)
+        // Move the spans into a single Arc allocation, keeping the Vec's capacity.
+        let colors = (!offsets.is_empty()).then(|| offsets.drain(..).collect());
+        (text, rewritten, colors)
     }
 
     pub(crate) fn set_transform(&mut self, with_nth: Option<NthTransform>) {
@@ -119,7 +129,7 @@ impl ItemBuilder {
         orig_text: Option<ByteSlice>,
         arena_view: Option<impl FnOnce() -> Chars>,
     ) -> Item {
-        let (mut text, offsets) = if let Some(transform) = &self.with_nth {
+        let (mut text, colors) = if let Some(transform) = &self.with_nth {
             let mut tokens = match &orig_text {
                 Some(record) => tokenize_record(record, &self.delimiter),
                 None => tokenize_decoded_fields(bytes, &self.delimiter),
@@ -138,30 +148,32 @@ impl ItemBuilder {
                 }
             }
             let transformed = transform(&tokens, self.index);
-            let (text, offsets) = self.process(&transformed);
+            let (text, _, colors) = self.process(&transformed);
             let mut text = to_chars(text);
-            let end = offsets
+            let end = colors
+                .as_deref()
+                .unwrap_or_default()
                 .iter()
                 .filter(|a| a.color.bg.0 >= 0)
                 .map(|a| a.offset[1] as usize)
                 .max()
                 .unwrap_or(0);
             text.trim_trailing_whitespaces(end);
-            (text, offsets)
+            (text, colors)
         } else {
-            let (text, offsets) = self.process(bytes);
+            let (text, rewritten, colors) = self.process(bytes);
             // When ANSI left the record unchanged, reuse the input block.
-            let text = match (text, arena_view) {
-                (Cow::Borrowed(_), Some(view)) => view(),
-                (text, _) => to_chars(text),
+            let text = match (rewritten, arena_view) {
+                (false, Some(view)) => view(),
+                _ => to_chars(text),
             };
-            (text, offsets)
+            (text, colors)
         };
         self.set_index(&mut text);
         Item {
             text,
             orig_text,
-            colors: (!offsets.is_empty()).then(|| offsets.into()),
+            colors,
         }
     }
 

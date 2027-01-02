@@ -45,6 +45,7 @@
 | `inward_size`, `fit_axis`, `inline_rows`, `split_axis` | Clamp a resolved size to the requested minimum and available budget when they fit. Proportionally shrink all four resolved spacings while retaining fixed borders and preserving the required content extent when possible. An inline section only uses its bounded content plus its divider. Splitting a parent axis produces adjacent, disjoint half-open spans whose union is the parent. |
 | `split_awk`, `awk_start`, `awk_end`, `split_offsets`, `field_fragment` | AWK tokens partition the text after its ASCII leading whitespace run, splitting at every subsequent whitespace-to-non-whitespace transition and nowhere else. Splitting at supplied literal or regex match ends partitions the whole byte slice, in order, including zero-width matches and the caller's final-empty policy. Each prefix is the initial skip plus all prior field lengths reported by the sink, wrapped to `i32` as in production. |
 | `ansi_escape`, `ansi_utf8_width`, `ansi_backspace`, `ansi_osc_end`, `sgr_number` | Report a nonempty, in-bounds span for the first actionable control, including the Go backspace and unrecognized-ESC behavior; printable bytes preceding it are left alone except for the erased backspace operand. UTF-8 framing checks canonical multibyte ranges. The SGR number is the signed wrapping decimal of the prefix before the first separator, or −1 for empty/invalid syntax, and always consumes input on nonempty slices. |
+| `ansi_candidate_byte`, `ansi_candidate_scalar`, `ansi_block_has_controls`, `ansi_candidate_prefix` | The block filter detects whether a 16-byte block contains any byte at most 27. Only such blocks can contain candidate bytes; the scalar locator resolves false positives and checks the tail. The result is exactly the first LF, SO, SI, backspace or ESC, or the slice length. The caller still decides whether that candidate is actionable in context. |
 | `mark_match_or_nth`, `mark_ansi`, `color_run`, `color_spans` | Marking touches exactly the designated cells and preserves the other fields. Maximal equal cell runs yield ordered, disjoint nonempty paint spans covering precisely the union of paintable cells, excluding the sentinel. Zero-width full-background markers are not included in that union. |
 | `atoi`, `digits`, `csi_end`, `string_end`, `mouse_frame`, `offset_reply` | Decimal input either equals the mathematical signed `i32` value or produces the original fallback on malformed/out-of-range input. Digit and framing loops terminate and identify the first matching boundary. Successful mouse and cursor-report frames consume positive lengths within the input slice, with checked numeric parsing even for enormous fields. |
 | `word_begin`, `word_end` | Given a match start inside the corresponding query fragment, the returned cursor is in bounds and the associated deletion range is valid, including the cursor after a forward deletion. |
@@ -104,9 +105,12 @@ complete event classification are still outside the proofs.
   origins table. Empty literal splitting still uses `utf8_chunks` independently.
 - `OscSearch` implements the proved scanner's callback boundary with
   `memchr::memchr2(7, 27, tail)`. The only fact used is its documented first-match
-  contract; the scanner test covers both terminators. No `assume_specification`
-  or unchecked Verus declarations were added. Callback contracts are conditional
-  interface requirements; production adapters are not claimed to be verified.
+  contract; the scanner test covers both terminators. The ordinary-byte skip
+  checks exact candidates using the existing `as_chunks` slice contract; it
+  does not discard lookbehind for backspace or reinterpret OSC payloads. No
+  `assume_specification` or unchecked Verus declarations were added. Callback
+  contracts are conditional interface requirements; production adapters are
+  not claimed to be verified.
 - `color_offsets` takes range endpoints from match/nth calculation and ANSI
   offsets. Valid styled spans must satisfy `0 <= begin <= end <= max_col`;
   `max_col` is the greatest end (or zero), and `cols` has exactly one additional
@@ -146,6 +150,9 @@ Temporarily changed the real bodies and observed failed verification:
   grouped differences in background, and included the color sentinel.
 - List: disallowed a clipped first item, moved outside the low bound, allocated
   one fewer row after the cursor, and omitted clamping to the last item.
+- ANSI block skip: substituted a different control byte, reduced by maximum,
+  shifted the reported scalar and block hits, and advanced the scanner one
+  extra byte. Each mutation was checked against its own kernel contract.
 
 ARM64 Rust 1.101 `-O` assembly spot check of standalone wrappers around the
 before/after bodies (static instruction counts, not timing): CSI 58 → 32,

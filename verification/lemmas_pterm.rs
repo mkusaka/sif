@@ -392,6 +392,10 @@ pub open spec fn ansi_osc_span(s: Seq<u8>, i: int, end: int) -> bool {
                 && s[i + 2] == b'8' && s[p] == b';' && s[p + 1] == b';')
 }
 
+pub open spec fn ansi_candidate(b: u8) -> bool {
+    b == b'\n' || b == 14 || b == 15 || b == 8 || b == 27
+}
+
 pub open spec fn ansi_action(s: Seq<u8>, i: int) -> bool {
     s[i] == b'\n' || s[i] == 14 || s[i] == 15
         || s[i] == 8 && i > 0 && s[i - 1] != b'\n'

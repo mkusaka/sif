@@ -108,17 +108,19 @@ fn exact_matching_does_not_dispatch_on_the_representation() {
 #[test]
 #[ignore = "profiles an optimized build"]
 fn building_records_stays_within_its_allocations() {
-    for (corpus, with_nth, allocations) in [
-        ("paths", None, 1),
-        ("mixed", None, 1),
-        ("cjk", None, 1),
-        ("ansi", None, 4),
+    for (corpus, ansi, with_nth, allocations) in [
+        ("paths", false, None, 1),
+        ("mixed", false, None, 1),
+        ("cjk", false, None, 1),
+        // One owned text per record, and one Arc for styled spans when present.
+        ("paths", true, None, 1),
+        ("ansi", true, None, 2),
         // Two for the retained record, then the fields, the output and its text. Fields share the
         // record, so their number does not matter.
-        ("fields", Some("{2} {1}"), 5),
+        ("fields", false, Some("{2} {1}"), 5),
     ] {
         let records = records(corpus);
-        let profile = Profile::of(SAMPLES, || build(&records, corpus == "ansi", with_nth));
+        let profile = Profile::of(SAMPLES, || build(&records, ansi, with_nth));
         profile.allocates_at_most(per_record(allocations));
     }
 }

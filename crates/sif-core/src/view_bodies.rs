@@ -1194,22 +1194,24 @@ verified_kernel! {
 verified_kernel! {
     #[inline]
     fn ansi_take<M: OscTerminator, S: Clone, C: AnsiObserver<S>>(search: &mut M, observer: &mut C,
-        text: &[u8], mut_state: Option<S>) -> [cap: Option<(Option<Vec<u8>>, Vec<ColoredSpan<S>>, Option<S>)>]
+        text: &[u8], mut_state: Option<S>, output: &mut Vec<u8>, offsets: &mut Vec<ColoredSpan<S>>)
+        -> [cap: Option<(bool, Option<S>)>]
     requires [text@.len() <= i32::MAX]
     ensures [match cap {
-        None => true, // The observer canceled; the adapter returns no partial output.
-        Some((bytes, spans, _)) => {
-            let actual = if bytes.is_some() { bytes.unwrap()@ } else { text@ };
-            ansi_extracted(text@, actual, spans@)
+        None => final(output)@.len() == 0 && final(offsets)@.len() == 0,
+        Some((owned, _)) => {
+            let actual = if owned { final(output)@ } else { text@ };
+            &&& (owned || final(output)@.len() == 0)
+            &&& ansi_extracted(text@, actual, final(offsets)@)
         }
     }] {
-        let mut offsets = Vec::new();
+        offsets.clear();
+        output.clear();
         let mut state = mut_state;
         kernel_proof! { empty_spans(offsets@); }
         if let Some(s) = &state {
-            ansi_open(&mut offsets, 0, s.clone());
+            ansi_open(offsets, 0, s.clone());
         }
-        let mut output = Vec::new();
         let mut owned = false;
         let mut rest = text;
         let mut count = 0;
@@ -1223,7 +1225,7 @@ verified_kernel! {
                 0 <= count <= trace_end(steps) <= text@.len(),
                 count == trace_runes(text@, steps), ansi_trace(text@, steps),
                 output@ == trace_bytes(text@, steps),
-                !owned ==> steps.len() == 0,
+                !owned ==> steps.len() == 0 && output@.len() == 0,
                 ordered_spans(offsets@, count as int),
                 state.is_some() ==> offsets@.len() > 0 && offsets@.last().offset@[1] == offsets@.last().offset@[0],
             ]
@@ -1244,21 +1246,22 @@ verified_kernel! {
                             widen_spans(offsets@, count as int, count as int + tail);
                         }
                     }
-                    let bytes = if owned {
+                    if owned {
                         order_ghost! { let before = output@ }
                         output.extend_from_slice(rest);
                         kernel_proof! { append_copy(before, output@, rest@); }
-                        Some(output)
-                    } else { None };
-                    kernel_proof! { extracted_witness(text@, bytes, offsets@, steps); }
-                    return Some((bytes, offsets, state));
+                    }
+                    kernel_proof! { extracted_witness(text@, if owned { Some(output@) } else { None }, offsets@, steps); }
+                    return Some((owned, state));
                 };
                 let before = &rest[..start];
                 if !observer.fragment(before, state.as_ref()) {
+                    output.clear();
+                    offsets.clear();
                     return None;
                 }
                 if !owned {
-                    output = Vec::with_capacity(text.len());
+                    output.reserve(text.len());
                     owned = true;
                     kernel_proof! { ansi_initial(text@); assert(steps =~= Seq::<(int,int)>::empty()); }
                 }
@@ -1287,10 +1290,10 @@ verified_kernel! {
                         kernel_proof! { widen_spans(offsets@, count as int - 1, count as int); }
                     }
                     if let Some(marker) = marker {
-                        ansi_open(&mut offsets, count, marker);
+                        ansi_open(offsets, count, marker);
                     }
                     if let Some(next) = &next {
-                        ansi_open(&mut offsets, count, next.clone());
+                        ansi_open(offsets, count, next.clone());
                     }
                     state = next;
                 }
