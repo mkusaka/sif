@@ -51,6 +51,14 @@ jobs:
           - { name: fields, crate: sif-core, glob: 'crates/sif-core/src/{tokenizer,ansi}.rs' }
           - { name: engine, crate: sif-core, glob: 'crates/sif-core/src/{cache,merger,result}.rs' }
           - { name: placeholder, crate: sif-core, glob: 'crates/sif-core/src/terminal/placeholder.rs' }
+          # Keep the options parsers, argument dispatch, and validation in separate jobs.
+          - { name: options, crate: sif-core, glob: 'crates/sif-core/src/{options.rs,options/validation.rs}' }
+          - { name: option-arguments, crate: sif-core, glob: 'crates/sif-core/src/options/arguments.rs' }
+          - { name: option-parsers, crate: sif-core, glob: 'crates/sif-core/src/options/parsers.rs' }
+          - { name: actions, crate: sif-core, glob: 'crates/sif-core/src/actions.rs' }
+          - { name: pattern, crate: sif-core, glob: 'crates/sif-core/src/pattern.rs' }
+          - { name: chunklist, crate: sif-core, glob: 'crates/sif-core/src/chunklist.rs' }
+          - { name: matcher, crate: sif-core, glob: 'crates/sif-core/src/matcher.rs' }
         shard: [0, 1, 2, 3, 4, 5, 6, 7]
     env:
       CARGO_BUILD_JOBS: '1'

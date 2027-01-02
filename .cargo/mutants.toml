@@ -26,4 +26,22 @@ exclude_re = [
     "in exercise_\\w+_parser|replace exercise_\\w+_parser",
     # `add` refuses the same keys and chunks.
     "cache\\.rs:\\d+:27: replace \\|\\| with && in ChunkCache::read",
+    # These dispatch predicates change only which implementation computes the match.
+    # Skipping the folded feasibility pass falls back to the same full scoring scope.
+    "algo\\.rs:\\d+:8: delete ! in fuzzy_match_v2_inner",
+    "algo\\.rs:\\d+:20: delete ! in fuzzy_match_v2_inner",
+    "algo\\.rs:\\d+:14: replace > with (?:<|==|>=) in fuzzy_match_v2_inner",
+    # Range classification only reads the parity, unchanged by adding instead of subtracting.
+    "unicode\\.rs:\\d+:31: replace - with \\+ in category",
+    # This uppercase delta is for ASCII a-z, handled before the table lookup.
+    "unicode\\.rs:1056:18: delete -$",
+    # An uncached Chars has no trim length and no KNOWN bit. All three fields use disjoint bits.
+    "chars\\.rs:\\d+:(?:27|35): replace \\| with \\^ in Chars::trim_length",
+    # Zero never reaches ordinal: the open ends are handled separately.
+    "tokenizer\\.rs:\\d+:28: replace < with <= in transform",
+    # Reserve hints only; Vec grows as needed without changing the command or its arguments.
+    "util_unix\\.rs:\\d+:54: replace \\+ with \\* in Executor::quote_entry_bytes",
+    "util_unix\\.rs:\\d+:59: replace \\+ with \\* in Executor::r#become",
+    # EXITED and NOWAIT set different bits.
+    "util_unix\\.rs:\\d+:50: replace \\| with \\^ in observe_exit",
 ]
