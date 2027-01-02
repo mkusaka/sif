@@ -1,6 +1,9 @@
 mod lowercase;
 
-use crate::width::{AmbiguousWidth, Cluster, decode, graphemes};
+use crate::{
+    kernels::{self, repeat_division, tab_width},
+    width::{AmbiguousWidth, Cluster, decode, graphemes},
+};
 
 /// Width with CR and LF each taking one column.
 pub fn string_width(input: impl AsRef<[u8]>) -> i32 {
@@ -26,10 +29,6 @@ fn newline_width(cluster: &[u8], width: i32) -> i32 {
         b"\r" | b"\n" => 1,
         _ => width,
     }
-}
-
-fn tab_width(width: i32, prefix_width: i32, tabstop: i32) -> i32 {
-    tabstop - (prefix_width + width) % tabstop
 }
 
 /// Width including tabs, and the scalar index of the first cluster over the
@@ -153,7 +152,32 @@ pub fn truncate_with(
 pub trait ConstrainValue: Sized {
     fn min_value(self, other: Self) -> Self;
     fn max_value(self, other: Self) -> Self;
+
+    #[doc(hidden)]
+    #[inline]
+    fn constrained(self, minimum: Self, maximum: Self) -> Self {
+        self.min_value(maximum).max_value(minimum)
+    }
 }
+
+macro_rules! integer_values {
+    ($($t:ty => $kernel:ident),* $(,)?) => {$ (
+        impl ConstrainValue for $t {
+            fn min_value(self, other: Self) -> Self { Ord::min(self, other) }
+            fn max_value(self, other: Self) -> Self { Ord::max(self, other) }
+            #[inline]
+            fn constrained(self, minimum: Self, maximum: Self) -> Self {
+                kernels::$kernel(self, minimum, maximum)
+            }
+        }
+    )* };
+}
+integer_values!(
+    i8 => constrain_i8, i16 => constrain_i16, i32 => constrain_i32,
+    i64 => constrain_i64, i128 => constrain_i128, isize => constrain_isize,
+    u8 => constrain_u8, u16 => constrain_u16, u32 => constrain_u32,
+    u64 => constrain_u64, u128 => constrain_u128, usize => constrain_usize,
+);
 
 macro_rules! ordered_values {
     ($($t:ty),* $(,)?) => {$ (
@@ -163,24 +187,7 @@ macro_rules! ordered_values {
         }
     )* };
 }
-ordered_values!(
-    i8,
-    i16,
-    i32,
-    i64,
-    i128,
-    isize,
-    u8,
-    u16,
-    u32,
-    u64,
-    u128,
-    usize,
-    char,
-    &str,
-    String,
-    std::time::Duration
-);
+ordered_values!(char, &str, String, std::time::Duration);
 
 macro_rules! float_values {
     ($($t:ty),* $(,)?) => {$ (
@@ -197,7 +204,7 @@ macro_rules! float_values {
 float_values!(f32, f64);
 
 pub fn constrain<T: ConstrainValue>(val: T, minimum: T, maximum: T) -> T {
-    val.min_value(maximum).max_value(minimum)
+    val.constrained(minimum, maximum)
 }
 
 pub fn as_uint16(val: i32) -> u16 {
@@ -220,9 +227,8 @@ pub fn repeat_to_fill_with(
     limit: i32,
     ambiguous: AmbiguousWidth,
 ) -> String {
-    let (length, limit) = (i64::from(length), i64::from(limit));
-    let times = usize::try_from(limit / length).expect("negative repeat count");
-    let mut rest = limit % length;
+    let (times, mut rest) = repeat_division(length, limit);
+    let times = usize::try_from(times).expect("negative repeat count");
     let mut output = input.repeat(times);
     if rest > 0 {
         let mut end = 0;
@@ -259,14 +265,45 @@ fn simple_lowercase(ch: char) -> char {
     }
     let cp = u32::from(ch);
     let ranges = lowercase::RANGES;
-    let index = ranges.partition_point(|&(_, end, _, _)| end < cp);
-    if let Some(&(start, _, stride, delta)) = ranges.get(index)
-        && cp >= start
-        && (cp - start).is_multiple_of(stride)
-    {
-        return char::from_u32((cp as i32 + delta) as u32).unwrap();
+    if let Some(index) = kernels::lowercase_range(ranges, cp) {
+        let (start, _, stride, delta) = ranges[index];
+        if (cp - start).is_multiple_of(stride) {
+            return char::from_u32((cp as i32 + delta) as u32).unwrap();
+        }
     }
     ch
+}
+
+#[cfg(test)]
+#[test]
+fn lowercase_range_boundaries() {
+    let ranges = lowercase::RANGES;
+    assert_eq!(kernels::lowercase_range(&[], 0), None);
+    let mut next = 0;
+    for (i, &(start, end, _, _)) in ranges.iter().enumerate() {
+        assert!(next <= start && start <= end);
+        if next < start {
+            assert_eq!(kernels::lowercase_range(ranges, next), None);
+            assert_eq!(kernels::lowercase_range(ranges, start - 1), None);
+        }
+        assert_eq!(kernels::lowercase_range(ranges, start), Some(i));
+        assert_eq!(kernels::lowercase_range(ranges, end), Some(i));
+        next = end + 1;
+    }
+    assert_eq!(kernels::lowercase_range(ranges, next), None);
+}
+
+#[cfg(test)]
+#[test]
+fn tab_and_repeat_arithmetic_boundaries() {
+    assert_eq!(tab_width(1, 7, 8), 8);
+    assert_eq!(tab_width(0, 7, 8), 1);
+    assert_eq!(tab_width(0, i32::MAX, i32::MAX), i32::MAX);
+    assert_eq!(repeat_division(-1, i32::MIN), (1i64 << 31, 0));
+    assert_eq!(repeat_division(7, -19), (-2, -5));
+    assert_eq!(repeat_division(-7, 19), (-2, 5));
+    assert_eq!(repeat_division(-7, -19), (2, -5));
+    assert_eq!(repeat_division(7, 19), (2, 5));
 }
 
 #[cfg(test)]

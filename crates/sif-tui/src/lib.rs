@@ -1,6 +1,8 @@
 //! Terminal renderer.
 
 #[cfg(unix)]
+mod kernels;
+#[cfg(unix)]
 pub mod light;
 #[cfg(unix)]
 pub mod light_unix;
