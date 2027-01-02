@@ -43,12 +43,13 @@ pub(crate) fn stderr_rdev() -> io::Result<u64> {
 }
 
 pub(crate) fn termios(fd: RawFd) -> io::Result<libc::termios> {
-    let mut term = std::mem::MaybeUninit::uninit();
-    // SAFETY: tcgetattr initializes the termios on success.
+    // musl leaves the control characters that the kernel does not have as they are.
+    let mut term = std::mem::MaybeUninit::zeroed();
+    // SAFETY: tcgetattr only writes a termios.
     if unsafe { libc::tcgetattr(fd, term.as_mut_ptr()) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    // SAFETY: tcgetattr succeeded.
+    // SAFETY: Zeros are valid, and tcgetattr succeeded.
     Ok(unsafe { term.assume_init() })
 }
 

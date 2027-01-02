@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Build a release binary optimized with a profile of typical filter commands.
 
-Needs the llvm-tools component of the Rust toolchain. Arguments are passed to cargo build.
+Needs the llvm-tools component of the Rust toolchain. Set CARGO_BUILD_TARGET to build for another
+target that this machine can run. Arguments are passed to cargo build.
 """
 
 import os
@@ -32,6 +33,7 @@ def main():
     profdata = Path(rustc('--print', 'sysroot'), 'lib/rustlib', host, 'bin/llvm-profdata')
     if not profdata.exists():
         sys.exit('llvm-profdata not found; run: rustup component add llvm-tools')
+    trained = target / 'pgo' / os.environ.get('CARGO_BUILD_TARGET', '') / 'release/sif'
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         build(f'-Cprofile-generate={tmp}/raw', target / 'pgo')
@@ -40,7 +42,7 @@ def main():
         env = {'PATH': os.environ['PATH'], 'HOME': str(tmp), 'LC_ALL': 'C.UTF-8'}
         for corpus, args in CASES.values():
             with open(tmp / corpus, 'rb') as source:
-                proc = subprocess.run([target / 'pgo/release/sif', *args], stdin=source,
+                proc = subprocess.run([trained, *args], stdin=source,
                                       stdout=subprocess.DEVNULL, env=env)
             if proc.returncode not in (0, 1):  # 1: nothing matched
                 sys.exit(f'training command {args} exited with {proc.returncode}')

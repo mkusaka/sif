@@ -13,6 +13,10 @@ use sif_core::{
     zellij::run_zellij,
 };
 
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 // The fzf revision that this port follows is recorded in docs/porting.md.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAN_PAGE: &str = include_str!("../man/man1/fzf.1");

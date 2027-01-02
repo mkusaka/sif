@@ -19,3 +19,7 @@ profiling = ["sif-core/profiling", "dep:sif-util", "sif-util/profiling"]
 [dependencies]
 sif-core.workspace = true
 sif-util = { workspace = true, optional = true }
+
+# The allocator of musl is slow, above all with several threads.
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc = { version = "0.1", default-features = false }

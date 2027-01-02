@@ -57,38 +57,50 @@ jobs:
             runner: macos-26
           - target: darwin_amd64
             runner: macos-26-intel
-          # The oldest image, so that the binary runs with glibc 2.35 and later.
+          # Static binaries, which run on any distribution.
           - target: linux_amd64
-            runner: ubuntu-22.04
+            runner: ubuntu-26.04
+            rust_target: x86_64-unknown-linux-musl
           - target: linux_arm64
-            runner: ubuntu-22.04-arm
+            runner: ubuntu-26.04-arm
+            rust_target: aarch64-unknown-linux-musl
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install Rust
         run: rustup toolchain install 1.101.0 --profile minimal --component llvm-tools && rustup default 1.101.0
+      - name: Target musl
+        if: runner.os == 'Linux'
+        env:
+          RUST_TARGET: ${{ matrix.rust_target }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes musl-tools
+          rustup target add "$RUST_TARGET"
+          echo "CARGO_BUILD_TARGET=$RUST_TARGET" >> "$GITHUB_ENV"
       - name: Build binary
         env:
           CARGO_PROFILE_RELEASE_STRIP: "true"
-        run: python3 scripts/pgo-build.py
-      - name: Check the required glibc
+        run: |
+          python3 scripts/pgo-build.py
+          echo "BIN_DIR=target/${CARGO_BUILD_TARGET:+$CARGO_BUILD_TARGET/}release" >> "$GITHUB_ENV"
+      - name: Check that the binary is static
         if: runner.os == 'Linux'
         run: |
-          newest=$(objdump -T target/release/sif | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -n 1)
-          echo "needs $newest"
-          [[ "$(printf '%s\nGLIBC_2.35\n' "$newest" | sort -V | tail -n 1)" == GLIBC_2.35 ]]
+          file "$BIN_DIR/sif"
+          ! readelf --dynamic --program-headers "$BIN_DIR/sif" | grep -E 'NEEDED|INTERP'
       - name: Package archive
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
           VERSION: ${{ needs.verify.outputs.version }}
         run: |
-          target/release/sif --version | grep -F "$VERSION"
-          [[ "$(printf 'hello\nworld\n' | target/release/sif -f wld)" == world ]]
+          "$BIN_DIR/sif" --version | grep -F "$VERSION"
+          [[ "$(printf 'hello\nworld\n' | "$BIN_DIR/sif" -f wld)" == world ]]
           mkdir -p dist
           cp crates/sif/man/man1/fzf.1 "$RUNNER_TEMP/sif.1"
-          tar -czf "dist/sif_${TARGET}.tar.gz" -C target/release sif -C "$GITHUB_WORKSPACE" LICENSE LICENSE-fzf README.md -C "$RUNNER_TEMP" sif.1
+          tar -czf "dist/sif_${TARGET}.tar.gz" -C "$BIN_DIR" sif -C "$GITHUB_WORKSPACE" LICENSE LICENSE-fzf README.md -C "$RUNNER_TEMP" sif.1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sif_${{ matrix.target }}

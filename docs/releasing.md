@@ -17,5 +17,9 @@ a fine-grained token for the tap repository with write access to its contents.
 `sif --version` prints the version of sif only. The fzf version and revision that
 the port follows are in the [porting guide](porting.md).
 
-The Linux binaries are built on the oldest runner image; the
-workflow fails if they need a glibc newer than 2.35.
+The Linux binaries are linked statically with musl, and the workflow fails if they
+need a shared library. These builds use mimalloc, as the allocator of musl takes up
+to 1.9 times the instructions in `scripts/instructions.py`.
+
+Searching a million lines on the CI runners, they took 3–5% (Arm) and 17–56% (x86-64)
+less time than the glibc builds, and about 30% more memory (200 instead of 160 MB).

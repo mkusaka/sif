@@ -20,7 +20,8 @@ brew install mkusaka/tap/sif
 ```
 
 The [releases](https://github.com/mkusaka/sif/releases) have the same binaries for
-Apple Silicon, Intel Macs, and x86-64 and Arm Linux with glibc 2.35 or later.
+Apple Silicon, Intel Macs, and x86-64 and Arm Linux. The Linux binaries are static and
+run on any distribution, including Alpine.
 
 ## Build and install from source
 
