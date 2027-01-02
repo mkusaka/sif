@@ -252,6 +252,20 @@ pub fn join_tokens(tokens: &[Token]) -> Vec<u8> {
     out
 }
 
+/// Append the text of `join_tokens(&transform(tokens, ranges))` without
+/// building the intermediate fields.
+pub fn append_fields(out: &mut Vec<u8>, tokens: &[Token], ranges: &[Range]) {
+    let n = tokens.len() as i64;
+    for range in ranges {
+        let (begin, end, _) = crate::kernels::field_bounds(range.begin, range.end, n);
+        if begin < end {
+            for token in &tokens[begin as usize..end as usize] {
+                out.extend_from_slice(&token.text.to_bytes());
+            }
+        }
+    }
+}
+
 pub fn transform(tokens: &[Token], with_nth: &[Range]) -> Vec<Token> {
     let n = tokens.len() as i64;
     with_nth

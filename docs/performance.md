@@ -680,3 +680,34 @@ before and 2 µs after. The outside-in median toggle fell from 15.54 to
 4.25 ms on the loaded host. Accept wall times went in the opposite direction
 in that sweep (653 to 825 ms), despite fewer retired instructions. The printer
 and output destination did not change. Confirm the wall-time results on CI.
+
+## Round five: printing and decoding
+
+Sampling 40 filter commands by instruction count (`/usr/bin/time -l`, one scan
+thread, 200k records) showed a different bottleneck from the matcher: commands
+with many matches spent 75-89% of CPU time in `write`, one call per record.
+Counts include the kernel. They are less sensitive to other load than wall
+time, but are not latency measurements.
+
+| Change | Workload | Instructions before | After |
+| --- | --- | ---: | ---: |
+| Write records in 64 KiB blocks | paths, empty query | 5,101M | 433M |
+| | paths, `+s`, `e` (streaming) | 5,097M | 627M |
+| | paths, `rs$` | 5,269M | 614M |
+| | CJK, `日本` | 3,406M | 1,004M |
+| Encode decoded text directly into the block | paths, empty query | 434M | 314M |
+| | CJK, `日本` | 1,004M | 857M |
+| Widen ASCII runs as blocks while decoding | paths, no match | 287M | 249M |
+| | paths, empty query | 310M | 277M |
+| Append selected fields without intermediate tokens | `--with-nth='{2} {1}'` | 2,261M | 2,023M |
+
+fzf also writes each record separately; it takes 5,455M for the first row. The
+streaming filter flushes after every read of its input, so a slow producer
+still sees each match at once. The interactive finder prints only on exit.
+
+Not retained: validating a whole record before decoding instead of walking its
+valid chunks (at most 1%). CJK decoding, per-field tokens for `--with-nth`, and
+ANSI color spans are the remaining allocation-heavy paths.
+
+The `kernel_ir` checks now include the final matrix row: no stack slots, and no
+failure call beyond the entry slice and the first bonus of a consecutive run.

@@ -8,7 +8,7 @@ use sif_tui::tui::BorderShape;
 use sif_util::width::{AmbiguousWidth, graphemes, string_width};
 
 use super::*;
-use crate::tokenizer::{join_tokens, parse_range, strip_last_delimiter, transform};
+use crate::tokenizer::{append_fields, parse_range, strip_last_delimiter};
 
 pub(super) static SPLIT: LazyLock<Regex> = LazyLock::new(|| Regex::new("[,:]+").unwrap());
 
@@ -131,7 +131,11 @@ pub fn nth_transformer(input: &str) -> Result<NthTransformer, String> {
         let ranges: Arc<[Range]> = split_nth(input)?.into();
         return Ok(Box::new(move |_| {
             let ranges = Arc::clone(&ranges);
-            Box::new(move |tokens, _| join_tokens(&transform(tokens, &ranges)))
+            Box::new(move |tokens, _| {
+                let mut result = Vec::new();
+                append_fields(&mut result, tokens, &ranges);
+                result
+            })
         }));
     }
     enum Part {
@@ -174,10 +178,12 @@ pub fn nth_transformer(input: &str) -> Result<NthTransformer, String> {
                     Part::Literal(text) => result.extend(text),
                     Part::Index if index >= 0 => result.extend(index.to_string().bytes()),
                     Part::Index => {}
-                    Part::Fields(ranges) => result.extend(strip_last_delimiter(
-                        &join_tokens(&transform(tokens, ranges)),
-                        &delimiter,
-                    )),
+                    Part::Fields(ranges) => {
+                        let start = result.len();
+                        append_fields(&mut result, tokens, ranges);
+                        let len = strip_last_delimiter(&result[start..], &delimiter).len();
+                        result.truncate(start + len);
+                    }
                 }
             }
             result

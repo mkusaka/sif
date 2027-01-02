@@ -61,3 +61,26 @@ fn slab_split_has_no_allocation_or_panic() {
         kernels::score_split,
     );
 }
+
+#[allow(clippy::too_many_arguments)]
+fn last_row(
+    h: &mut [i16],
+    c: &mut [i16],
+    diag_h: &[i16],
+    diag_c: &[i16],
+    text: &[char],
+    bonuses: &[i16],
+    col: usize,
+    needle: char,
+    forward: bool,
+) -> (i16, usize) {
+    kernels::fill_v2_row::<true>(h, c, diag_h, diag_c, text, bonuses, col, needle, forward)
+}
+
+// Two failure calls are expected: slicing the bonuses on entry, and reading the
+// first bonus of a consecutive run. A third would be a check in every cell.
+#[test]
+#[ignore = "rebuilds with LLVM IR; run with the pinned compiler"]
+fn matrix_row_checks_bounds_outside_the_ordinary_cell() {
+    assert_ir!(allocas.len().eq(0) & calls.len().le(2), last_row);
+}

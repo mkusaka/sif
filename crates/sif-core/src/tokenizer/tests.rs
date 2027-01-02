@@ -49,3 +49,34 @@ fn selecting_one_field_reuses_it_but_full_range_rebuilds_text() {
         assert_eq!(field.prefix_length, 2);
     }
 }
+
+#[test]
+fn appended_fields_match_joined_transformed_fields() {
+    let ranges =
+        ["1", "2..", "..-2", "..", "-1", "4..2", "9", "-9.."].map(|r| parse_range(r).unwrap());
+    for text in [
+        &b""[..],
+        b" a  bc d ",
+        "α β\tg".as_bytes(),
+        b"\xe7\x95 \x8c x\xff",
+    ] {
+        for delimiter in [
+            Delimiter::Awk,
+            Delimiter::Literal(b" ".to_vec()),
+            Delimiter::Literal(b"".to_vec()),
+        ] {
+            for tokens in [
+                tokenize(text, &delimiter),
+                tokenize_decoded_fields(text, &delimiter),
+            ] {
+                let mut out = b"prefix".to_vec();
+                append_fields(&mut out, &tokens, &ranges);
+                assert_eq!(
+                    out[6..],
+                    join_tokens(&transform(&tokens, &ranges)),
+                    "{text:?}"
+                );
+            }
+        }
+    }
+}
