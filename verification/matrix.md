@@ -31,7 +31,17 @@
   Verus invocation does not link. The decoded-rune path through `rune_fuzzy_index`
   discharges the common endpoint algorithm's callback contracts with the shared
   rune scans, including the vectorizable chunk bodies.
-- `rune_prefilterable`, `ascii_fuzzy_index`, `folded_ascii_subsequence`: the prefilter routing and Unicode foldability rejection are not verified. Their end-to-end soundness needs a link between `Chars` foldability metadata, the Unicode category/case tables, the normalization map and the actual values of the three callback implementations. The existing exhaustive/table and differential tests cover this boundary. The streaming folded-ASCII feasibility loop itself still uses the production iterator/predicate rather than a verified indexed loop; no formal theorem about its result is claimed.
+- The scan loops for `ascii_fuzzy_index` and `folded_ascii_start` have
+  [feasibility and extremality contracts](scans.md). Storage dispatch and the
+  link between the Unicode foldability metadata, acceptance predicate and V2
+  folding still rely on the actual tables and exhaustive checks. On a sparse
+  foldable line the adapter trims only before the earliest possible head's
+  predecessor. No removed rune can seed the first row or affect a later score:
+  the row is zero until the first actual head and column bonuses depend only
+  on the previous/current raw classes. Keeping the predecessor supplies the
+  same previous class at the head. The last column bound is unchanged. Span,
+  score and position comparisons with the full-scope adapter exercise this
+  equivalence, which is not a theorem about the complete V2 adapter.
 - `Scratch::{new,take,deref,deref_mut}` and `fuzzy_match_v2_inner`: ownership/allocator and `Chars` orchestration remain ordinary Rust. The proof does not cover the conversion from a `Chars` representation to the scoped rune scratch, profiling counters, or the choice of a fast path versus V1. `fuzzy_match_v2_single` and `fuzzy_match_v2_two` are adapters around the verified scan bodies and the unverified scheme/search functions listed above. The V1 and exact matching loops and `calculate_score` are not part of V2.
 
 ## Negative controls and checks

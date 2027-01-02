@@ -16,7 +16,8 @@ choose a new policy for these inputs.
 | `calculate_score` | With a minimal feasible end and bounded length and bonuses, every pattern index access and `i32` update is in bounds. The score equals the recursive hit/gap and chunk-bonus rule. Optional positions are strictly increasing, in the span, and one per matching pattern rune. |
 | `exact_scan`, `exact_scored`, `boundary_ok`, `boundary_score` | The scan terminates, including on candidate restarts and jumps. `next` may conservatively stop at a nonmatch, but must not pass a position where the first character in scan order can match; `None` certifies the entire remainder. `log_without_head` shows that a jump preserves the ordered occurrence log. As before, the scan finds an occurrence iff one satisfies the boundary policy, and chooses the first with maximum starting bonus through the first threshold hit (or through exhaustion). Boundary matches obey the separator conditions and underscore deductions. Exact scoring is composed with the occurrence proof. |
 | `prefix_span`, `suffix_span`, `equal_span`, `aligned_scan`, `aligned_score`, `equal_scored`, `equal_score` | The trimmed span fits exactly the corresponding alignment policy; success requires and is guaranteed by equality at every aligned pair, including optional normalization of the equal matcher's pattern. Successful prefix/suffix scores follow the same recursive scorer; equal scores are linear in pattern length. |
-| `fuzzy_index`, `folded_subsequence` | For a nonempty pattern, the finder succeeds iff there is a subsequence under the byte/rune finder predicate. The returned scope starts at the first head hit minus its optional predecessor and ends after the last tail hit; it contains **every** feasible alignment. The folded scan succeeds iff the pattern is a subsequence under its predicate, with ASCII uppercase computed according to the case flag. |
+| `fuzzy_index`, `folded_subsequence`, `folded_subsequence_scalar` | The byte/rune scope contains **every** feasible alignment, with one predecessor if available and an end just after the last tail hit. Both folded scans succeed iff the pattern is a subsequence under their predicate, with ASCII uppercase computed according to the case flag. The chunked path also returns the earliest accepted head (zero for an empty pattern). |
+| `first_folded` | Returns the first index at or after `from` accepted by the caller's predicate, or `None` iff no such index exists. The predicate may reject any candidate, but must not accept a noncandidate. False positives advance by one past their index before resuming the chunk search. |
 | `prefilterable`, `fold_char`, `class_bonus` | The rune-prefilter gate checks the ASCII fold flag or the non-ASCII stability predicate as appropriate. Folding applies lowercase before normalization, each only when enabled. Every scheme cell obeys the character-transition bonus rule, stays in `0..=10`, and gives at least 8 after a separator. |
 
 The V1, exact, aligned, and prefilter executable bodies are in
@@ -51,10 +52,15 @@ iterator, slice, ASCII uppercase, and vector operations use vstd specs.
   a hit in the skipped interval. The adapter reflects backward byte/rune
   offsets before returning them. Byte storage is ASCII, and the forward fuzzy
   scope includes one predecessor unless its start is zero. The decoded-text
-  adapter jumps only when the same fold gate as `ascii_fuzzy_index` admitted
-  the raw-rune prefilter (a bypass gives the full scope). The fold preimages
-  are checked against the actual Unicode tables by
-  `exact_rune_jump_gate_covers_non_ascii_fold_preimages`.
+  raw-rune jump uses the same fold gate as `ascii_fuzzy_index` (a bypass gives
+  the full scope). With a bypass and an ASCII head, the new adapter can instead
+  use `next_folded_candidate`, whose extremality guarantee is in scan order.
+  For a repeated head, an exhausted `first_folded` search for the other end
+  certifies that no exact occurrence exists, including in boundary mode.
+  The compile-time table checks and `exact_rune_jump_gate_covers_non_ascii_fold_preimages`
+  establish that either callback's skipped runes cannot fold to its ASCII
+  needle. The choice to step or jump uses a density sample, not a correctness
+  assumption.
 - `prefix_match`, `suffix_match`, and `equal_match` pass whitespace counts
   obtained by scanning only the text, so each is at most `Chars::len`.
   The equal counts can overlap on all-white text; `equal_span` handles this.
@@ -82,10 +88,11 @@ iterator, slice, ASCII uppercase, and vector operations use vstd specs.
   or bypasses the prefilter. Its Unicode table premises
   are not inferred by Verus. For an empty pattern the internal `fuzzy_index`
   helper still returns `None`; matchers handle emptiness first.
-- `folded_ascii_subsequence` supplies its existing acceptance predicate for
-  raw/ASCII-case-pair, foldable lowercase, and normalization hits. The proof
-  does not claim that the Unicode fold tables implement that predicate's
-  intended relationship to V2's folding; the Unicode guard tests exercise it.
+- `folded_ascii_start` supplies the existing acceptance predicate for raw,
+  ASCII case-pair, foldable lowercase, and normalization hits. The fold bitmap
+  is zero below U+00C0, so every predicate hit is a candidate. Guard tests check
+  the link from the predicate to V2's actual fold. The verified earliest head
+  lets the adapter retain just one predecessor for [V2 scoring](matrix.md).
   `prefilterable` and `fold_char` take pure scalar callbacks, with no indexing
   preconditions.
 
@@ -109,7 +116,9 @@ With one executable mutation at a time, `--verify-function` rejected all of:
 | `boundary_ok` | Omit the right-hand constraint. |
 | `boundary_score` | Omit the right underscore deduction. |
 | `equal_score` | Omit the extra first-rune bonus. |
-| `folded_subsequence` | Return true on the first missing needle. |
+| `folded_subsequence_scalar` | Return true on the first missing needle. |
+| `folded_subsequence` | Return the final exclusive endpoint instead of the first head. |
+| `first_folded` | Accept the first candidate without calling the acceptance predicate. |
 | `equal_scored` | Pass zero instead of the scheme's white bonus. |
 | `class_bonus` | Use the boundary score instead of the camel-case/digit score. |
 | `fold_char` | Apply normalization on the wrong flag. |
@@ -131,19 +140,24 @@ exact candidate jumps; see the [instruction-count measurements](../docs/performa
 The retained scalar exact loop is a test oracle for both representations, both
 scan directions, boundary mode, case and normalization, and matches adjacent
 to or beyond SIMD chunk boundaries. The IR exhaustion assertion checks that a
-`None` candidate leaves no loop, call, or text load. The folded proof uses a slice iterator and `any`, not per-rune indexing: the
-ordinary case-sensitive no-hit inner cycle retains the same loads, tests and
-branches. These are code-generation checks, not timing claims or a speed
-claim for every path.
+`None` candidate leaves no loop, call, or text load. The short/dense folded
+fallback keeps the original slice iterator and `any`. The sparse path keeps the
+same greedy frontier, advancing only to a verified candidate and evaluating the
+same predicate at that index. Its scalar oracle tests both exact scan directions
+and all chunk alignments, case flags and normalization flags
+for folded feasibility. See the [instruction counts](../docs/performance.md#round-five-folded-candidates).
 
 The existing Go-derived tests were retained. New tests enumerate small V1
 witnesses and scopes independently, exercise overlaps, missing needles and
 threshold exits, and check scoring, trimming, folding, and separator cases.
 The original proof round agreed with Go on 60 filter cases across V1, exact,
 boundary, prefix, suffix and equal, each over 11,110 ASCII/mixed-case/accented
-lines. For candidate jumps, the scalar oracle compares 4,791,312 exact
-results, including score and span. All six ignored IR assertions pass with
-Rust 1.101.0.
+lines. For candidate jumps, the scalar oracle compares 4,921,872 exact
+results, including score and span. The folded-candidate follow-up adds a
+320,000-case scalar subsequence/earliest-head comparison and 4,000 V2
+full-scope comparisons of score, span and optional positions. The full
+verification run has 1,037 verified functions and no errors. All six ignored
+IR tests pass with Rust 1.101.0, including both variants of the mask check.
 
 ## Remaining nontrivial adapter code
 
@@ -154,7 +168,7 @@ Rust 1.101.0.
   and storage/Unicode-fold eligibility dispatch remain outside Verus. The
   `rune_fuzzy_index` adapter now discharges its first/last contracts using the
   shared rune scans.
-- `folded_ascii_subsequence` and `rune_prefilterable`: the loops and
+- `folded_ascii_start` and `rune_prefilterable`: the loops and
   policy gates are proved; Unicode category, case mapping, and normalization
   inside their predicates are supplied as read-only callbacks.
 - `fuzzy_match_v1`/`fuzzy_match_v1_inner`, `exact_match_naive`/
@@ -165,4 +179,5 @@ Rust 1.101.0.
   window checks and scoring calls are verified. `Query::fold` delegates to the
   verified flag composition and uses the external Unicode table routines.
 
-No `fuzzy_match_v2*`, `fill_v2_row`, or `backtrace` body was changed.
+The V2 adapter uses the new prefix bound; `scan_v2`, `fill_v2_row`, and
+`backtrace` are unchanged.

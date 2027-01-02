@@ -129,7 +129,8 @@ Tests check absence of panic paths, calls and allocas, including in `ascii_prefi
 and `count_runes`. Both orientations of the directional index and their
 hand-written equivalents must be branch-free. The eight-rune mask builder
 must also be branch-free and fit an IR size bound that rules out scalarized
-lane comparisons. The decoded field's ASCII check also has an IR size budget
+lane comparisons, both for raw equality and for the folded variant with the
+U+00C0 cutoff. The decoded field's ASCII check also has an IR size budget
 for the eight-lane OR reduction and its scalar tail. An exhausted
 exact-candidate callback must not enter the scalar exact loop or load its text.
 These are structural checks, not exact machine-instruction counts, and do not

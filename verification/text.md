@@ -11,8 +11,8 @@ operations, and the remaining case-table arithmetic.
 | --- | --- |
 | `count_runes` | The SWAR word loop, popcount, and scalar tail together count exactly the bytes outside `0x80..=0xbf`. On valid UTF-8 this equals the decoded scalar count. No UTF-8 precondition is needed for the byte theorem. |
 | `scalar_prefix`, `decode_scalar`, `byte_offset`, `decoded_count` | The first scalar satisfies the vstd UTF-8 validity/decoding specification. An invalid start consumes one byte and decodes to U+FFFD. Offsets advance by exactly the chosen number of decodes (or stop at end of input) and are character boundaries on valid UTF-8. Counts and offsets also follow the one-invalid-byte rule on malformed input. |
-| `rune_chunk_hits` | Exactly one bit per lane: bit `i` is set iff the rune in lane `i` equals either needle. All bits above lane seven are zero. |
-| `first_rune_pair`, `last_rune_pair`, `index_rune`, `last_index_rune`, `index_ascii_rune`, `last_index_ascii_rune` | First/last occurrence in the suffix, with `None` exactly when none exists; includes out-of-range `from`. Chunk masks, the least/greatest set-bit index and the scalar remainder preserve the same extremal hit. The ASCII alternate is uppercase only for a lowercase ASCII needle in insensitive mode. |
+| `rune_candidate`, `rune_chunk_hits` | A candidate equals either needle or, in folded mode, is at least U+00C0. The mask sets exactly the bits for candidate lanes; bits above lane seven are zero. |
+| `first_rune_pair`, `last_rune_pair`, `next_folded_candidate`, `index_rune`, `last_index_rune`, `index_ascii_rune`, `last_index_ascii_rune` | First/last candidate or raw hit in the suffix, with `None` exactly when none exists; includes out-of-range `from` for the pair searches. Chunk masks, the least/greatest set-bit index and the scalar remainder preserve the same extremal hit. `next_folded_candidate` reflects the backward search back into scan order. The ASCII alternate is uppercase only for a lowercase ASCII needle in insensitive mode. |
 | `leading_bytes`, `trailing_bytes`, `leading_runes`, `trailing_runes`, `trimmed_bytes`, `trimmed_runes` | The scans find the maximal whitespace runs (using the Unicode White_Space predicate); trimming is the interval from the first to the last non-whitespace scalar, saturated to `u16`, or zero for all whitespace. |
 | `suffix_bytes`, `suffix_runes`, `copy_byte_runes`, `copy_char_runes` | The suffix test returns exactly the start of an exact suffix or `None`. Byte copying widens each byte exactly, and rune copying preserves the destination beyond the available input. |
 | `num_byte_lines`, `num_rune_lines`, `split_lines` | Line counting is one plus LF occurrences, clipped at the cap with the original representation-dependent zero-cap edge. The logical line splitter retains each LF in the preceding line and emits the exact original input when uncapped, or a prefix when capped. |
@@ -63,8 +63,12 @@ operations, and the remaining case-table arithmetic.
   These are checks on the same compiled tables, not checks on a second
   table or a proof of equivalence to the generator. `Prop::for_char` checks
   the ASCII boundary before calling `width_run`. The folding bitmap starts
-  at `FOLD_LO` and ends well within the u32 addressable range. The implication
-  that every normalization key is flagged is covered by the exhaustive
+  at `FOLD_LO` (U+00C0) and ends well within the u32 addressable range. Constant
+  evaluation checks that the actual normalization table has no keys below
+  U+00C0 and the actual lowercase table leaves U+0080 through U+00BF unchanged.
+  Together with ASCII lowercase this makes the folded candidate predicate
+  conservative for an ASCII pattern. The implication that every normalization
+  key is flagged is covered by the exhaustive
   `test_normalized_keys_are_flagged` and `test_normalize_rune_unchanged_by_guard`.
 - Preexisting `repeat_division` conditions (nonzero pattern width and a
   nonnegative representable repeat count for `String::repeat`) remain.
@@ -99,7 +103,11 @@ For the chunked scans, Verus rejected three separate executable mutations:
 compare lane six again instead of lane seven when building the mask, return the
 chunk base instead of the first set lane, and return the chunk base instead of
 the last set lane. The mask and scan proofs use the existing `as_chunks` contract
-and vstd's zero-count specs; there are no new trusted assumptions.
+and vstd's zero-count specs; there are no new trusted assumptions. Folded-mode
+negative controls use `>` instead of `>=` at the cutoff, drop the folded
+comparison in lane seven, omit the second needle in each scalar tail, return
+the chunk base in either direction, and return the physical rather than the
+reflected candidate index.
 
 ## Findings and remaining boundaries
 
@@ -160,8 +168,9 @@ The current rune scans compare eight lanes at once and inspect the first or last
 set bit only in a matching chunk. In Rust 1.101.0 release assembly, x86-64 uses
 SSE2 `pcmpeqd` and `pmovmskb`; AArch64 uses NEON `cmeq.4s` and narrows the
 comparison lanes before checking the result. A `kernel_ir` assertion bounds the
-branchless mask builder's IR size so scalarizing the lane comparisons fails the
-check. The exhaustive test compares both directions against the old scalar
+branchless mask builders' IR sizes so scalarizing the lane comparisons fails the
+check. Folded mode also emits `pcmpgtd` on SSE2 and `cmhi.4s` on NEON for the
+cutoff. The exhaustive test compares both directions against the old scalar
 loops, including every ternary eight-rune block at every suffix alignment.
 See [the filter measurements](../docs/performance.md#round-five-chunked-rune-search).
 

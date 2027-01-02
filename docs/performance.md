@@ -1010,3 +1010,53 @@ baseline targets (command above) shows `pcmpeqd`/`pmovmskb` on x86-64 and
 `cmeq.4s` with lane narrowing on AArch64 in the decoded candidate searches.
 The exact-scan IR assertion additionally checks that an exhausted callback
 eliminates the scalar scan entirely.
+
+## Round five: folded candidates
+
+A decoded line with the fold flag no longer always has to step over every
+rune. For an ASCII needle, the eight-lane mask accepts the needle, its ASCII
+case partner when relevant, and every rune at or above U+00C0. The last
+comparison is deliberately conservative: it rules out ASCII runs without
+consulting the Unicode tables, but every surviving candidate still goes
+through the original acceptance rule. Exact matching uses the mask in either
+scan direction, including boundary-exact. The V2 prefilter uses the same
+mask to find the next greedy hit and keeps a predecessor before the earliest
+possible head, allowing scoring to omit the irrelevant prefix. The V2 slab
+budget still uses the full line length.
+
+Short lines and lines sampled as dense keep scalar stepping. On long sparse
+lines exact matching also checks the eight lanes at the scanning edge: if all
+lanes are candidates and the edge starts with a literal head, an exact folded
+search for the other end can reject a repeated-head miss before the scalar
+scan. For example, `aaab` in a long run of `a` does not need to restart at every
+`a`. An absent tail cannot produce an occurrence; a present tail leaves
+selection unchanged. The extra search is linear and uses constant space, so
+the exact worst case remains O(text length × pattern length). The feasibility
+scan is linear: the cursor advances after every candidate and only a partial
+chunk can be examined again. No scratch allocation was added.
+
+The generic raw-rune gate still cannot certify absence on foldable text. V1
+and the decoded V2 singleton retain their existing feasibility routes; the
+former cannot use V2's scoring scope in place of its directional window, and
+the latter can already stop at its first qualifying forward hit. Prefix and
+suffix match fixed alignments and do not search for candidates. Non-ASCII
+needles and byte-backed records keep the existing searches.
+
+The initial edge-only density probe missed a long accent run with an ASCII
+suffix: backward exact `main` took 3,409M → 3,986M instructions. Sampling the
+interior fixes that. Probing only the same alignment in the middle also let a
+periodic accent run through: forward `zqx` took 1,024M → 1,055M. The final probe
+checks adjacent positions there. Using just the conservative mask to reject a
+missing tail was insufficient: a lone accent is a candidate even when it
+cannot fold to the tail. The verified tail search checks the actual fold.
+
+The [96-case instruction-count matrix](folded-scan-results.md) compares
+against `7f187c3` on Apple Silicon with Rust 1.101.0. The largest measured
+increase was 0.47%; the largest reduction was 92.51%. Byte-backed controls
+also vary in whole-process counts; no byte-search algorithm changed. The
+same assembly command as for
+[raw rune search](#round-five-chunked-rune-search) shows `pcmpeqd`, `pcmpgtd`
+and `pmovmskb` on SSE2, and `cmeq.4s` and `cmhi.4s` on NEON. Both process all
+eight lanes before testing the mask. The IR assertion also covers the folded
+mask, and [the search proofs](../verification/scans.md) retain feasibility,
+exact scores and ordered occurrences.
