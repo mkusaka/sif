@@ -295,6 +295,8 @@ impl Chars {
         }
     }
 
+    // Unused by sif: fzf replaces the text of items in place on change-with-nth, while sif builds new
+    // chunks, as shared ones are immutable. Kept for its Go test.
     pub fn set_text(&mut self, text: Self) {
         self.text = text.text;
         self.metadata = text.metadata;
