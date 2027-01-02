@@ -1,175 +1,175 @@
 verified_constants! {
-/// User input and synthetic terminal events, in Go discriminant order.
-#[repr(u8)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum EventType {
-    Rune,
+    /// User input and synthetic terminal events, in Go discriminant order.
+    #[repr(u8)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum EventType {
+        Rune,
 
-    CtrlA,
-    CtrlB,
-    CtrlC,
-    CtrlD,
-    CtrlE,
-    CtrlF,
-    CtrlG,
-    CtrlH,
-    Tab,
-    CtrlJ,
-    CtrlK,
-    CtrlL,
-    Enter,
-    CtrlN,
-    CtrlO,
-    CtrlP,
-    CtrlQ,
-    CtrlR,
-    CtrlS,
-    CtrlT,
-    CtrlU,
-    CtrlV,
-    CtrlW,
-    CtrlX,
-    CtrlY,
-    CtrlZ,
-    Esc,
-    CtrlSpace,
-    // https://apple.stackexchange.com/questions/24261/how-do-i-send-c-that-is-control-slash-to-the-terminal
-    CtrlBackSlash,
-    CtrlRightBracket,
-    CtrlCaret,
-    CtrlSlash,
-    ShiftTab,
-    Backspace,
-    Delete,
-    PageUp,
-    PageDown,
-    Up,
-    Down,
-    Left,
-    Right,
-    Home,
-    End,
-    Insert,
-    ShiftUp,
-    ShiftDown,
-    ShiftLeft,
-    ShiftRight,
-    ShiftDelete,
-    ShiftHome,
-    ShiftEnd,
-    ShiftPageUp,
-    ShiftPageDown,
-    F1,
-    F2,
-    F3,
-    F4,
-    F5,
-    F6,
-    F7,
-    F8,
-    F9,
-    F10,
-    F11,
-    F12,
-    AltBackspace,
-    AltUp,
-    AltDown,
-    AltLeft,
-    AltRight,
-    AltDelete,
-    AltHome,
-    AltEnd,
-    AltPageUp,
-    AltPageDown,
-    AltShiftUp,
-    AltShiftDown,
-    AltShiftLeft,
-    AltShiftRight,
-    AltShiftDelete,
-    AltShiftHome,
-    AltShiftEnd,
-    AltShiftPageUp,
-    AltShiftPageDown,
-    CtrlUp,
-    CtrlDown,
-    CtrlLeft,
-    CtrlRight,
-    CtrlHome,
-    CtrlEnd,
-    CtrlBackspace,
-    CtrlDelete,
-    CtrlPageUp,
-    CtrlPageDown,
-    Alt,
-    CtrlAlt,
-    CtrlAltUp,
-    CtrlAltDown,
-    CtrlAltLeft,
-    CtrlAltRight,
-    CtrlAltHome,
-    CtrlAltEnd,
-    CtrlAltBackspace,
-    CtrlAltDelete,
-    CtrlAltPageUp,
-    CtrlAltPageDown,
-    CtrlShiftUp,
-    CtrlShiftDown,
-    CtrlShiftLeft,
-    CtrlShiftRight,
-    CtrlShiftHome,
-    CtrlShiftEnd,
-    CtrlShiftDelete,
-    CtrlShiftPageUp,
-    CtrlShiftPageDown,
-    CtrlAltShiftUp,
-    CtrlAltShiftDown,
-    CtrlAltShiftLeft,
-    CtrlAltShiftRight,
-    CtrlAltShiftHome,
-    CtrlAltShiftEnd,
-    CtrlAltShiftDelete,
-    CtrlAltShiftPageUp,
-    CtrlAltShiftPageDown,
-    Mouse,
-    DoubleClick,
-    LeftClick,
-    RightClick,
-    SLeftClick,
-    SRightClick,
-    ScrollUp,
-    ScrollDown,
-    SScrollUp,
-    SScrollDown,
-    PreviewScrollUp,
-    PreviewScrollDown,
-    Preview2ScrollUp,
-    Preview2ScrollDown,
-    // Synthetic / non-user events. Everything from Invalid onward is
-    // either internally generated or a state-change notification, not
-    // direct user input. Use `>= Invalid` to gate activity tracking.
-    // BracketedPasteBegin/End sit here too: they enclose user input
-    // (which arrives as Rune events) and should not appear in FZF_KEY.
-    Invalid,
-    Fatal,
-    BracketedPasteBegin,
-    BracketedPasteEnd,
-    Resize,
-    Change,
-    BackwardEOF,
-    Start,
-    Load,
-    Focus,
-    One,
-    Zero,
-    Result,
-    Jump,
-    JumpCancel,
-    ClickHeader,
-    ClickFooter,
-    Multi,
-    Every,
-    ResultFinal,
-}
+        CtrlA,
+        CtrlB,
+        CtrlC,
+        CtrlD,
+        CtrlE,
+        CtrlF,
+        CtrlG,
+        CtrlH,
+        Tab,
+        CtrlJ,
+        CtrlK,
+        CtrlL,
+        Enter,
+        CtrlN,
+        CtrlO,
+        CtrlP,
+        CtrlQ,
+        CtrlR,
+        CtrlS,
+        CtrlT,
+        CtrlU,
+        CtrlV,
+        CtrlW,
+        CtrlX,
+        CtrlY,
+        CtrlZ,
+        Esc,
+        CtrlSpace,
+        // https://apple.stackexchange.com/questions/24261/how-do-i-send-c-that-is-control-slash-to-the-terminal
+        CtrlBackSlash,
+        CtrlRightBracket,
+        CtrlCaret,
+        CtrlSlash,
+        ShiftTab,
+        Backspace,
+        Delete,
+        PageUp,
+        PageDown,
+        Up,
+        Down,
+        Left,
+        Right,
+        Home,
+        End,
+        Insert,
+        ShiftUp,
+        ShiftDown,
+        ShiftLeft,
+        ShiftRight,
+        ShiftDelete,
+        ShiftHome,
+        ShiftEnd,
+        ShiftPageUp,
+        ShiftPageDown,
+        F1,
+        F2,
+        F3,
+        F4,
+        F5,
+        F6,
+        F7,
+        F8,
+        F9,
+        F10,
+        F11,
+        F12,
+        AltBackspace,
+        AltUp,
+        AltDown,
+        AltLeft,
+        AltRight,
+        AltDelete,
+        AltHome,
+        AltEnd,
+        AltPageUp,
+        AltPageDown,
+        AltShiftUp,
+        AltShiftDown,
+        AltShiftLeft,
+        AltShiftRight,
+        AltShiftDelete,
+        AltShiftHome,
+        AltShiftEnd,
+        AltShiftPageUp,
+        AltShiftPageDown,
+        CtrlUp,
+        CtrlDown,
+        CtrlLeft,
+        CtrlRight,
+        CtrlHome,
+        CtrlEnd,
+        CtrlBackspace,
+        CtrlDelete,
+        CtrlPageUp,
+        CtrlPageDown,
+        Alt,
+        CtrlAlt,
+        CtrlAltUp,
+        CtrlAltDown,
+        CtrlAltLeft,
+        CtrlAltRight,
+        CtrlAltHome,
+        CtrlAltEnd,
+        CtrlAltBackspace,
+        CtrlAltDelete,
+        CtrlAltPageUp,
+        CtrlAltPageDown,
+        CtrlShiftUp,
+        CtrlShiftDown,
+        CtrlShiftLeft,
+        CtrlShiftRight,
+        CtrlShiftHome,
+        CtrlShiftEnd,
+        CtrlShiftDelete,
+        CtrlShiftPageUp,
+        CtrlShiftPageDown,
+        CtrlAltShiftUp,
+        CtrlAltShiftDown,
+        CtrlAltShiftLeft,
+        CtrlAltShiftRight,
+        CtrlAltShiftHome,
+        CtrlAltShiftEnd,
+        CtrlAltShiftDelete,
+        CtrlAltShiftPageUp,
+        CtrlAltShiftPageDown,
+        Mouse,
+        DoubleClick,
+        LeftClick,
+        RightClick,
+        SLeftClick,
+        SRightClick,
+        ScrollUp,
+        ScrollDown,
+        SScrollUp,
+        SScrollDown,
+        PreviewScrollUp,
+        PreviewScrollDown,
+        Preview2ScrollUp,
+        Preview2ScrollDown,
+        // Synthetic / non-user events. Everything from Invalid onward is
+        // either internally generated or a state-change notification, not
+        // direct user input. Use `>= Invalid` to gate activity tracking.
+        // BracketedPasteBegin/End sit here too: they enclose user input
+        // (which arrives as Rune events) and should not appear in FZF_KEY.
+        Invalid,
+        Fatal,
+        BracketedPasteBegin,
+        BracketedPasteEnd,
+        Resize,
+        Change,
+        BackwardEOF,
+        Start,
+        Load,
+        Focus,
+        One,
+        Zero,
+        Result,
+        Jump,
+        JumpCancel,
+        ClickHeader,
+        ClickFooter,
+        Multi,
+        Every,
+        ResultFinal,
+    }
 }
 
 verified_kernel! {
@@ -258,6 +258,50 @@ verified_kernel! {
     }
 }
 
+verified_constants! {
+    pub(crate) struct MouseButtons {
+        pub(crate) wheel: bool,
+        pub(crate) scroll: i32,
+        pub(crate) left: bool,
+        pub(crate) drag: bool,
+        pub(crate) ctrl: bool,
+        pub(crate) alt: bool,
+        pub(crate) shift: bool,
+    }
+}
+
+verified_kernel! {
+    #[inline]
+    fn mouse_buttons(code: i32) -> [buttons: MouseButtons]
+    requires [code >= 0]
+    ensures [
+        buttons.wheel == (code >= 64),
+        buttons.scroll == if code < 64 { 0 } else if code % 4 == 0 { 1 } else if code % 4 == 1 { -1 } else { 0 },
+        buttons.left == (code % 4 == 0),
+        buttons.drag == (code / 32 % 2 == 1),
+        buttons.ctrl == (code / 16 % 2 == 1),
+        buttons.alt == (code / 8 % 2 == 1),
+        buttons.shift == (code / 4 % 2 == 1),
+    ] {
+        let wheel = code >= 64;
+        let scroll = if wheel {
+            match code & 3 { 0 => 1, 1 => -1, _ => 0 }
+        } else { 0 };
+        kernel_proof! {
+            let n = code as u32;
+            assert(code & 3 == (n % 4) as i32
+                && (code & 32 != 0) == (n / 32 % 2 == 1)
+                && (code & 16 != 0) == (n / 16 % 2 == 1)
+                && (code & 8 != 0) == (n / 8 % 2 == 1)
+                && (code & 4 != 0) == (n / 4 % 2 == 1)) by (bit_vector) requires n == code as u32;
+        }
+        MouseButtons {
+            wheel, scroll, left: code & 3 == 0, drag: code & 32 != 0,
+            ctrl: code & 16 != 0, alt: code & 8 != 0, shift: code & 4 != 0,
+        }
+    }
+}
+
 verified_kernel! {
     #[inline]
     fn click_update(previous: Option<(i32, i32)>, last: Option<(i32, i32)>,
@@ -301,6 +345,41 @@ verified_kernel! {
 }
 
 use super::{csi_end, decode_scalar, digits, modifier, offset_reply, string_end};
+verified_kernel! {
+    #[inline]
+    fn wrap_push(prefix: i32, width: i32, columns: i32, next: i32, continuation: i32)
+        -> [state: (i32, i32, i32, Option<i32>)]
+    requires [
+        i32::MIN <= prefix as int + width <= i32::MAX,
+        i32::MIN <= prefix as int + width + next <= i32::MAX,
+        prefix as int + width + next <= columns ==> i32::MIN <= width as int + next <= i32::MAX,
+    ]
+    ensures [
+        state.3.is_some() <==> prefix as int + width + next > columns,
+        state.3.is_some() ==> state == (0i32, next, continuation, Some(width)),
+        state.3.is_none() ==> state == (prefix, (width as int + next) as i32, columns, None),
+    ] {
+        if fits_cluster(prefix, width, next, columns) {
+            (prefix, width + next, columns, None)
+        } else {
+            (0, next, continuation, Some(width))
+        }
+    }
+}
+
+verified_kernel! {
+    #[inline]
+    fn next_fill_row(row: i32, height: i32) -> [next: Option<i32>]
+    requires [row < i32::MAX]
+    ensures [
+        next.is_some() <==> row as int + 1 < height,
+        next.is_some() ==> next.unwrap() as int == row as int + 1,
+    ] {
+        let next = row + 1;
+        if next < height { Some(next) } else { None }
+    }
+}
+
 use EventType::*;
 
 verified_kernel! {
@@ -317,14 +396,14 @@ verified_kernel! {
     fn meta_modifier(c: u8) -> [out: Option<usize>]
     requires []
     ensures [out == crate::lemmas_pglyph::meta_index(c), out.is_some() ==> out.unwrap() < 8] {
-    match c {
-        b'0' | b'2' => Some(3),
-        b'1' => Some(2),
-        b'3' | b'5' => Some(6),
-        b'4' | b'6' => Some(7),
-        _ => None,
+        match c {
+            b'0' | b'2' => Some(3),
+            b'1' => Some(2),
+            b'3' | b'5' => Some(6),
+            b'4' | b'6' => Some(7),
+            _ => None,
+        }
     }
-}
 }
 
 verified_kernel! {
@@ -332,71 +411,71 @@ verified_kernel! {
     fn nav(c: u8, m: usize) -> [out: EventType]
     requires [m < 8]
     ensures [out == crate::lemmas_pglyph::navigation(c, m as int), out != Alt] {
-    let events = match c {
-        b'A' => [
-            Up,
-            ShiftUp,
-            AltUp,
-            AltShiftUp,
-            CtrlUp,
-            CtrlShiftUp,
-            CtrlAltUp,
-            CtrlAltShiftUp,
-        ],
-        b'B' => [
-            Down,
-            ShiftDown,
-            AltDown,
-            AltShiftDown,
-            CtrlDown,
-            CtrlShiftDown,
-            CtrlAltDown,
-            CtrlAltShiftDown,
-        ],
-        b'C' => [
-            Right,
-            ShiftRight,
-            AltRight,
-            AltShiftRight,
-            CtrlRight,
-            CtrlShiftRight,
-            CtrlAltRight,
-            CtrlAltShiftRight,
-        ],
-        b'D' => [
-            Left,
-            ShiftLeft,
-            AltLeft,
-            AltShiftLeft,
-            CtrlLeft,
-            CtrlShiftLeft,
-            CtrlAltLeft,
-            CtrlAltShiftLeft,
-        ],
-        b'H' => [
-            Home,
-            ShiftHome,
-            AltHome,
-            AltShiftHome,
-            CtrlHome,
-            CtrlShiftHome,
-            CtrlAltHome,
-            CtrlAltShiftHome,
-        ],
-        b'F' => [
-            End,
-            ShiftEnd,
-            AltEnd,
-            AltShiftEnd,
-            CtrlEnd,
-            CtrlShiftEnd,
-            CtrlAltEnd,
-            CtrlAltShiftEnd,
-        ],
-        _ => return Invalid,
-    };
-    events[m]
-}
+        let events = match c {
+            b'A' => [
+                Up,
+                ShiftUp,
+                AltUp,
+                AltShiftUp,
+                CtrlUp,
+                CtrlShiftUp,
+                CtrlAltUp,
+                CtrlAltShiftUp,
+            ],
+            b'B' => [
+                Down,
+                ShiftDown,
+                AltDown,
+                AltShiftDown,
+                CtrlDown,
+                CtrlShiftDown,
+                CtrlAltDown,
+                CtrlAltShiftDown,
+            ],
+            b'C' => [
+                Right,
+                ShiftRight,
+                AltRight,
+                AltShiftRight,
+                CtrlRight,
+                CtrlShiftRight,
+                CtrlAltRight,
+                CtrlAltShiftRight,
+            ],
+            b'D' => [
+                Left,
+                ShiftLeft,
+                AltLeft,
+                AltShiftLeft,
+                CtrlLeft,
+                CtrlShiftLeft,
+                CtrlAltLeft,
+                CtrlAltShiftLeft,
+            ],
+            b'H' => [
+                Home,
+                ShiftHome,
+                AltHome,
+                AltShiftHome,
+                CtrlHome,
+                CtrlShiftHome,
+                CtrlAltHome,
+                CtrlAltShiftHome,
+            ],
+            b'F' => [
+                End,
+                ShiftEnd,
+                AltEnd,
+                AltShiftEnd,
+                CtrlEnd,
+                CtrlShiftEnd,
+                CtrlAltEnd,
+                CtrlAltShiftEnd,
+            ],
+            _ => return Invalid,
+        };
+        events[m]
+    }
 
 }
 
@@ -406,182 +485,195 @@ verified_kernel! {
     requires [3 <= *old(size) <= bytes.len(), b'1' <= third <= b'8']
     ensures [
         3 <= *final(size) <= bytes.len(), out != Some(Alt),
-        crate::lemmas_pglyph::supported_csi_frame(bytes@) ==>
-            out == crate::lemmas_pglyph::numeric_event(bytes@, third),
+        out == if bytes.len() < 4 || crate::lemmas_pglyph::supported_csi_frame(bytes@) {
+            crate::lemmas_pglyph::numeric_event(bytes@, third)
+        } else { None },
     ] {
-    let Some(&fourth) = bytes.get(3) else {
-        return Some(Invalid);
-    };
-    if csi_end(bytes).is_err() {
+        let Some(&fourth) = bytes.get(3) else {
+            return Some(Invalid);
+        };
+        let frame = csi_end(bytes);
+        if frame.is_err() {
+            kernel_proof! {
+                use crate::lemmas_pterm::*;
+                if crate::lemmas_pglyph::supported_csi_frame(bytes@) {
+                    let i = choose|i: int| 2 <= i < bytes.len()
+                        && all_csi_parameters(bytes@, i) && no_csi_final(bytes@, i)
+                        && !csi_parameter(#[trigger] bytes@[i]) && !csi_final(bytes@, i);
+                    crate::lemmas_pglyph::supported_frame_not_malformed(bytes@, i);
+                }
+            }
+            return None;
+        }
         kernel_proof! {
             use crate::lemmas_pterm::*;
-            if crate::lemmas_pglyph::supported_csi_frame(bytes@) {
-                let i = choose|i: int| 2 <= i < bytes.len()
-                    && all_csi_parameters(bytes@, i)
-                    && !csi_parameter(#[trigger] bytes@[i]) && !csi_final(bytes@, i);
-                crate::lemmas_pglyph::supported_frame_not_malformed(bytes@, i);
-            }
-        }
-        return None;
-    }
-    *size = 4;
-    let rxvt = matches!(fourth, b'~' | b'$' | b'^' | b'@');
-    let event = match third {
-        b'2' => {
-            if fourth == b'~' {
-                return Some(Insert);
-            }
-            if byte_or_zero(bytes, 4) == b'~' {
-                *size = 5;
-                match fourth {
-                    b'0' => return Some(F9),
-                    b'1' => return Some(F10),
-                    b'3' => return Some(F11),
-                    b'4' => return Some(F12),
-                    _ => {}
+            if let Ok(Some(end)) = frame {
+                assert(exists|i: int| 2 <= i < bytes.len() && #[trigger] csi_final(bytes@, i)
+                    && all_csi_parameters(bytes@, i)) by {
+                    let i = end as int - 1;
+                    assert(csi_final(bytes@, i));
                 }
             }
-            if fourth == b'0' && matches!(byte_or_zero(bytes, 4), b'0' | b'1') && byte_or_zero(bytes, 5) == b'~' {
-                *size = 6;
-                return Some(if byte_or_zero(bytes, 4) == b'0' {
-                    BracketedPasteBegin
-                } else {
-                    BracketedPasteEnd
-                });
-            }
-            Invalid
+            assert(crate::lemmas_pglyph::supported_csi_frame(bytes@));
         }
-        b'3' | b'5' | b'6' => {
-            let events = match third {
-                b'3' => [
-                    Delete,
-                    ShiftDelete,
-                    AltDelete,
-                    AltShiftDelete,
-                    CtrlDelete,
-                    CtrlShiftDelete,
-                    CtrlAltDelete,
-                    CtrlAltShiftDelete,
-                ],
-                b'5' => [
-                    PageUp,
-                    ShiftPageUp,
-                    AltPageUp,
-                    AltShiftPageUp,
-                    CtrlPageUp,
-                    CtrlShiftPageUp,
-                    CtrlAltPageUp,
-                    CtrlAltShiftPageUp,
-                ],
-                _ => [
-                    PageDown,
-                    ShiftPageDown,
-                    AltPageDown,
-                    AltShiftPageDown,
-                    CtrlPageDown,
-                    CtrlShiftPageDown,
-                    CtrlAltPageDown,
-                    CtrlAltShiftPageDown,
-                ],
-            };
-            if fourth == b'~' {
-                return Some(events[0]);
-            }
-            if byte_or_zero(bytes, 6) == b'~' && byte_or_zero(bytes, 4) == b'1' {
-                *size = 7;
-                if let Some(m) = meta_modifier(byte_or_zero(bytes, 5)) {
-                    return Some(events[m]);
+        *size = 4;
+        let rxvt = matches!(fourth, b'~' | b'$' | b'^' | b'@');
+        let event = match third {
+            b'2' => {
+                if fourth == b'~' {
+                    return Some(Insert);
                 }
-            }
-            if byte_or_zero(bytes, 5) == b'~' {
-                *size = 6;
-                match modifier(byte_or_zero(bytes, 4)) {
-                    Some(m) if m != 0 => return Some(events[m]),
-                    _ => {}
-                }
-            }
-            Invalid
-        }
-        b'4' | b'8' => if rxvt { End } else { return None; },
-        b'7' if rxvt => Home,
-        b'1' => match fourth {
-            b'~' => Home,
-            b'1'..=b'5' | b'7'..=b'9' => {
                 if byte_or_zero(bytes, 4) == b'~' {
                     *size = 5;
-                    [F1, F2, F3, F4, F5, Invalid, F6, F7, F8][(fourth - b'1') as usize]
-                } else {
-                    Invalid
-                }
-            }
-            b';' => {
-                if bytes.len() < 6 {
-                    return Some(Invalid);
-                }
-                *size = 6;
-                if let Some(m) = modifier(byte_or_zero(bytes, 4)) {
-                    let mut c = byte_or_zero(bytes, 5);
-                    let meta = if byte_or_zero(bytes, 4) == b'1' { meta_modifier(c) } else { None };
-                    let m = if let Some(m) = meta {
-                        if bytes.len() < 7 {
-                            return Some(Invalid);
-                        }
-                        *size = 7;
-                        c = byte_or_zero(bytes, 6);
-                        m
-                    } else {
-                        m
-                    };
-                    if matches!(c, b'A'..=b'D' | b'H' | b'F') {
-                        return Some(nav(c, m));
+                    match fourth {
+                        b'0' => return Some(F9),
+                        b'1' => return Some(F10),
+                        b'3' => return Some(F11),
+                        b'4' => return Some(F12),
+                        _ => {}
                     }
                 }
-                return None;
+                if fourth == b'0' && matches!(byte_or_zero(bytes, 4), b'0' | b'1') && byte_or_zero(bytes, 5) == b'~' {
+                    *size = 6;
+                    return Some(if byte_or_zero(bytes, 4) == b'0' {
+                        BracketedPasteBegin
+                    } else {
+                        BracketedPasteEnd
+                    });
+                }
+                Invalid
             }
+            b'3' | b'5' | b'6' => {
+                let events = match third {
+                    b'3' => [
+                        Delete,
+                        ShiftDelete,
+                        AltDelete,
+                        AltShiftDelete,
+                        CtrlDelete,
+                        CtrlShiftDelete,
+                        CtrlAltDelete,
+                        CtrlAltShiftDelete,
+                    ],
+                    b'5' => [
+                        PageUp,
+                        ShiftPageUp,
+                        AltPageUp,
+                        AltShiftPageUp,
+                        CtrlPageUp,
+                        CtrlShiftPageUp,
+                        CtrlAltPageUp,
+                        CtrlAltShiftPageUp,
+                    ],
+                    _ => [
+                        PageDown,
+                        ShiftPageDown,
+                        AltPageDown,
+                        AltShiftPageDown,
+                        CtrlPageDown,
+                        CtrlShiftPageDown,
+                        CtrlAltPageDown,
+                        CtrlAltShiftPageDown,
+                    ],
+                };
+                if fourth == b'~' {
+                    return Some(events[0]);
+                }
+                if byte_or_zero(bytes, 6) == b'~' && byte_or_zero(bytes, 4) == b'1' {
+                    *size = 7;
+                    if let Some(m) = meta_modifier(byte_or_zero(bytes, 5)) {
+                        return Some(events[m]);
+                    }
+                }
+                if byte_or_zero(bytes, 5) == b'~' {
+                    *size = 6;
+                    match modifier(byte_or_zero(bytes, 4)) {
+                        Some(m) if m != 0 => return Some(events[m]),
+                        _ => {}
+                    }
+                }
+                Invalid
+            }
+            b'4' | b'8' => if rxvt { End } else { return None; },
+            b'7' if rxvt => Home,
+            b'1' => match fourth {
+                b'~' => Home,
+                b'1'..=b'5' | b'7'..=b'9' => {
+                    if byte_or_zero(bytes, 4) == b'~' {
+                        *size = 5;
+                        [F1, F2, F3, F4, F5, Invalid, F6, F7, F8][(fourth - b'1') as usize]
+                    } else {
+                        Invalid
+                    }
+                }
+                b';' => {
+                    if bytes.len() < 6 {
+                        return Some(Invalid);
+                    }
+                    *size = 6;
+                    if let Some(m) = modifier(byte_or_zero(bytes, 4)) {
+                        let mut c = byte_or_zero(bytes, 5);
+                        let meta = if byte_or_zero(bytes, 4) == b'1' { meta_modifier(c) } else { None };
+                        let m = if let Some(m) = meta {
+                            if bytes.len() < 7 {
+                                return Some(Invalid);
+                            }
+                            *size = 7;
+                            c = byte_or_zero(bytes, 6);
+                            m
+                        } else {
+                            m
+                        };
+                        if matches!(c, b'A'..=b'D' | b'H' | b'F') {
+                            return Some(nav(c, m));
+                        }
+                    }
+                    return None;
+                }
+                _ => return None,
+            },
             _ => return None,
-        },
-        _ => return None,
-    };
-    Some(event)
-}
+        };
+        Some(event)
+    }
 
 }
 
 verified_constants! {
-pub(crate) const CONTROL: [EventType; 32] = [
-    CtrlSpace,
-    CtrlA,
-    CtrlB,
-    CtrlC,
-    CtrlD,
-    CtrlE,
-    CtrlF,
-    CtrlG,
-    CtrlBackspace,
-    Tab,
-    CtrlJ,
-    CtrlK,
-    CtrlL,
-    Enter,
-    CtrlN,
-    CtrlO,
-    CtrlP,
-    CtrlQ,
-    CtrlR,
-    CtrlS,
-    CtrlT,
-    CtrlU,
-    CtrlV,
-    CtrlW,
-    CtrlX,
-    CtrlY,
-    CtrlZ,
-    Esc,
-    CtrlBackSlash,
-    CtrlRightBracket,
-    CtrlCaret,
-    CtrlSlash,
-];
+    pub(crate) const CONTROL: [EventType; 32] = [
+        CtrlSpace,
+        CtrlA,
+        CtrlB,
+        CtrlC,
+        CtrlD,
+        CtrlE,
+        CtrlF,
+        CtrlG,
+        CtrlBackspace,
+        Tab,
+        CtrlJ,
+        CtrlK,
+        CtrlL,
+        Enter,
+        CtrlN,
+        CtrlO,
+        CtrlP,
+        CtrlQ,
+        CtrlR,
+        CtrlS,
+        CtrlT,
+        CtrlU,
+        CtrlV,
+        CtrlW,
+        CtrlX,
+        CtrlY,
+        CtrlZ,
+        Esc,
+        CtrlBackSlash,
+        CtrlRightBracket,
+        CtrlCaret,
+        CtrlSlash,
+    ];
 
 }
 
@@ -776,6 +868,11 @@ mod tests {
 
     #[test]
     fn double_click_consumes_the_pair_and_ignores_stale_clicks() {
+        let wheel = mouse_buttons(64 + 16 + 4 + 1);
+        assert_eq!(wheel.scroll, -1);
+        assert!(wheel.wheel && wheel.ctrl && wheel.shift && !wheel.alt);
+        let drag = mouse_buttons(32 + 8);
+        assert!(drag.drag && drag.left && drag.alt && !drag.wheel);
         let p = (2, 3);
         let state = click_update(None, None, false, true, false, true, p);
         assert_eq!(state, (None, Some(p), false));
@@ -820,5 +917,9 @@ mod tests {
         assert_eq!(continuation_columns(4, 2), 2);
         assert!(fits_cluster(2, 1, 2, 5));
         assert!(!fits_cluster(2, 1, 2, 4));
+        assert_eq!(wrap_push(2, 1, 5, 2, 3), (2, 3, 5, None));
+        assert_eq!(wrap_push(2, 1, 4, 2, 3), (0, 2, 3, Some(1)));
+        assert_eq!(next_fill_row(2, 4), Some(3));
+        assert_eq!(next_fill_row(3, 4), None);
     }
 }

@@ -213,7 +213,7 @@ impl LightInput {
         if bytes.len() < 9 || !self.shared.mouse.load(Relaxed) {
             return invalid;
         }
-        let Some((frame, down, mut t, x, y)) = mouse_frame(bytes) else {
+        let Some((frame, down, t, x, y)) = mouse_frame(bytes) else {
             return invalid;
         };
         *size = frame;
@@ -221,29 +221,18 @@ impl LightInput {
             return invalid;
         }
         let y = mouse_sub(y, self.shared.offset.lock().unwrap().row());
-        let wheel = t >= 64;
-        let scroll = if wheel {
-            t -= 64;
-            match t & 3 {
-                0 => 1,
-                1 => -1,
-                _ => 0,
-            }
-        } else {
-            0
-        };
-        let left = t & 3 == 0;
+        let buttons = crate::kernels::mouse_buttons(t);
         let mut mouse = MouseEvent {
             y,
             x,
-            s: scroll,
-            ctrl: t & 16 != 0,
-            alt: t & 8 != 0,
-            shift: t & 4 != 0,
+            s: buttons.scroll,
+            ctrl: buttons.ctrl,
+            alt: buttons.alt,
+            shift: buttons.shift,
             ..MouseEvent::default()
         };
-        if !wheel {
-            let drag = t & 32 != 0;
+        if !buttons.wheel {
+            let (left, drag) = (buttons.left, buttons.drag);
             let recent = self
                 .prev_down
                 .is_some_and(|t| t.elapsed() < DOUBLE_CLICK_DURATION);

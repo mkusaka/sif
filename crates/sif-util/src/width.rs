@@ -112,7 +112,7 @@ pub(crate) fn scalar_width_limit(
 /// with `rest` for the next cluster. Wrapping needs no word/line-break state:
 /// fzf wraps only at grapheme boundaries. Invalid bytes remain in the slices.
 pub fn step(input: &[u8], ambiguous: AmbiguousWidth) -> Option<(&[u8], &[u8], i32)> {
-    byte_cluster(tables::RUNS, input, ambiguous as i32)
+    (!input.is_empty()).then(|| byte_cluster(tables::RUNS, input, ambiguous as i32))
 }
 
 /// Iterate over raw grapheme slices and their uniseg widths.

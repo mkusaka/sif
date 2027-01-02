@@ -499,6 +499,10 @@ pub open spec fn csi_final(s: Seq<u8>, i: int) -> bool {
     0x40 <= s[i] <= 0x7e || s[i] == b'$' && i > 2 && digits_between(s, 2, i)
 }
 
+pub open spec fn no_csi_final(s: Seq<u8>, end: int) -> bool {
+    forall|i: int| 2 <= i < end ==> !(#[trigger] csi_final(s, i))
+}
+
 pub open spec fn all_csi_parameters(s: Seq<u8>, end: int) -> bool {
     forall|i: int| 2 <= i < end ==> csi_parameter(#[trigger] s[i])
 }

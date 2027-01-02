@@ -169,11 +169,11 @@ impl LightWindow {
                     self.posx += line.display_width;
                 }
                 if i + 1 < lines.len() || !last_line {
-                    if self.posy + 1 >= self.height {
+                    let Some(next) = crate::kernels::next_fill_row(self.posy, self.height) else {
                         return FillReturn::Suspend;
-                    }
+                    };
                     self.move_and_clear(r, self.posy, self.posx);
-                    self.move_to(r, self.posy + 1, 0);
+                    self.move_to(r, next, 0);
                     r.set_sgr(reset);
                     if lines.len() > 1 {
                         let mut sign = self.wrap_sign.as_bytes();
@@ -191,10 +191,10 @@ impl LightWindow {
             }
         }
         if self.posx >= self.width {
-            if self.posy + 1 >= self.height {
+            let Some(next) = crate::kernels::next_fill_row(self.posy, self.height) else {
                 return FillReturn::Suspend;
-            }
-            self.move_to(r, self.posy + 1, 0);
+            };
+            self.move_to(r, next, 0);
             r.set_sgr(reset);
             return FillReturn::NextLine;
         }

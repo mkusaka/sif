@@ -30,7 +30,7 @@ fn simple_case(c: char, lower: bool) -> char {
     unicode_case(CASES, c, lower)
 }
 
-const CLASSES: &[(u32, u32, CharClass, CharClass)] = &[
+pub(crate) const CLASSES: &[(u32, u32, CharClass, CharClass)] = &[
     (0x30, 0x39, Number, Number),
     (0x41, 0x5a, Upper, Upper),
     (0x61, 0x7a, Lower, Lower),

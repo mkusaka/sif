@@ -3,6 +3,21 @@ use vstd::prelude::*;
 verus! {
 use crate::scans::CharClass;
 
+pub(crate) open spec fn scheme_config(name: Seq<u8>, windows: bool) -> Option<(i16, i16, CharClass, Seq<u8>)> {
+    use crate::matching::{BONUS_BOUNDARY, MAX_BONUS};
+    let standard = seq![b'/', b',', b':', b';', b'|'];
+    if name.len() == 7 && name[0] == b'd' && name[1] == b'e' && name[2] == b'f'
+        && name[3] == b'a' && name[4] == b'u' && name[5] == b'l' && name[6] == b't' {
+        Some((MAX_BONUS, (BONUS_BOUNDARY + 1) as i16, CharClass::White, standard))
+    } else if name.len() == 4 && name[0] == b'p' && name[1] == b'a' && name[2] == b't' && name[3] == b'h' {
+        Some((BONUS_BOUNDARY, (BONUS_BOUNDARY + 1) as i16, CharClass::Delimiter,
+            if windows { seq![b'/', b'\\'] } else { seq![b'/'] }))
+    } else if name.len() == 7 && name[0] == b'h' && name[1] == b'i' && name[2] == b's'
+        && name[3] == b't' && name[4] == b'o' && name[5] == b'r' && name[6] == b'y' {
+        Some((BONUS_BOUNDARY, BONUS_BOUNDARY, CharClass::White, standard))
+    } else { None }
+}
+
 pub(crate) open spec fn ascii_class(ds: Seq<u8>, b: u8) -> CharClass {
     if b'a' <= b <= b'z' { CharClass::Lower }
     else if b'A' <= b <= b'Z' { CharClass::Upper }
@@ -273,6 +288,68 @@ pub(crate) proof fn byte_rune_cluster_agree(runs: Seq<u32>, s: Seq<u8>, a: i32)
     byte_rune_tail_agree(runs, tail, cluster_initial(runs, decode_head(s), a), a);
 }
 
+pub(crate) proof fn byte_tail_bounds(runs: Seq<u32>, s: Seq<u8>, init: Cluster, a: i32)
+    ensures 0 <= byte_tail(runs, s, init, a).0 <= s.len(),
+    decreases s.len(),
+{
+    use crate::lemmas_ptext::scalar_step;
+    scalar_step_bounds(s);
+    if s.len() > 0 {
+        if let Some(next) = cluster_join(runs, init, decode_head(s), a) {
+            byte_tail_bounds(runs, s.skip(scalar_step(s)), next, a);
+        }
+    }
+}
+
+pub proof fn decoded_split(s: Seq<u8>, count: int)
+    requires 0 <= count <= go_scalars(s).len(),
+    ensures {
+        let end = crate::lemmas_ptext::go_prefix_offset(s, count);
+        go_scalars(s) == go_scalars(s.take(end)) + go_scalars(s.skip(end))
+            && go_scalars(s.take(end)).len() == count
+    },
+    decreases count,
+{
+    use crate::lemmas_ptext::*;
+    decoded_prefix(s, count);
+    if count == 0 {
+        assert(s.skip(0) =~= s);
+        assert(go_scalars(s.take(0)) =~= Seq::<char>::empty());
+    } else {
+        scalar_step_bounds(s);
+        let n = scalar_step(s);
+        let tail = s.skip(n);
+        let end = go_prefix_offset(s, count);
+        assert(end == n + go_prefix_offset(tail, count - 1));
+        decoded_prefix(tail, count - 1);
+        decoded_split(tail, count - 1);
+        assert(tail.skip(end - n) =~= s.skip(end));
+        assert(go_scalars(tail) == go_scalars(s).skip(1)) by { assert(go_scalars(tail) =~= go_scalars(s).skip(1)); }
+        assert(go_scalars(s).skip(count) =~= go_scalars(tail).skip(count - 1));
+        assert(go_scalars(tail).skip(count - 1) =~= go_scalars(s.skip(end)));
+        assert(go_scalars(s) =~= go_scalars(s).take(count) + go_scalars(s).skip(count));
+    }
+}
+
+pub(crate) proof fn cluster_partitions(runs: Seq<u32>, s: Seq<u8>, a: i32)
+    requires s.len() > 0,
+    ensures {
+        let (end, raw) = first_byte_cluster(runs, s, a);
+        &&& 0 < end <= s.len()
+        &&& go_scalars(s) == go_scalars(s.take(end)) + go_scalars(s.skip(end))
+        &&& go_scalars(s.take(end)).len() > 0
+    },
+{
+    use crate::lemmas_ptext::*;
+    let n = scalar_step(s);
+    scalar_step_bounds(s);
+    byte_tail_bounds(runs, s.skip(n), cluster_initial(runs, decode_head(s), a), a);
+    byte_rune_cluster_agree(runs, s, a);
+    let r = go_scalars(s);
+    let count = 1 + rune_tail(runs, r.skip(1), cluster_initial(runs, r[0], a), a).0;
+    decoded_split(s, count);
+}
+
 pub open spec fn line_cells(s: Seq<u8>, cells: i32, newlines: bool) -> i32 {
     if newlines && s.len() == 2 && s[0] == b'\r' && s[1] == b'\n' { 2 }
     else if newlines && s.len() == 1 && (s[0] == b'\r' || s[0] == b'\n') { 1 }
@@ -399,7 +476,7 @@ pub open spec fn modifier_index(c: u8) -> Option<usize> {
 
 pub open spec fn supported_csi_frame(s: Seq<u8>) -> bool {
     crate::lemmas_pterm::all_csi_parameters(s, s.len() as int)
-        || exists|i: int| 2 <= i < s.len() && 0x40 <= #[trigger] s[i] <= 0x7e
+        || exists|i: int| 2 <= i < s.len() && #[trigger] crate::lemmas_pterm::csi_final(s, i)
             && crate::lemmas_pterm::all_csi_parameters(s, i)
 }
 
@@ -455,13 +532,14 @@ pub(crate) open spec fn numeric_event(s: Seq<u8>, key: u8) -> Option<crate::even
 
 pub proof fn supported_frame_not_malformed(s: Seq<u8>, n: int)
     requires supported_csi_frame(s), 2 <= n < s.len(),
-        crate::lemmas_pterm::all_csi_parameters(s, n), !crate::lemmas_pterm::csi_parameter(s[n]),
+        crate::lemmas_pterm::all_csi_parameters(s, n), crate::lemmas_pterm::no_csi_final(s, n),
+        !crate::lemmas_pterm::csi_parameter(s[n]),
     ensures crate::lemmas_pterm::csi_final(s, n),
 {
     use crate::lemmas_pterm::*;
     if !all_csi_parameters(s, s.len() as int) {
-        let i = choose|i: int| 2 <= i < s.len() && 0x40 <= #[trigger] s[i] <= 0x7e && all_csi_parameters(s, i);
-        if i < n { assert(csi_parameter(s[i])); }
+        let i = choose|i: int| 2 <= i < s.len() && #[trigger] csi_final(s, i) && all_csi_parameters(s, i);
+        if i < n { assert(!csi_final(s, i)); }
         if i > n { assert(csi_parameter(s[n])); }
     }
 }
@@ -695,6 +773,7 @@ pub open spec fn byte_measure(piece: Seq<u8>, raw: i32, width: i32, prefix: i32,
 
 // A tab is measured only if the scan actually reaches it. No constraint on
 // tabstop or prefix is needed to truncate (no tab expansion).
+#[verifier::opaque]
 pub(crate) open spec fn byte_walk_safe(runs: Seq<u32>, s: Seq<u8>, a: i32,
     width: i32, limit: i32, prefix: i32, tabstop: i32, tabs: bool) -> bool
     decreases s.len(),
@@ -706,6 +785,7 @@ pub(crate) open spec fn byte_walk_safe(runs: Seq<u32>, s: Seq<u8>, a: i32,
         && (next <= limit ==> byte_walk_safe(runs, s.skip(n), a, next, limit, prefix, tabstop, tabs)))
 }
 
+#[verifier::opaque]
 pub(crate) open spec fn byte_walk(runs: Seq<u32>, s: Seq<u8>, a: i32,
     width: i32, limit: i32, prefix: i32, tabstop: i32, tabs: bool) -> (int, i32, Option<i32>)
     decreases s.len(),
@@ -720,6 +800,31 @@ pub(crate) open spec fn byte_walk(runs: Seq<u32>, s: Seq<u8>, a: i32,
             (n + end, accepted, overflow)
         }
     }
+}
+
+pub(crate) proof fn byte_tab_safe(runs: Seq<u32>, s: Seq<u8>, a: i32,
+    width: i32, limit: i32, prefix: i32, tabstop: i32, n: int)
+    requires 0 < n <= s.len(), n == first_byte_cluster(runs, s, a).0, is_tab(s.take(n)),
+        byte_walk_safe(runs, s, a, width, limit, prefix, tabstop, true),
+    ensures tab_fits(width, prefix, tabstop),
+{
+    reveal(byte_walk_safe);
+}
+
+pub(crate) proof fn byte_walk_step(runs: Seq<u32>, s: Seq<u8>, a: i32,
+    width: i32, limit: i32, prefix: i32, tabstop: i32, tabs: bool, n: int, raw: i32, next: i32)
+    requires 0 < n <= s.len(), (n, raw) == first_byte_cluster(runs, s, a),
+        next == add_cells(width, byte_measure(s.take(n), raw, width, prefix, tabstop, tabs)),
+        byte_walk_safe(runs, s, a, width, limit, prefix, tabstop, tabs),
+    ensures
+        next > limit ==> byte_walk(runs, s, a, width, limit, prefix, tabstop, tabs) == (0int, width, Some(next)),
+        next <= limit ==> byte_walk_safe(runs, s.skip(n), a, next, limit, prefix, tabstop, tabs) && {
+            let (used, w, over) = byte_walk(runs, s.skip(n), a, next, limit, prefix, tabstop, tabs);
+            byte_walk(runs, s, a, width, limit, prefix, tabstop, tabs) == (n + used, w, over)
+        },
+{
+    reveal(byte_walk_safe);
+    reveal(byte_walk);
 }
 
 pub open spec fn rune_tab(s: Seq<char>) -> bool { s.len() == 1 && s[0] == '\t' }
@@ -756,6 +861,12 @@ pub(crate) open spec fn rune_walk(runs: Seq<u32>, s: Seq<char>, cluster: Cluster
             (n + 1 + end, accepted, overflow)
         }
     }
+}
+
+pub open spec fn rune_hit(runes: Seq<char>, sensitive: bool) -> spec_fn(usize, char) -> bool {
+    |i: usize, needle: char| if (needle as int) < 128 {
+        crate::lemmas_ptext::ascii_match(runes[i as int], sensitive, needle as u8)
+    } else { runes[i as int] == needle }
 }
 
 pub open spec fn ascii_run(bytes: Seq<u8>, n: int) -> bool {

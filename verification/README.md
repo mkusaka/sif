@@ -22,6 +22,7 @@ Verus does not check, and what is still unproved:
 | [V1, exact and aligned matching](scans.md) | subsequence scans, scoring, substring, prefix, suffix, equality |
 | [Ordering](ordering.md) | radix sort, merging, snapshots, chunk scan, prefilter, rank points |
 | [Text](text.md) | UTF-8, whitespace, wrapping, width prefixes, versions, Unicode tables |
+| [Glyphs, classes, and events](pglyph.md) | graphemes, Chars views and edits, Unicode mappings, scoring schemes, terminal keys and colors |
 | [Terminal](terminal.md) | scrolling, layout, tokens, ANSI, colors, input framing |
 
 No contract is assumed for code in this repository. Five standard library

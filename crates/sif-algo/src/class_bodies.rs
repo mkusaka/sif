@@ -1,4 +1,5 @@
 use super::{
+    BONUS_BOUNDARY, MAX_BONUS,
     scans::{CharClass, class_bonus},
     text_search::interval_entry,
 };
@@ -157,12 +158,166 @@ verified_kernel! {
     }
 }
 
+verified_constants! {
+    /// The scoring tables for one invocation, independent of other schemes.
+    #[derive(Clone, Debug)]
+    pub struct Scheme {
+        pub(crate) white: i16,
+        pub(crate) initial: CharClass,
+        pub(crate) ascii: [CharClass; 128],
+        pub(crate) bonuses: [[i16; CLASS_COUNT]; CLASS_COUNT],
+    }
+}
+
+verified_kernel! {
+    // Verus can inspect the contents of array expressions, but not byte strings.
+    #[allow(clippy::byte_char_slices)]
+    #[inline]
+    fn new_scheme(name: &[u8], windows: bool) -> [scheme: Option<Scheme>]
+    requires []
+    ensures [
+        scheme.is_some() == crate::lemmas_pglyph::scheme_config(name@, windows).is_some(),
+        scheme.is_some() ==> {
+            let (white, delimiter, initial, ds) = crate::lemmas_pglyph::scheme_config(name@, windows).unwrap();
+            let s = scheme.unwrap();
+            &&& s.white == white && s.initial == initial
+            &&& forall|i: int| 0 <= i < 128 ==> #[trigger] s.ascii@[i] == crate::lemmas_pglyph::ascii_class(ds, i as u8)
+            &&& forall|p: int, c: int| 0 <= p < CLASS_COUNT && 0 <= c < CLASS_COUNT ==>
+                #[trigger] s.bonuses@[p]@[c] == crate::lemmas_pv1::class_bonus_rule(CLASSES@[p], CLASSES@[c], white, delimiter)
+        },
+    ] {
+        let standard: &[u8] = &[b'/', b',', b':', b';', b'|'];
+        let unix: &[u8] = &[b'/'];
+        let dos: &[u8] = &[b'/', b'\\'];
+        let (white, delimiter, initial, delimiters) = match name {
+            [b'd', b'e', b'f', b'a', b'u', b'l', b't'] => (MAX_BONUS, BONUS_BOUNDARY + 1, White, standard),
+            [b'p', b'a', b't', b'h'] => (BONUS_BOUNDARY, BONUS_BOUNDARY + 1, Delimiter,
+                if windows { dos } else { unix }),
+            [b'h', b'i', b's', b't', b'o', b'r', b'y'] => (BONUS_BOUNDARY, BONUS_BOUNDARY, White, standard),
+            _ => return None,
+        };
+        kernel_proof! {
+            let (_, _, _, ds) = crate::lemmas_pglyph::scheme_config(name@, windows).unwrap();
+            assert(delimiters@ =~= ds);
+        }
+        let ascii = ascii_classes(delimiters);
+        let bonuses = class_bonuses(white, delimiter);
+        Some(Scheme { white, initial, ascii, bonuses })
+    }
+}
+
+verified_kernel! {
+    #[inline]
+    fn scorer_class(scheme: &Scheme, table: &[(u32, u32, CharClass, CharClass)], c: char) -> [class: CharClass]
+    requires [crate::lemmas_ptext::disjoint_ranges(table@)]
+    ensures [
+        (c as int) < 128 ==> class == scheme.ascii@[c as int],
+        forall|i: int| c as int >= 128 && 0 <= i < table.len() && (#[trigger] table@[i]).0 <= c as u32 <= table@[i].1
+            ==> class == if (c as int - table@[i].0) % 2 == 0 { table@[i].2 } else { table@[i].3 },
+        c as int >= 128 && (forall|i: int| 0 <= i < table.len() ==> !((#[trigger] table@[i]).0 <= c as u32 <= table@[i].1)) ==>
+            class == if vstd::std_specs::char::is_white_space(c) { White } else { NonWord },
+    ] {
+        if c.is_ascii() {
+            scheme.ascii[c as usize]
+        } else if let Some(class) = unicode_category(table, c) {
+            class
+        } else if c.is_whitespace() {
+            White
+        } else {
+            NonWord
+        }
+    }
+}
+
+macro_rules! rune_find {
+    ($name:ident, $ascii:ident, $scalar:ident, $forward:literal) => {
+        verified_kernel! {
+            #[inline]
+            fn $name(runes: &[char], sensitive: bool, needle: char, from: usize) -> [found: Option<usize>]
+            requires []
+            ensures [crate::lemmas_pv1::find_answer(crate::lemmas_pglyph::rune_hit(runes@, sensitive),
+                needle, from, runes.len(), found, $forward)] {
+                if needle.is_ascii() {
+                    super::runeindex::$ascii(runes, sensitive, needle as u8, from)
+                } else {
+                    super::runeindex::$scalar(runes, needle, from)
+                }
+            }
+        }
+    };
+}
+
+rune_find!(first_rune_finder, index_ascii_rune, index_rune, true);
+rune_find!(
+    last_rune_finder,
+    last_index_ascii_rune,
+    last_index_rune,
+    false
+);
+
+use super::scans::fuzzy_index;
+
+verified_kernel! {
+    #[inline]
+    fn rune_fuzzy_index(runes: &[char], pattern: &[char], case_sensitive: bool) -> [out: Option<std::ops::Range<usize>>]
+    requires []
+    ensures [
+        out.is_none() <==> pattern.len() == 0 || !crate::lemmas_pv1::feasible(crate::lemmas_pv1::key_relation(
+            |p: usize| pattern@[p as int], crate::lemmas_pglyph::rune_hit(runes@, case_sensitive)),
+            0, runes.len() as int, pattern.len() as int),
+        out.is_some() ==> {
+            let s = out.unwrap();
+            let r = crate::lemmas_pv1::key_relation(|p: usize| pattern@[p as int], crate::lemmas_pglyph::rune_hit(runes@, case_sensitive));
+            &&& s.start < s.end <= runes.len()
+            &&& forall|a: Seq<int>| a.len() == pattern.len() && #[trigger] crate::lemmas_pv1::alignment(r, 0, runes.len() as int, a)
+                ==> s.start <= a[0] && crate::lemmas_pv1::endpoint(a, 0) <= s.end
+        },
+    ] {
+        let first = scan_closure!(|c: char, from: usize| -> [hit: Option<usize>]
+            requires [true]
+            ensures [crate::lemmas_pv1::find_answer(crate::lemmas_pglyph::rune_hit(runes@, case_sensitive), c, from, runes.len(), hit, true)] {
+                first_rune_finder(runes, case_sensitive, c, from)
+            });
+        let last = scan_closure!(|c: char, from: usize| -> [hit: Option<usize>]
+            requires [true]
+            ensures [crate::lemmas_pv1::find_answer(crate::lemmas_pglyph::rune_hit(runes@, case_sensitive), c, from, runes.len(), hit, false)] {
+                last_rune_finder(runes, case_sensitive, c, from)
+            });
+        scan_call!(fuzzy_index(runes.len(), pattern, first, last) ghost [
+            Ghost(crate::lemmas_pglyph::rune_hit(runes@, case_sensitive)),
+            Ghost(crate::lemmas_pv1::key_relation(|p: usize| pattern@[p as int], crate::lemmas_pglyph::rune_hit(runes@, case_sensitive)))
+        ])
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
+    fn rune_finders_bound_every_case_pair_and_exact_non_ascii_match() {
+        let text = ['x', 'A', 'É', 'a', 'É'];
+        assert_eq!(first_rune_finder(&text, false, 'a', 0), Some(1));
+        assert_eq!(last_rune_finder(&text, false, 'a', 2), Some(3));
+        assert_eq!(first_rune_finder(&text, true, 'a', 0), Some(3));
+        assert_eq!(last_rune_finder(&text, false, 'é', 0), None);
+        assert_eq!(rune_fuzzy_index(&text, &['a', 'É'], false), Some(0..5));
+        assert_eq!(rune_fuzzy_index(&text, &['a', 'É'], true), Some(2..5));
+        assert_eq!(rune_fuzzy_index(&text, &['a', 'é'], false), None);
+    }
+
+    #[test]
     fn tables_keep_parity_holes_and_transition_scores() {
+        assert!(new_scheme(b"Default", false).is_none());
+        let windows = new_scheme(b"path", true).unwrap();
+        let unix = new_scheme(b"path", false).unwrap();
+        assert_eq!(windows.ascii[b'\\' as usize], Delimiter);
+        assert_eq!(unix.ascii[b'\\' as usize], NonWord);
+        let categories = [(0x100, 0x101, Upper, Lower)];
+        assert_eq!(scorer_class(&unix, &categories, 'ā'), Lower);
+        assert_eq!(scorer_class(&unix, &categories, '\u{2003}'), White);
+        assert_eq!(scorer_class(&unix, &categories, '🧪'), NonWord);
+        assert_eq!(scorer_class(&unix, &categories, '/'), Delimiter);
         let ascii = ascii_classes(b"a0 \x2f");
         assert_eq!(ascii[b'a' as usize], Lower);
         assert_eq!(ascii[b'0' as usize], Number);

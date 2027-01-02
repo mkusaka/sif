@@ -113,20 +113,21 @@ Rust regression tests. Do not commit arbitrary generated corpora.
 
 ## LLVM IR checks
 
-The `sif-algo` `kernel_ir` target uses the dev-only `ir-assert` dependency
-against the real kernel bodies. To run the ignored tests with the same compiler
+The `sif-algo` and `sif-util` `kernel_ir` targets use the dev-only `ir-assert`
+dependency against the real kernel bodies. To run the ignored tests with the same compiler
 as the dedicated CI job:
 
 ```sh
 # ir-assert's nested build must keep its build directory under its target directory.
 (
     unset CARGO_BUILD_BUILD_DIR
-    CARGO_BUILD_JOBS=2 cargo +1.101.0 test -j2 -p sif-algo --locked --test kernel_ir -- --ignored
+    CARGO_BUILD_JOBS=2 cargo +1.101.0 test -j2 -p sif-algo -p sif-util --locked --test kernel_ir -- --ignored
 )
 ```
 
-Tests check absence of panic paths, calls and allocas. Both orientations of the
-index kernel and their hand-written equivalents must be branch-free. The
+Tests check absence of panic paths, calls and allocas, including in `ascii_prefix`
+and `count_runes`. Both orientations of the index kernel and their hand-written
+equivalents must be branch-free. The
 assertions do not pin instruction counts or rely on unsafe in the library.
 
 ## Mutation testing

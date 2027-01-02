@@ -13,8 +13,8 @@ use sif_util::{
 use crate::{
     indexbyte2::{index_byte_two, last_index_byte_two},
     kernels::{
-        BONUS_BOUNDARY, MAX_BONUS, best_v2_single,
-        class::{CLASS_COUNT, ascii_classes, class_bonuses},
+        best_v2_single,
+        class::{new_scheme, rune_fuzzy_index, scorer_class},
         fill_v2_matrix, scan_v2, scan_v2_two,
         scans::{
             aligned_score, equal_scored, exact_scored, fold_char, folded_subsequence, fuzzy_index,
@@ -23,62 +23,26 @@ use crate::{
         score_split, v2_allowed,
     },
     normalize::normalize_rune,
-    runeindex::{index_ascii_rune, index_rune, last_index_ascii_rune, last_index_rune},
     unicode::{category, to_lower, to_upper},
 };
 
 pub(crate) use crate::kernels::scans::CharClass;
-use CharClass::{Delimiter, NonWord, Upper, White};
 #[cfg(test)]
-use CharClass::{Lower, Number};
+use crate::kernels::{BONUS_BOUNDARY, MAX_BONUS};
+use CharClass::{Delimiter, Upper};
+#[cfg(test)]
+use CharClass::{Lower, Number, White};
 
-/// The scoring tables for one invocation, independent of other schemes.
-#[derive(Clone, Debug)]
-pub struct Scheme {
-    white: i16,
-    initial: CharClass,
-    ascii: [CharClass; 128],
-    bonuses: [[i16; CLASS_COUNT]; CLASS_COUNT],
-}
+pub use crate::kernels::class::Scheme;
 
 impl Scheme {
     pub fn new(name: &str) -> Option<Self> {
-        let (white, delimiter, initial, delimiters) = match name {
-            "default" => (MAX_BONUS, BONUS_BOUNDARY + 1, White, b"/,:;|".as_slice()),
-            "path" => (
-                BONUS_BOUNDARY,
-                BONUS_BOUNDARY + 1,
-                Delimiter,
-                if cfg!(windows) {
-                    b"/\\".as_slice()
-                } else {
-                    b"/".as_slice()
-                },
-            ),
-            "history" => (BONUS_BOUNDARY, BONUS_BOUNDARY, White, b"/,:;|".as_slice()),
-            _ => return None,
-        };
-        let ascii = ascii_classes(delimiters);
-        let bonuses = class_bonuses(white, delimiter);
-        Some(Self {
-            white,
-            initial,
-            ascii,
-            bonuses,
-        })
+        new_scheme(name.as_bytes(), cfg!(windows))
     }
 
     #[inline]
     fn class(&self, c: char) -> CharClass {
-        if c.is_ascii() {
-            self.ascii[c as usize]
-        } else if let Some(class) = category(c) {
-            class
-        } else if c.is_whitespace() {
-            White
-        } else {
-            NonWord
-        }
+        scorer_class(self, crate::unicode::CLASSES, c)
     }
 
     #[inline]
@@ -164,31 +128,6 @@ fn rune_prefilterable(input: &Chars, pattern: &[char], case_sensitive: bool) -> 
     prefilterable(pattern, input.may_fold_to_ascii(), case_sensitive, |r| {
         to_upper(r) == r && to_lower(r) == r && !may_fold_to_ascii(r)
     })
-}
-
-fn rune_fuzzy_index(
-    runes: &[char],
-    pattern: &[char],
-    case_sensitive: bool,
-) -> Option<Range<usize>> {
-    fuzzy_index(
-        runes.len(),
-        pattern,
-        |c, from| {
-            if c.is_ascii() {
-                index_ascii_rune(runes, case_sensitive, c as u8, from)
-            } else {
-                index_rune(runes, c, from)
-            }
-        },
-        |c, from| {
-            if c.is_ascii() {
-                last_index_ascii_rune(runes, case_sensitive, c as u8, from)
-            } else {
-                last_index_rune(runes, c, from)
-            }
-        },
-    )
 }
 
 fn ascii_fuzzy_index(

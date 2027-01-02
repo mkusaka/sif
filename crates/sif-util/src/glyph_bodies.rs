@@ -338,31 +338,32 @@ cluster_tail!(rune_cluster_tail, char, rune_tail, first_rune);
 verified_kernel! {
     #[inline]
     fn byte_cluster generics ['a](runs: &[u32], input: &'a [u8], ambiguous: i32)
-        -> [piece: Option<(&'a [u8], &'a [u8], i32)>]
-    requires [crate::lemmas_pglyph::valid_width_table(runs), 1 <= ambiguous <= 2]
+        -> [piece: (&'a [u8], &'a [u8], i32)]
+    requires [crate::lemmas_pglyph::valid_width_table(runs), 1 <= ambiguous <= 2, input.len() > 0]
     ensures [
-        input.len() == 0 ==> piece.is_none(),
-        input.len() > 0 ==> piece.is_some() && {
-            let (prefix, suffix, width) = piece.unwrap();
+        {
+            let (prefix, suffix, width) = piece;
             let n = prefix.len() as int;
             &&& 0 < n <= input.len()
             &&& prefix@ == input@.take(n) && suffix@ == input@.skip(n)
             &&& (n, width) == crate::lemmas_pglyph::first_byte_cluster(runs@, input@, ambiguous)
         },
     ] {
-        let (&first, rest) = input.split_first()?;
-        if first.is_ascii() && (rest.is_empty() || rest[0].is_ascii()) {
+        let first = input[0];
+        if first.is_ascii() && (input.len() == 1 || input[1].is_ascii()) {
             kernel_proof! { crate::lemmas_pglyph::ascii_cluster(runs@, input@, ambiguous); }
-            if first == b'\r' && !rest.is_empty() && rest[0] == b'\n' {
-                return Some((&input[..2], &input[2..], 0));
+            if first == b'\r' && input.len() > 1 && input[1] == b'\n' {
+                let (piece, rest) = input.split_at(2);
+                return (piece, rest, 0);
             }
-            return Some((&input[..1], rest, (first >= 32 && first != 127) as i32));
+            let (piece, rest) = input.split_at(1);
+            return (piece, rest, (first >= 32 && first != 127) as i32);
         }
         let (ch, n) = super::decode_scalar(input);
         let initial = cluster_start(runs, ch, ambiguous);
         let (end, width, _) = byte_cluster_tail(runs, &input[n..], initial, ambiguous);
-        let end = n + end;
-        Some((&input[..end], &input[end..], width))
+        let (piece, rest) = input.split_at(n + end);
+        (piece, rest, width)
     }
 }
 
@@ -410,7 +411,7 @@ verified_kernel! {
             crate::lemmas_pglyph::string_cells(runs@, input@, ambiguous, NEWLINES, 0)
                 == crate::lemmas_pglyph::string_cells(runs@, rest@, ambiguous, NEWLINES, total),
         ] decreases [rest.len()] {
-            let (piece, next, raw) = byte_cluster(runs, rest, ambiguous).unwrap();
+            let (piece, next, raw) = byte_cluster(runs, rest, ambiguous);
             let width = newline_cells(piece, raw, NEWLINES);
             kernel_proof! {
                 reveal_with_fuel(crate::lemmas_pglyph::string_cells, 2);
@@ -667,8 +668,10 @@ verified_kernel! {
                     == crate::lemmas_pglyph::byte_walk(runs@, input@, ambiguous, 0, limit, prefix, tabstop, TABS)
             }),
         ] decreases [remaining.len()] {
-            let (piece, rest, raw) = byte_cluster(runs, remaining, ambiguous).unwrap();
+            let (piece, rest, raw) = byte_cluster(runs, remaining, ambiguous);
             let w = if TABS && matches!(piece, [b'\t']) {
+                kernel_proof! { crate::lemmas_pglyph::byte_tab_safe(runs@, remaining@, ambiguous,
+                    width, limit, prefix, tabstop, piece.len() as int); }
                 let cells = super::tab_width(width, prefix, tabstop);
                 kernel_proof! {
                     let x = prefix as int + width;
@@ -684,9 +687,9 @@ verified_kernel! {
             let next = width.wrapping_add(w);
             kernel_proof! {
                 use crate::lemmas_pglyph::*;
-                reveal_with_fuel(byte_walk, 2);
-                reveal_with_fuel(byte_walk_safe, 2);
                 assert(w == byte_measure(piece@, raw, width, prefix, tabstop, TABS));
+                byte_walk_step(runs@, remaining@, ambiguous, width, limit, prefix, tabstop,
+                    TABS, piece.len() as int, raw, next);
             }
             if next > limit {
                 return (input.len() - remaining.len(), width, Some(next));
@@ -694,6 +697,7 @@ verified_kernel! {
             remaining = rest;
             width = next;
         });
+        kernel_proof! { reveal(crate::lemmas_pglyph::byte_walk); }
         (input.len(), width, None)
     }
 }

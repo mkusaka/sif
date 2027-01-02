@@ -1261,11 +1261,11 @@ fn wrap_line_internal(
             b"\r" => w = 1,
             _ => {}
         }
-        if !crate::kernels::fits_cluster(prefix, width, w, max_width) {
-            flush(&mut line, width);
-            prefix = 0;
-            width = 0;
-            max_width = cont_max;
+        let completed;
+        (prefix, width, max_width, completed) =
+            crate::kernels::wrap_push(prefix, width, max_width, w, cont_max);
+        if let Some(previous) = completed {
+            flush(&mut line, previous);
         }
         if render {
             if cluster == b"\t" {
@@ -1274,7 +1274,6 @@ fn wrap_line_internal(
                 line.extend_from_slice(cluster);
             }
         }
-        width += w;
     }
     flush(&mut line, width);
     (lines, count)

@@ -249,10 +249,12 @@ mod text_loops;
 use text_loops::{bitmap_contains, byte_offset, copy_byte_runes, count_runes, decode_scalar};
 #[path = "../crates/sif-algo/src/table_bodies.rs"]
 mod text_search;
+use text_search as runeindex;
 #[path = "../crates/sif-algo/src/class_bodies.rs"]
 mod class;
 #[path = "../crates/sif-algo/src/kernel_bodies.rs"]
 mod matching;
+use matching::{BONUS_BOUNDARY, MAX_BONUS};
 #[path = "../crates/sif-core/src/kernel_bodies.rs"]
 mod engine;
 mod kernels {

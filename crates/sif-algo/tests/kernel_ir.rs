@@ -6,6 +6,8 @@ use ir_assert::assert_ir;
 #[allow(dead_code, unused_imports)]
 #[path = "../src/kernels.rs"]
 mod kernels;
+#[path = "../src/runeindex.rs"]
+mod runeindex;
 
 // Explicitly spell out the specialised direction to compare with the unwrapped
 // arithmetic. Neither the branch on direction nor a stack frame should survive.

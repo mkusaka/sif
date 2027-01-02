@@ -108,6 +108,7 @@ pub(crate) use v2::*;
 
 #[path = "table_bodies.rs"]
 pub(crate) mod text;
+use crate::runeindex;
 use text as text_search;
 #[path = "class_bodies.rs"]
 pub(crate) mod class;
