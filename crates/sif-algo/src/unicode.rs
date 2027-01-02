@@ -2,90 +2,30 @@
 // Inclusive scalar ranges, with the Go category used by the scorer.
 use crate::{
     algo::CharClass,
-    kernels::class::{unicode_case, unicode_category},
+    kernels::class::{self, BLOCK_COUNT, ClassRange, SCALAR_LIMIT, Scheme},
 };
 use CharClass::{Letter, Lower, Number, Upper};
 
 // Most blocks of 16 scalars belong to one class and have no case mappings.
 // Only the others need a search. These tables are derived from the ranges below.
-const MIXED: u8 = 0;
-const NO_CLASS: u8 = 1;
-const FIRST_CLASS: u8 = 2;
+static SCALAR_CLASS: [Option<CharClass>; SCALAR_LIMIT] = class::build_scalar_class(CLASSES);
+static BLOCK_CLASS: [Option<Option<CharClass>>; BLOCK_COUNT] = class::build_block_class(CLASSES);
+static BLOCK_HAS_CASE: [bool; BLOCK_COUNT] = class::build_block_has_case(CASES);
 
-// Accented letters, symbols and kana share blocks, so the scalars before the large uniform CJK
-// blocks are looked up one by one.
-static SCALAR_CLASS: [u8; 0x3100] = {
-    let mut classes = [NO_CLASS; 0x3100];
-    let mut i = 0;
-    while i < CLASSES.len() && CLASSES[i].0 < 0x3100 {
-        let (lo, hi, class, alternate) = CLASSES[i];
-        let mut cp = lo;
-        while cp <= hi && cp < 0x3100 {
-            let class = if (cp - lo) & 1 == 0 { class } else { alternate };
-            classes[cp as usize] = FIRST_CLASS + class as u8;
-            cp += 1;
-        }
-        i += 1;
-    }
-    classes
-};
-
-static BLOCK_CLASS: [u8; 0x1000] = {
-    let mut blocks = [NO_CLASS; 0x1000];
-    let mut i = 0;
-    while i < CLASSES.len() && CLASSES[i].0 < 0x10000 {
-        let (lo, hi, class, alternate) = CLASSES[i];
-        let mut block = lo >> 4;
-        while block <= hi >> 4 && block < 0x1000 {
-            let whole = lo <= block << 4 && (block << 4) + 15 <= hi;
-            blocks[block as usize] = if whole && class as u8 == alternate as u8 {
-                FIRST_CLASS + class as u8
-            } else {
-                MIXED
-            };
-            block += 1;
-        }
-        i += 1;
-    }
-    blocks
-};
-
-static BLOCK_HAS_CASE: [bool; 0x1000] = {
-    let mut blocks = [false; 0x1000];
-    let mut i = 0;
-    while i < CASES.len() && CASES[i].0 < 0x10000 {
-        let mut block = CASES[i].0 >> 4;
-        while block <= CASES[i].1 >> 4 && block < 0x1000 {
-            blocks[block as usize] = true;
-            block += 1;
-        }
-        i += 1;
-    }
-    blocks
+// Both class caches must fit in one byte per entry.
+const _: () = {
+    assert!(size_of::<Option<CharClass>>() == 1);
+    assert!(size_of::<Option<Option<CharClass>>>() == 1);
 };
 
 #[inline]
 pub(crate) fn category(c: char) -> Option<CharClass> {
-    let class = match SCALAR_CLASS.get(c as usize) {
-        Some(&class) => class,
-        None => BLOCK_CLASS.get(c as usize >> 4).copied().unwrap_or(MIXED),
-    };
-    const LOWER: u8 = FIRST_CLASS + Lower as u8;
-    const UPPER: u8 = FIRST_CLASS + Upper as u8;
-    const LETTER: u8 = FIRST_CLASS + Letter as u8;
-    const NUMBER: u8 = FIRST_CLASS + Number as u8;
-    match class {
-        NO_CLASS => None,
-        LOWER => Some(Lower),
-        UPPER => Some(Upper),
-        LETTER => Some(Letter),
-        NUMBER => Some(Number),
-        _ => search_category(c),
-    }
+    class::category(CLASSES, &SCALAR_CLASS, &BLOCK_CLASS, c)
 }
 
-fn search_category(c: char) -> Option<CharClass> {
-    unicode_category(CLASSES, c)
+#[inline]
+pub(crate) fn scorer_class(scheme: &Scheme, c: char) -> CharClass {
+    class::scorer_class(scheme, CLASSES, &SCALAR_CLASS, &BLOCK_CLASS, c)
 }
 
 pub fn to_lower(c: char) -> char {
@@ -106,17 +46,10 @@ pub(crate) fn to_upper(c: char) -> char {
 
 #[inline]
 fn simple_case(c: char, lower: bool) -> char {
-    if BLOCK_HAS_CASE.get(c as usize >> 4) == Some(&false) {
-        return c;
-    }
-    search_case(c, lower)
+    class::simple_case(CASES, &BLOCK_HAS_CASE, c, lower)
 }
 
-fn search_case(c: char, lower: bool) -> char {
-    unicode_case(CASES, c, lower)
-}
-
-pub(crate) const CLASSES: &[(u32, u32, CharClass, CharClass)] = &[
+const CLASSES: &[ClassRange] = &[
     (0x30, 0x39, Number, Number),
     (0x41, 0x5a, Upper, Upper),
     (0x61, 0x7a, Lower, Lower),
@@ -1490,11 +1423,19 @@ mod block_tests {
     #[test]
     fn blocks_agree_with_the_ranges_for_every_scalar() {
         for c in '\0'..=char::MAX {
-            assert_eq!(category(c), search_category(c), "{c:?}");
-            assert_eq!(simple_case(c, true), search_case(c, true), "{c:?}");
-            assert_eq!(simple_case(c, false), search_case(c, false), "{c:?}");
+            assert_eq!(category(c), class::search_category(CLASSES, c), "{c:?}");
+            assert_eq!(
+                simple_case(c, true),
+                class::search_case(CASES, c, true),
+                "{c:?}"
+            );
+            assert_eq!(
+                simple_case(c, false),
+                class::search_case(CASES, c, false),
+                "{c:?}"
+            );
         }
-        let searched = BLOCK_CLASS.iter().filter(|&&b| b == MIXED).count();
+        let searched = BLOCK_CLASS.iter().filter(|&&b| b == class::MIXED).count();
         assert!(searched < 600, "{searched}");
     }
 }

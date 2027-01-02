@@ -1,6 +1,12 @@
 // Keep executable bodies in kernel_bodies.rs. Normal builds discard contracts;
 // verification/main.rs reads the same bodies with a Verus-aware macro.
 macro_rules! verified_kernel {
+    ($(#[$attr:meta])* const fn $name:ident $(<$($param:ident),+>)?
+        ($($arg:ident: $ty:ty),*) -> [$out:ident: $ret:ty]
+        requires [$($pre:tt)*] ensures [$($post:tt)*] $body:block) => {
+        $(#[$attr])*
+        pub(crate) const fn $name $(<$($param),+>)? ($($arg: $ty),*) -> $ret $body
+    };
     ($(#[$attr:meta])* fn $name:ident<$($param:ident),+>
         ($($arg:ident: $ty:ty),*) -> [$out:ident: $ret:ty]
         requires [$($pre:tt)*] ensures [$($post:tt)*] $body:block) => {

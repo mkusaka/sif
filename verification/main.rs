@@ -2,6 +2,18 @@
 
 // The executable block is substituted unchanged by both macro definitions.
 macro_rules! verified_kernel {
+    ($(#[$attr:meta])* const fn $name:ident $(<$($param:ident),+>)?
+        ($($arg:ident: $ty:ty),*) -> [$out:ident: $ret:ty]
+        requires [$($pre:tt)*] ensures [$($post:tt)*] $body:block) => {
+        use vstd::prelude::*;
+        vstd::prelude::verus! {
+            $(#[$attr])*
+            pub(crate) const fn $name $(<$($param),+>)? ($($arg: $ty),*) -> ($out: $ret)
+                requires $($pre)*
+                ensures $($post)*
+            $body
+        }
+    };
     ($(#[$attr:meta])* fn $name:ident($($arg:ident: $ty:ty),*) -> [$out:ident: $ret:ty]
         by bit_vector requires [] ensures [$($post:expr,)*] $body:block) => {
         vstd::prelude::verus! {
@@ -250,8 +262,10 @@ use text_loops::{bitmap_contains, byte_offset, copy_byte_runes, count_runes, dec
 #[path = "../crates/sif-algo/src/table_bodies.rs"]
 mod text_search;
 use text_search as runeindex;
-#[path = "../crates/sif-algo/src/class_bodies.rs"]
-mod class;
+mod class {
+    use crate::{lemmas_pglyph::*, lemmas_ptext::disjoint_ranges};
+    include!("../crates/sif-algo/src/class_bodies.rs");
+}
 #[path = "../crates/sif-algo/src/kernel_bodies.rs"]
 mod matching;
 use matching::{BONUS_BOUNDARY, MAX_BONUS};
