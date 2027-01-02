@@ -429,7 +429,11 @@ impl State {
         }
         let mut print_item = |item: ItemRef<'_>| {
             if let Some(transform) = &self.output.accept_nth {
-                printer.print(&item.accept_nth(config.ansi, &config.delimiter, transform.as_ref()));
+                printer.print(&item.accept_nth(
+                    config.ansi,
+                    &config.delimiter,
+                    &|tokens, index| crate::options::apply_nth(transform, tokens, index),
+                ));
             } else {
                 printer.print(&item.as_bytes(config.ansi));
             }

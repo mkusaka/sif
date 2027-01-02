@@ -482,6 +482,13 @@ impl Chars {
         *metadata = discard_trim(*metadata);
     }
 
+    /// Keep the decoded scalars but stop retaining the original malformed bytes.
+    pub fn discard_invalid_bytes(&mut self) {
+        if let Text::Invalid(invalid) = &mut self.text {
+            self.text = Text::Runes(std::mem::take(&mut invalid.runes));
+        }
+    }
+
     /// Borrow ASCII, otherwise encode the displayed runes as UTF-8.
     pub fn to_str(&self) -> Cow<'_, str> {
         match &self.text {

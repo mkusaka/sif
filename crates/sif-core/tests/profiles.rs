@@ -138,9 +138,9 @@ fn building_records_stays_within_its_allocations() {
         // One owned text per record, and one Arc for styled spans when present.
         ("paths", true, None, 1),
         ("ansi", true, None, 2),
-        // Two for the retained record, then the fields, the output and its text. Fields share the
-        // record, so their number does not matter.
-        ("fields", false, Some("{2} {1}"), 5),
+        // Two for the retained record, one for the final text. The field vector
+        // and template output buffer are reused; fields share the retained record.
+        ("fields", false, Some("{2} {1}"), 3),
     ] {
         let records = records(corpus);
         let profile = Profile::of(SAMPLES, || build(&records, ansi, with_nth));

@@ -927,7 +927,7 @@ fn transforms_and_timers_are_not_limited_to_unicode() {
     let delim = delimiter_regexp(",");
     let transform = nth_transformer("{2}|{1}|{n}").unwrap()(&delim);
     let tokens = tokenize(b"\xff,\x80", &delim);
-    assert_eq!(transform(&tokens, 42), b"\x80|\xff|42");
+    assert_eq!(apply_nth(&transform, &tokens, 42), b"\x80|\xff|42");
     let (chords, _) = parse_key_chords("every(55.296),every(2147483.647)", "").unwrap();
     assert_eq!(chords[&BindingEvent::Every(55296)], "every(55.296)");
     assert_eq!(
