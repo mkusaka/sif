@@ -11,7 +11,8 @@ operations, and the remaining case-table arithmetic.
 | --- | --- |
 | `count_runes` | The SWAR word loop, popcount, and scalar tail together count exactly the bytes outside `0x80..=0xbf`. On valid UTF-8 this equals the decoded scalar count. No UTF-8 precondition is needed for the byte theorem. |
 | `scalar_prefix`, `decode_scalar`, `byte_offset`, `decoded_count` | The first scalar satisfies the vstd UTF-8 validity/decoding specification. An invalid start consumes one byte and decodes to U+FFFD. Offsets advance by exactly the chosen number of decodes (or stop at end of input) and are character boundaries on valid UTF-8. Counts and offsets also follow the one-invalid-byte rule on malformed input. |
-| `first_rune_pair`, `last_rune_pair`, `index_rune`, `last_index_rune`, `index_ascii_rune`, `last_index_ascii_rune` | First/last occurrence in the suffix, with `None` exactly when none exists; includes out-of-range `from`. The ASCII alternate is uppercase only for a lowercase ASCII needle in insensitive mode. |
+| `rune_chunk_hits` | Exactly one bit per lane: bit `i` is set iff the rune in lane `i` equals either needle. All bits above lane seven are zero. |
+| `first_rune_pair`, `last_rune_pair`, `index_rune`, `last_index_rune`, `index_ascii_rune`, `last_index_ascii_rune` | First/last occurrence in the suffix, with `None` exactly when none exists; includes out-of-range `from`. Chunk masks, the least/greatest set-bit index and the scalar remainder preserve the same extremal hit. The ASCII alternate is uppercase only for a lowercase ASCII needle in insensitive mode. |
 | `leading_bytes`, `trailing_bytes`, `leading_runes`, `trailing_runes`, `trimmed_bytes`, `trimmed_runes` | The scans find the maximal whitespace runs (using the Unicode White_Space predicate); trimming is the interval from the first to the last non-whitespace scalar, saturated to `u16`, or zero for all whitespace. |
 | `suffix_bytes`, `suffix_runes`, `copy_byte_runes`, `copy_char_runes` | The suffix test returns exactly the start of an exact suffix or `None`. Byte copying widens each byte exactly, and rune copying preserves the destination beyond the available input. |
 | `num_byte_lines`, `num_rune_lines`, `split_lines` | Line counting is one plus LF occurrences, clipped at the cap with the original representation-dependent zero-cap edge. The logical line splitter retains each LF in the preceding line and emits the exact original input when uncapped, or a prefix when capped. |
@@ -94,6 +95,12 @@ select the wrong normalization slot or change the mapped character;
 return the wrong first/last match, change the case delta, omit the
 alternate, or ignore the starting offset in either direction.
 
+For the chunked scans, Verus rejected three separate executable mutations:
+compare lane six again instead of lane seven when building the mask, return the
+chunk base instead of the first set lane, and return the chunk base instead of
+the last set lane. The mask and scan proofs use the existing `as_chunks` contract
+and vstd's zero-count specs; there are no new trusted assumptions.
+
 ## Findings and remaining boundaries
 
 **Existing edge cases, preserved:** a first grapheme that is wider than the
@@ -149,7 +156,16 @@ proof:
 
 ## Code generation and checks
 
-AArch64 release assembly probes with Rust 1.101.0, against the pre-proof
+The current rune scans compare eight lanes at once and inspect the first or last
+set bit only in a matching chunk. In Rust 1.101.0 release assembly, x86-64 uses
+SSE2 `pcmpeqd` and `pmovmskb`; AArch64 uses NEON `cmeq.4s` and narrows the
+comparison lanes before checking the result. A `kernel_ir` assertion bounds the
+branchless mask builder's IR size so scalarizing the lane comparisons fails the
+check. The exhaustive test compares both directions against the old scalar
+loops, including every ternary eight-rune block at every suffix alignment.
+See [the filter measurements](../docs/performance.md#round-five-chunked-rune-search).
+
+Earlier AArch64 release assembly probes with Rust 1.101.0, against the pre-proof
 bodies: rune count 122 → 119 static instructions (same vectorized SWAR
 loop and scalar popcount); first/last scalar search 19/28 → 17/18 and
 ASCII-alternate search 30/39 → 27/28, with no calls in these probes.

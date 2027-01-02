@@ -126,9 +126,11 @@ as the dedicated CI job:
 ```
 
 Tests check absence of panic paths, calls and allocas, including in `ascii_prefix`
-and `count_runes`. Both orientations of the index kernel and their hand-written
-equivalents must be branch-free. The
-assertions do not pin instruction counts or rely on unsafe in the library.
+and `count_runes`. Both orientations of the directional index and their
+hand-written equivalents must be branch-free. The eight-rune mask builder
+must also be branch-free and fit an IR size bound that rules out scalarized
+lane comparisons. These are structural checks, not exact machine-instruction
+counts, and do not rely on unsafe in the library.
 
 ## Profile assertions
 

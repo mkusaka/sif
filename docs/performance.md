@@ -726,3 +726,69 @@ allocation-heavy paths; `--with-nth` went from 14 allocations per record to 5.
 
 The `kernel_ir` checks now include the final matrix row: no stack slots, and no
 failure call beyond the entry slice and the first bonus of a consecutive run.
+
+## Round five: chunked rune search
+
+On decoded text, the fuzzy scope's first/last-hit searches now compare eight
+runes at a time. Only a matching chunk needs a first/last set-bit scan; the
+suffix's partial chunk still uses the old loop. This works for an exact rune
+or an ASCII case pair and leaves byte searches, candidate selection, and
+scoring unchanged. Worst-case search remains linear and uses constant space.
+
+```sh
+python3 benches/rune-scan.py "$BASE" "$SIF"
+python3 benches/rune-scan.py "$BASE" "$SIF" --corpus long --rounds 11
+```
+
+Apple Silicon and Rust 1.101.0, baseline `dc9c4db`. Figures are median retired
+instructions from interleaved `/usr/bin/time -l` runs, including ingestion,
+sorting, output to `/dev/null`, and kernel instructions. Each finder had one
+scan thread. There are 200k generated path, mixed and CJK rows per corpus and
+50k 800-rune rows per long corpus. `decoded-long` adds non-ASCII text to force
+rune storage. `aaab` on the long fixtures repeats the head letter but never
+contains the tail letter. The short ASCII and long ASCII rows are controls:
+they do not use the modified rune search. Five trials per binary except the
+11-trial long ASCII repeat. The initial five-trial `'nomatch` control read
++1.28% (124,550,248 → 126,139,544); it did not repeat.
+
+| Corpus / query | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| paths / `rs` | 788,482,171 | 786,009,018 | -0.31% |
+| paths / `zzzz` | 100,634,516 | 101,083,315 | +0.45% |
+| paths / `qqqq` | 91,802,590 | 92,593,267 | +0.86% |
+| mixed / `abc` | 296,290,738 | 290,198,354 | -2.06% |
+| mixed / `main` | 537,081,884 | 534,939,599 | -0.40% |
+| mixed / `zzzz` | 280,825,184 | 275,941,969 | -1.74% |
+| mixed / `日本` | 328,147,399 | 315,603,057 | -3.82% |
+| CJK / `日本` | 1,015,078,613 | 986,848,522 | -2.78% |
+| CJK / `東京` | 1,120,085,681 | 1,092,666,919 | -2.45% |
+| CJK / `京語` | 932,144,006 | 905,655,234 | -2.84% |
+| CJK / `界界` | 856,671,118 | 824,031,686 | -3.81% |
+| long / `'main` | 554,189,447 | 554,367,167 | +0.03% |
+| long / `'needle` | 126,784,706 | 127,289,553 | +0.40% |
+| long / `'nomatch` | 120,772,034 | 120,427,738 | -0.29% |
+| long / `'aaab` | 125,918,608 | 125,655,814 | -0.21% |
+| decoded-long / `日本` | 856,855,678 | 649,523,260 | -24.20% |
+| decoded-long / `京語` | 640,746,121 | 433,488,496 | -32.35% |
+| decoded-long / `界界` | 638,697,863 | 427,790,138 | -33.02% |
+| decoded-long / `語` | 845,388,707 | 633,494,500 | -25.06% |
+| decoded-long / `aaab` | 640,859,436 | 437,707,244 | -31.70% |
+
+Not retained: reducing eight Boolean comparisons to an any-hit result and
+rescanning that chunk. The compiler scalarized the reduction on baseline
+x86-64, and the AArch64 prototype saved only 0.75% on CJK `日本` and 13.08% on
+long decoded `京語` in the initial instruction-count probe. A sum of lane flags
+vectorized only half the chunk in an assembly probe. The full mask has a lane
+for every comparison and needs no second pass over a hit chunk.
+
+Emit optimized crate assembly without deferring vectorization to fat LTO:
+
+```sh
+cargo +1.101.0 rustc -p sif-algo --release -j2 --target "$TARGET" \
+    --config profile.release.lto=false -- --emit asm
+```
+
+Check the inlined rune searches for `pcmpeqd`/`pmovmskb` on
+`x86_64-unknown-linux-gnu` and `cmeq.4s` on `aarch64-apple-darwin`. The final
+macOS executable also contains the NEON comparisons with fat LTO. See
+[the mask and scan proofs](../verification/text.md).
