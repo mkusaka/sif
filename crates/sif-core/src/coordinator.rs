@@ -789,20 +789,25 @@ mod tests {
                     Some("other:needle"),
                 ),
                 (
-                    "heading\nneedle",
-                    &["--header-lines=1"][..],
+                    "needle heading\nneedle",
+                    &["--sync", "--header-lines=1"][..],
                     "needle",
                     Some("needle"),
                 ),
                 (
-                    "heading\nignored\nneedle",
+                    "needle heading\nneedle discarded\nneedle",
                     &["--header-lines=1", "--tail=1"][..],
                     "needle",
                     Some("needle"),
                 ),
             ];
             for (input, flags, query, accepted) in cases {
-                let args = ["--sync", "--select-1", "--exit-0", "--bind=start:abort"]
+                let automatic = if accepted.is_some() {
+                    "--select-1"
+                } else {
+                    "--exit-0"
+                };
+                let args = [automatic, "--bind=start:abort"]
                     .into_iter()
                     .chain(flags.iter().copied())
                     .map(str::to_owned)
