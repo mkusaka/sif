@@ -12,20 +12,16 @@ use sif_util::{
 
 use crate::{
     indexbyte2::{index_byte_two, last_index_byte_two},
-    kernels::{index_at, reversed_span, score_split},
+    kernels::{
+        BONUS_BOUNDARY, BONUS_CAMEL_123, BONUS_CONSECUTIVE, BONUS_FIRST_CHAR_MULTIPLIER,
+        BONUS_NON_WORD, MAX_BONUS, SCORE_MATCH, V2_MAX_PATTERN, first_match_score, first_row, gap,
+        index_at, matrix_index, reversed_span, score_cell, score_split,
+    },
     normalize::normalize_rune,
     runeindex::{index_ascii_rune, index_rune, last_index_ascii_rune, last_index_rune},
     unicode::{category, to_lower, to_upper},
 };
 
-const SCORE_MATCH: i16 = 16;
-const SCORE_GAP_START: i16 = -3;
-const SCORE_GAP_EXTENSION: i16 = -1;
-const BONUS_BOUNDARY: i16 = SCORE_MATCH / 2;
-const BONUS_NON_WORD: i16 = SCORE_MATCH / 2;
-const BONUS_CAMEL_123: i16 = BONUS_BOUNDARY + SCORE_GAP_EXTENSION;
-const BONUS_CONSECUTIVE: i16 = -(SCORE_GAP_START + SCORE_GAP_EXTENSION);
-const BONUS_FIRST_CHAR_MULTIPLIER: i16 = 2;
 const CLASS_COUNT: usize = 7;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -62,12 +58,7 @@ pub struct Scheme {
 impl Scheme {
     pub fn new(name: &str) -> Option<Self> {
         let (white, delimiter, initial, delimiters) = match name {
-            "default" => (
-                BONUS_BOUNDARY + 2,
-                BONUS_BOUNDARY + 1,
-                White,
-                b"/,:;|".as_slice(),
-            ),
+            "default" => (MAX_BONUS, BONUS_BOUNDARY + 1, White, b"/,:;|".as_slice()),
             "path" => (
                 BONUS_BOUNDARY,
                 BONUS_BOUNDARY + 1,
@@ -376,7 +367,7 @@ fn fuzzy_match_v2_single(scheme: &Scheme, query: Query<'_>, bytes: &[u8], b: u8)
             scheme.ascii[bytes[i - 1] as usize]
         };
         let bonus = scheme.bonus(prev, class);
-        let candidate = SCORE_MATCH + bonus * BONUS_FIRST_CHAR_MULTIPLIER;
+        let candidate = first_match_score(bonus);
         if query.wins(candidate, score) {
             score = candidate;
             best = Some(i);
@@ -388,63 +379,6 @@ fn fuzzy_match_v2_single(scheme: &Scheme, query: Query<'_>, bytes: &[u8], b: u8)
     }
     let i = best?;
     matched(i, i + 1, score.into(), query.with_pos.then(|| vec![i]))
-}
-
-#[inline]
-fn gap(in_gap: bool, left: i16) -> i16 {
-    left + if in_gap {
-        SCORE_GAP_EXTENSION
-    } else {
-        SCORE_GAP_START
-    }
-}
-
-#[inline]
-fn first_row(hit: bool, left: i16, bonus: i16, in_gap: &mut bool) -> (i16, i16) {
-    let cell = if hit {
-        (SCORE_MATCH + bonus * BONUS_FIRST_CHAR_MULTIPLIER, 1)
-    } else {
-        (gap(*in_gap, left).max(0), 0)
-    };
-    *in_gap = !hit;
-    cell
-}
-
-#[inline]
-fn score_cell(
-    hit: bool,
-    diag: (i16, i16),
-    bonus: i16,
-    initial_bonus: impl FnOnce(i16) -> i16,
-    left: i16,
-    in_gap: &mut bool,
-) -> (i16, i16) {
-    let s2 = gap(*in_gap, left);
-    if !hit {
-        // If the gap falls to zero, the next cell cannot distinguish a gap
-        // extension from a new gap: either penalty would clamp to zero.
-        *in_gap = true;
-        return (s2.max(0), 0);
-    }
-    let mut consecutive = diag.1 + 1;
-    let mut b = bonus;
-    if consecutive > 1 {
-        let first = initial_bonus(consecutive);
-        // A higher boundary bonus starts a new consecutive chunk.
-        if b >= BONUS_BOUNDARY && b > first {
-            consecutive = 1;
-        } else {
-            b = b.max(first).max(BONUS_CONSECUTIVE);
-        }
-    }
-    let s1 = diag.0 + SCORE_MATCH + b;
-    *in_gap = s1 < s2;
-    if *in_gap {
-        // Even the boosted match lost. The raw bonus cannot beat the gap either.
-        (s2, 0)
-    } else {
-        (s1, consecutive)
-    }
 }
 
 // Fuse the two DP rows, saving only the scalars needed by the next column.
@@ -598,7 +532,7 @@ fn fuzzy_match_v2_inner(
         return None;
     }
     // Avoid prohibitively expensive matrices and overflow of the i16 score.
-    if m > 1000
+    if m > V2_MAX_PATTERN
         || slab
             .score_limit()
             .is_some_and(|cap| n.saturating_mul(m) > cap)
@@ -741,7 +675,7 @@ fn fuzzy_match_v2_inner(
     // Phase 4: the start when not backtracking is the first possible start.
     let (start, positions) = if query.with_pos {
         backtrace(&first, best_at, offset, |row, col| {
-            let i = row * width + col - f0;
+            let i = matrix_index(row, width, col, f0);
             (h[i], c[i])
         })
     } else {

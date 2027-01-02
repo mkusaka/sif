@@ -1,6 +1,7 @@
 //! Byte input, terminal reply framing, and cancellation.
 
 use super::*;
+use crate::kernels::{modifier, mouse_sub};
 use EventType::*;
 use std::os::{fd::AsFd, unix::net::UnixStream};
 use std::time::{Duration, Instant};
@@ -289,8 +290,8 @@ impl LightInput {
             return invalid;
         };
         let mut t = atoi(t, -1);
-        let x = atoi(x, -1).wrapping_sub(1);
-        let y = atoi(y, -1).wrapping_sub(1);
+        let x = mouse_sub(atoi(x, -1), 1);
+        let y = mouse_sub(atoi(y, -1), 1);
         if t < 0 || x < 0 {
             return invalid;
         }
@@ -298,7 +299,7 @@ impl LightInput {
         if !self.check_offset() {
             return invalid;
         }
-        let y = y.wrapping_sub(self.shared.offset.lock().unwrap().row());
+        let y = mouse_sub(y, self.shared.offset.lock().unwrap().row());
         let wheel = t >= 64;
         let scroll = if wheel {
             t -= 64;
@@ -412,7 +413,7 @@ impl LightInput {
             }
             buffer.extend_from_slice(&chunk[..n]);
             if let Some(reply) = find_reply(&buffer, Query::FirstColumn) {
-                row = Some(reply.value.0.wrapping_sub(y));
+                row = Some(mouse_sub(reply.value.0, y));
                 buffer.drain(reply.start..reply.end);
                 self.read_rest(&mut buffer, &mut chunk);
                 break;
@@ -752,13 +753,6 @@ fn numeric_key(bytes: &[u8], third: u8, size: &mut usize) -> Option<EventType> {
     Some(event)
 }
 
-fn modifier(c: u8) -> Option<usize> {
-    match c {
-        b'1'..=b'8' => Some((c - b'1') as usize),
-        b'9' => Some(2),
-        _ => None,
-    }
-}
 fn meta_modifier(c: u8) -> Option<usize> {
     match c {
         b'0' | b'2' => Some(3),

@@ -9,7 +9,9 @@ use std::sync::{
     atomic::{AtomicU32, Ordering::Relaxed},
 };
 
-use crate::kernels::{continuation_bits, trim_right_end, trimmed_len};
+use crate::kernels::{
+    continuation_bits, raw_span_end, shared_trim_end, trim_right_end, trimmed_len,
+};
 
 #[derive(Clone, Debug)]
 enum Text {
@@ -77,11 +79,6 @@ impl<'a> TextArena<'a> {
     fn backing(&self) -> Arc<Vec<u8>> {
         Arc::clone(self.backing.get_or_init(|| Arc::new(self.input.to_vec())))
     }
-}
-
-// Reserve the maximum offset as the sentinel for an owned record with no explicit end.
-fn raw_span_end(end: usize) -> Option<u32> {
-    u32::try_from(end).ok().filter(|&end| end < u32::MAX)
 }
 
 /// An immutable record or a span within a shared input block.
@@ -454,8 +451,7 @@ impl Chars {
         match &mut self.text {
             Text::Bytes(bytes) => *bytes = bytes[..end].into(),
             Text::SharedAscii(slice) => {
-                assert!(end <= (slice.end - slice.start) as usize);
-                slice.end = slice.start + end as u32;
+                slice.end = shared_trim_end(slice.start, slice.end, end);
             }
             Text::Runes(runes) => *runes = runes[..end].into(),
             Text::Invalid(invalid) => {

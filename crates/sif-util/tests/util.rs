@@ -23,6 +23,21 @@ fn constrain() {
 }
 
 #[test]
+fn constrain_integer_extrema() {
+    macro_rules! check {
+        ($($ty:ty),*) => {$(
+            assert_eq!(sif_util::constrain(<$ty>::MIN, 1, 3), 1);
+            assert_eq!(sif_util::constrain::<$ty>(2, 1, 3), 2);
+            assert_eq!(sif_util::constrain(<$ty>::MAX, 1, 3), 3);
+            assert_eq!(sif_util::constrain::<$ty>(2, 3, 1), 3);
+        )*};
+    }
+    check!(
+        i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize
+    );
+}
+
+#[test]
 fn as_uint16() {
     assert_eq!(sif_util::as_uint16(5), 5);
     assert_eq!(sif_util::as_uint16(-10), 0);

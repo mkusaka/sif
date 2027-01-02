@@ -16,11 +16,12 @@ macro_rules! verified_kernel {
         }
     };
     ($(#[$attr:meta])* fn $name:ident($($arg:ident: $ty:ty),*) -> [$out:ident: $ret:ty]
+        $(ghost [$($witness:ident: $witness_ty:ty),+])?
         requires [$($pre:tt)*] ensures [$($post:tt)*] $body:block) => {
         use vstd::prelude::*;
         vstd::prelude::verus! {
             $(#[$attr])*
-            pub(crate) fn $name($($arg: $ty),*) -> ($out: $ret)
+            pub(crate) fn $name($($arg: $ty),* $(, $(Ghost($witness): Ghost<$witness_ty>),+)?) -> ($out: $ret)
                 requires $($pre)*
                 ensures $($post)*
             $body
@@ -28,12 +29,13 @@ macro_rules! verified_kernel {
     };
     // Contracts about products and quotients of variables.
     ($(#[$attr:meta])* fn $name:ident($($arg:ident: $ty:ty),*) -> [$out:ident: $ret:ty]
+        $(ghost [$witness:ident: $witness_ty:ty])?
         by nonlinear_arith requires [$($pre:tt)*] ensures [$($post:tt)*] $body:block) => {
         use vstd::prelude::*;
         vstd::prelude::verus! {
             $(#[$attr])*
             #[verifier::nonlinear]
-            pub(crate) fn $name($($arg: $ty),*) -> ($out: $ret)
+            pub(crate) fn $name($($arg: $ty),* $(, Ghost($witness): Ghost<$witness_ty>)?) -> ($out: $ret)
                 requires $($pre)*
                 ensures $($post)*
             $body
@@ -41,9 +43,35 @@ macro_rules! verified_kernel {
     };
 }
 
+macro_rules! verified_constants {
+    ($($item:item)*) => { vstd::prelude::verus! { $($item)* } };
+}
+
+macro_rules! kernel_while {
+    ([$cond:expr] invariant [$($invariant:tt)*] decreases [$($decreases:tt)*] $body:block) => {
+        vstd::prelude::verus_exec_expr! {
+            while $cond
+                invariant $($invariant)*
+                decreases $($decreases)*
+            $body
+        }
+    };
+}
+
+macro_rules! kernel_proof {
+    ($($proof:tt)*) => {
+        vstd::prelude::verus_exec_expr! { proof { $($proof)* } }
+    };
+}
+
+mod lemmas_algo;
+mod lemmas_util;
+
 #[path = "../crates/sif-util/src/kernel_bodies.rs"]
 mod text;
 #[path = "../crates/sif-algo/src/kernel_bodies.rs"]
 mod matching;
 #[path = "../crates/sif-core/src/kernel_bodies.rs"]
 mod engine;
+#[path = "../crates/sif-tui/src/kernel_bodies.rs"]
+mod terminal;

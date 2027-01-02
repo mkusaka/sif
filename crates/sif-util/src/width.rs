@@ -23,6 +23,8 @@
 
 mod tables;
 
+use crate::kernels::width_run;
+
 /// The width assigned to East Asian Ambiguous characters. Set `Wide` for fzf's
 /// `--ambidouble`. Other widths and segmentation do not depend on this choice.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -93,12 +95,26 @@ impl Prop {
             };
             return (prop, 2);
         }
-        let run = tables::RUNS.partition_point(|&entry| entry >> 7 <= cp) - 1;
+        let run = width_run(tables::RUNS, cp);
         let packed = tables::RUNS[run] as u8 & 0x7f;
         let width = packed & 7;
         let width = if width == 5 { ambiguous as u8 } else { width };
         (Self::ALL[usize::from(packed >> 3)], i32::from(width))
     }
+}
+
+#[cfg(test)]
+#[test]
+fn packed_width_run_boundaries() {
+    let runs = tables::RUNS;
+    assert_eq!(runs[0] >> 7, 128);
+    for (i, pair) in runs.windows(2).enumerate() {
+        let (start, next) = (pair[0] >> 7, pair[1] >> 7);
+        assert!(start < next);
+        assert_eq!(width_run(runs, start), i);
+        assert_eq!(width_run(runs, next - 1), i);
+    }
+    assert_eq!(width_run(runs, 0x10ffff), runs.len() - 1);
 }
 
 /// Width of an isolated scalar, ignoring its grapheme context.
