@@ -532,3 +532,35 @@ fn adaptive_height_follows_a_changed_header() {
     state.update_adaptive_layout();
     assert_eq!(height(24), before);
 }
+
+#[test]
+fn padding_moves_the_contents_inward_from_each_side() {
+    let cells = |size| SizeSpec {
+        size,
+        percent: false,
+    };
+    let list = |padding: [f64; 4]| {
+        let mut opts = Options {
+            padding: padding.map(cells),
+            border_shape: BorderShape::Rounded,
+            inputless: true,
+            ..default_options(&|_| None)
+        };
+        let terminal = terminal(&mut opts, io::sink());
+        let mut state = terminal.0.state.lock().unwrap();
+        state.resize_windows(&terminal.0.config, None, false);
+        let (top, left, width, height) = geometry(state.windows.get(WindowId::List));
+        [top, left, width, height]
+    };
+    let base = list([0.0; 4]);
+    for (padding, moved) in [
+        ([1.0, 0.0, 0.0, 0.0], [1, 0, 0, -1]),
+        ([0.0, 2.0, 0.0, 0.0], [0, 0, -2, 0]),
+        ([0.0, 0.0, 3.0, 0.0], [0, 0, 0, -3]),
+        ([0.0, 0.0, 0.0, 4.0], [0, 4, -4, 0]),
+        ([1.0, 2.0, 3.0, 4.0], [1, 4, -6, -4]),
+    ] {
+        let expected = std::array::from_fn(|i| base[i] + moved[i]);
+        assert_eq!(list(padding), expected, "{padding:?}");
+    }
+}
