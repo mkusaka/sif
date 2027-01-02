@@ -153,9 +153,9 @@ fn selections_follow_match_scope_and_selection_order() {
         if multi > 0 {
             run(&mut loop_, "last");
             for (binding, current, selection) in [
-                ("toggle-down", 2, &[4][..]),
-                ("toggle-up", 4, &[4, 2][..]),
-                ("toggle-up", 4, &[2][..]),
+                ("toggle-in", 2, &[4][..]),
+                ("toggle-out", 4, &[4, 2][..]),
+                ("toggle-out", 4, &[2][..]),
                 ("clear-selection", 4, &[][..]),
             ] {
                 assert!(run(&mut loop_, binding), "{binding}");
@@ -556,7 +556,7 @@ fn pending_reload_selection_does_not_enable_multi_actions() {
     // even if multi was switched off between the partial and final results.
     run(&mut loop_, "last");
     assert_eq!(loop_.locked.list.current_index(), Some(1));
-    for binding in ["deselect", "toggle", "toggle-down", "disable-raw"] {
+    for binding in ["deselect", "toggle", "toggle-in", "disable-raw"] {
         run(&mut loop_, binding);
         assert_eq!(selected(&loop_), [1], "{binding}");
         assert!(!loop_.requests.contains(&Req::Info), "{binding}");
