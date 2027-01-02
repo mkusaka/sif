@@ -814,6 +814,19 @@ static ARG_ACTION: LazyLock<Regex> = LazyLock::new(|| {
 });
 static ACTION_NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i-u)^[a-z2-]+").unwrap());
 
+/// Decode like a Go conversion from string to runes: every invalid byte becomes U+FFFD.
+fn decode(bytes: &[u8]) -> Cow<'_, str> {
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return text.into();
+    }
+    let mut text = String::new();
+    for chunk in bytes.utf8_chunks() {
+        text.push_str(chunk.valid());
+        text.extend(chunk.invalid().iter().map(|_| char::REPLACEMENT_CHARACTER));
+    }
+    text.into()
+}
+
 pub fn mask_action_contents(mut input: &str) -> String {
     let mut masked = String::with_capacity(input.len());
     while let Some(name) = ARG_ACTION.find(input) {
@@ -1113,6 +1126,8 @@ fn parse_action_list(
                     let t =
                         argument_action(lower).ok_or_else(|| format!("unknown action: {spec}"))?;
                     let offset = ACTION_NAME.find(spec).unwrap().end();
+                    // The character after the name can be anything, even a multi-byte one, when the
+                    // argument isn't delimited properly. Cut it by bytes, as fzf does.
                     let arg = if spec.as_bytes()[offset] == b':' {
                         if parts.peek().is_some() {
                             pending.push_str(spec);
@@ -1120,10 +1135,11 @@ fn parse_action_list(
                             first = false;
                             continue;
                         }
-                        &spec[offset + 1..]
+                        Cow::Borrowed(&spec[offset + 1..])
                     } else {
-                        &spec[offset + 1..spec.len() - 1]
+                        decode(&spec.as_bytes()[offset + 1..spec.len() - 1])
                     };
+                    let arg = arg.as_ref();
                     match t {
                         Unbind | Rebind | ToggleBind => {
                             parse_key_chords(arg, &format!("{} target required", &spec[..offset]))?;

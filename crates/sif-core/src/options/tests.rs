@@ -774,3 +774,22 @@ fn transforms_and_timers_are_not_limited_to_unicode() {
         "every(2147483.647)"
     );
 }
+
+/// fzf slices an argument by bytes, so a multi-byte character right after the name loses its first
+/// byte instead of failing. The expected values are what fzf inserts. Found by fuzzing.
+#[test]
+fn undelimited_multi_byte_action_arguments() {
+    for (spec, argument) in [
+        ("put日::put", "\u{fffd}\u{fffd}::pu"),
+        ("putéx::up", "\u{fffd}x::u"),
+        ("put日本::put", "\u{fffd}\u{fffd}本::pu"),
+        ("put(日本)", "日本"),
+        ("put:日本", "日本"),
+    ] {
+        let actions = crate::actions::parse_single_action_list(spec, true).unwrap();
+        assert_eq!(actions.len(), 1, "{spec}");
+        assert_eq!(actions[0].a, argument, "{spec}");
+    }
+    let error = crate::actions::parse_single_action_list("put日本", true).unwrap_err();
+    assert_eq!(error, "unknown action: put日本");
+}
