@@ -4,7 +4,7 @@ use std::sync::{
     atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed},
 };
 use std::thread::{self, JoinHandle};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use sif_util::{
     eventbox::EventBox,
@@ -294,7 +294,16 @@ pub fn report_progress<S>(
     count: usize,
     total: usize,
 ) {
-    if started.elapsed() > PROGRESS_MIN_DURATION {
+    report_elapsed_progress(events, started.elapsed(), count, total);
+}
+
+fn report_elapsed_progress<S>(
+    events: &EventBox<Event<S>>,
+    elapsed: Duration,
+    count: usize,
+    total: usize,
+) {
+    if elapsed > PROGRESS_MIN_DURATION {
         events.try_set(Event::SearchProgress(count as f32 / total as f32));
     }
 }
@@ -373,7 +382,13 @@ fn run<S: Send + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Item, chunklist::Chunk, pattern::PatternOptions};
+    use crate::{
+        Item,
+        chunklist::{CHUNK_SIZE, Chunk},
+        pattern::PatternOptions,
+    };
+
+    const SECOND_CHUNK: i32 = CHUNK_SIZE as i32;
 
     #[test]
     fn a_cancelled_scan_does_not_publish_an_empty_success() {
@@ -404,5 +419,132 @@ mod tests {
         assert!(matcher.worker.is_none());
         assert!(matcher.control.queue.lock().unwrap().stopped);
         matcher.stop();
+    }
+
+    #[test]
+    fn dropping_a_matcher_stops_and_joins_the_worker() {
+        let matcher = Matcher::new(false, 1, Arc::new(EventBox::<Event<()>>::default()));
+        let control = Arc::clone(&matcher.control);
+        drop(matcher);
+        assert!(control.queue.lock().unwrap().stopped);
+        assert_eq!(Arc::strong_count(&control), 1);
+    }
+
+    fn request(query: &str, sort: bool) -> MatchRequest {
+        let chunks = [b"scattered x".as_slice(), b"x", b"nonmatch"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, text)| {
+                let base = i * CHUNK_SIZE;
+                let len = if i < 2 { CHUNK_SIZE } else { 1 };
+                Arc::new(Chunk::new(
+                    (0..len)
+                        .map(|j| Item::new(if j == 0 { text } else { b"other" }, (base + j) as i32))
+                        .collect(),
+                ))
+            })
+            .collect();
+        let pattern = Arc::new(Pattern::new(
+            query,
+            PatternOptions::default(),
+            Arc::default(),
+        ));
+        MatchRequest::new(chunks, pattern, sort)
+    }
+
+    #[test]
+    fn scan_reports_completed_chunks_except_the_last_and_keeps_pass_order() {
+        let mut scanner = Scanner::new(false, 1);
+        let progress = Mutex::new(Vec::new());
+        let request = request("x", true);
+        let result = scanner.scan_inner(
+            &request,
+            || false,
+            |_, n, total| {
+                progress.lock().unwrap().push((n, total));
+            },
+        );
+        assert_eq!(progress.into_inner().unwrap(), [(1, 3), (2, 3)]);
+        let indices = |merger: Arc<Merger>| merger.iter().map(|r| r.index()).collect::<Vec<_>>();
+        assert_eq!(indices(result.merger.unwrap()), [SECOND_CHUNK, 0]);
+        assert!(
+            indices(result.pass_merger.unwrap())
+                .into_iter()
+                .eq(0..=2 * SECOND_CHUNK)
+        );
+
+        let empty_pattern = Arc::new(Pattern::new("", PatternOptions::default(), Arc::default()));
+        let result = scanner.scan(&MatchRequest::new(
+            Arc::clone(&request.chunks),
+            empty_pattern,
+            true,
+        ));
+        assert!(Arc::ptr_eq(
+            &result.merger.unwrap(),
+            &result.pass_merger.unwrap()
+        ));
+        let result = scanner.scan(&MatchRequest::new(Arc::from([]), request.pattern, true));
+        assert!(Arc::ptr_eq(
+            &result.merger.unwrap(),
+            &result.pass_merger.unwrap()
+        ));
+    }
+
+    #[test]
+    fn matcher_reuses_only_results_for_the_same_sort_and_final_state() {
+        let events = Arc::new(EventBox::<Event<()>>::default());
+        let matcher = Matcher::new(false, 1, Arc::clone(&events));
+        let search_fin = crate::events::EventType::SearchFin;
+        let run = |request| {
+            matcher.reset(request, false);
+            events.coalesce_until(Instant::now() + Duration::from_secs(2), |pending| {
+                pending.contains_key(&search_fin)
+            });
+            assert!(events.peek(search_fin), "matcher never published a result");
+            let Event::SearchFin(result) =
+                events.wait(|pending| pending.remove(&search_fin).unwrap())
+            else {
+                panic!("expected completed search");
+            };
+            result
+        };
+        let mut request = request("x", true);
+        let first = run(request.clone()).merger.unwrap();
+        request.query = "fresh query metadata".into();
+        let same = run(request.clone());
+        assert_eq!(same.query, request.query);
+        assert!(Arc::ptr_eq(&first, &same.merger.unwrap()));
+        request.final_ = true;
+        let final_result = run(request.clone());
+        assert!(final_result.is_final());
+        let sorted = final_result.merger.unwrap();
+        assert!(!Arc::ptr_eq(&first, &sorted));
+        assert_eq!(
+            sorted.iter().map(|r| r.index()).collect::<Vec<_>>(),
+            [SECOND_CHUNK, 0]
+        );
+        request.sort = false;
+        let unsorted = run(request).merger.unwrap();
+        assert_eq!(
+            unsorted.iter().map(|r| r.index()).collect::<Vec<_>>(),
+            [0, SECOND_CHUNK]
+        );
+    }
+
+    #[test]
+    fn progress_is_lossy_and_starts_after_the_threshold() {
+        let events = EventBox::<Event<()>>::default();
+        let search_progress = crate::events::EventType::SearchProgress;
+        report_elapsed_progress(&events, PROGRESS_MIN_DURATION, 1, 4);
+        assert!(!events.peek(search_progress));
+        report_elapsed_progress(
+            &events,
+            PROGRESS_MIN_DURATION + Duration::from_nanos(1),
+            1,
+            4,
+        );
+        assert!(events.peek(search_progress));
+        let event = events.wait(|pending| pending.remove(&search_progress));
+        assert!(matches!(event, Some(Event::SearchProgress(0.25))));
     }
 }

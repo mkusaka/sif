@@ -409,6 +409,10 @@ fn shell_words(input: &str) -> Option<Vec<String>> {
 fn shell_words_keeps_backticks_literal_within_other_quoting() {
     let parsed = shell_words(r#"sh 'a`b' "c`d" $(e`f)"#).unwrap();
     assert_eq!(parsed, ["sh", "a`b", "c`d", "$(e`f)"]);
+    assert_eq!(
+        shell_words(r#"sh '' "" a''b "c""d""#).unwrap(),
+        ["sh", "", "", "ab", "cd"]
+    );
 }
 
 /// Kill the process group of a live child started with `setpgid = true`.

@@ -319,3 +319,40 @@ impl<B> ChunkList<B> {
             .chain(&self.filling)
     }
 }
+
+#[cfg(test)]
+#[test]
+fn ascii_runs_do_not_cross_gaps_or_arena_boundaries() {
+    use sif_util::chars::TextArena;
+
+    let a = TextArena::new(&[b'a'; 100]);
+    let b = TextArena::new(&[b'b'; 100]);
+    let mut items = Vec::new();
+    for (arena, base) in [(&a, 0), (&a, 42), (&b, 66)] {
+        for i in 0..12 {
+            let start = base + i * 2;
+            items.push(Item {
+                text: arena.view(start..start + 1),
+                ..Item::default()
+            });
+        }
+    }
+    assert!(Chunk::new(items).ascii_runs().is_empty());
+
+    let bytes = [b'x'; 16 * 130 + 128];
+    let arena = TextArena::new(&bytes);
+    for (width, runs) in [(128, 1), (130, 0)] {
+        let chunk = Chunk::new(
+            (0..16)
+                .map(|i| {
+                    let start = 128 + i * width;
+                    Item {
+                        text: arena.view(start..start + width - 1),
+                        ..Item::default()
+                    }
+                })
+                .collect(),
+        );
+        assert_eq!(chunk.ascii_runs().len(), runs, "{width}");
+    }
+}

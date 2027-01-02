@@ -716,3 +716,17 @@ fn items_of_a_command_depend_on_its_placeholders() {
         assert_eq!(has_preview_flags(template), expected);
     }
 }
+
+#[test]
+fn trim_space_preserves_invalid_utf8_and_internal_whitespace() {
+    for (input, expected) in [
+        (
+            &b" \xc2\xa0a\xff\t\xfe z\xe2\x80\x83 "[..],
+            &b"a\xff\t\xfe z"[..],
+        ),
+        (&b"\t\xff\xc2\xa0"[..], &b"\xff"[..]),
+        (&b" \xe2\x80\x83\t"[..], &b""[..]),
+    ] {
+        assert_eq!(trim_space(input), expected);
+    }
+}

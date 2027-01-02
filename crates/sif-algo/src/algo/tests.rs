@@ -908,3 +908,62 @@ fn test_v2_falls_back_at_slab_budget_and_pattern_limit() {
         matched(1002, 2002, 26010, Some((1002..2002).rev().collect()))
     );
 }
+
+#[test]
+fn go_scores_and_positions_for_noncontiguous_and_normalized_matches() {
+    // Captured from Go FuzzyMatchV1 and FuzzyMatchV2 with the default scheme.
+    let cases = [
+        (
+            "a/élxλ Eλ",
+            "elλ",
+            true,
+            (2, 6, 72, [2, 3, 5]),
+            (2, 6, 72, [5, 3, 2]),
+        ),
+        (
+            "a\tfoo/foó",
+            "foo",
+            false,
+            (6, 9, 84, [6, 7, 8]),
+            (2, 5, 88, [4, 3, 2]),
+        ),
+        (
+            "before,a---b--c,abc",
+            "abc",
+            true,
+            (7, 15, 73, [7, 11, 14]),
+            (16, 19, 84, [18, 17, 16]),
+        ),
+        (
+            "  a==b---c  ",
+            "abc",
+            false,
+            (2, 10, 75, [2, 5, 9]),
+            (2, 10, 75, [9, 5, 2]),
+        ),
+        (
+            "a--------bc",
+            "abc",
+            true,
+            (0, 11, 74, [0, 9, 10]),
+            (0, 11, 74, [10, 9, 0]),
+        ),
+    ];
+    let scheme = Scheme::default();
+    let mut slab = Slab::unbounded();
+    for (input, query, forward, v1, v2) in cases {
+        let text = to_chars(input);
+        let pattern: Vec<_> = query.chars().collect();
+        for (matcher, (start, end, score, pos)) in
+            [(fuzzy_match_v1 as Algo, v1), (fuzzy_match_v2, v2)]
+        {
+            assert_eq!(
+                matcher(
+                    &scheme, false, true, forward, &text, &pattern, true, &mut slab
+                ),
+                matched(start, end, score, Some(pos.to_vec())),
+                "{input:?} {query:?} {forward}"
+            );
+        }
+    }
+}

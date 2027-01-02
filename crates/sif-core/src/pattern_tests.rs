@@ -463,3 +463,70 @@ fn bitmap_cache_benefit() {
         assert_eq!(a, b, "{q}");
     }
 }
+
+#[test]
+fn ascii_candidate_bitmap_respects_record_and_word_boundaries() {
+    use sif_util::chars::TextArena;
+
+    let mut bytes = Vec::new();
+    let ranges: Vec<_> = (0..CHUNK_SIZE)
+        .map(|i| {
+            let start = bytes.len();
+            bytes.extend_from_slice(match i {
+                30 => b"Z-other-a-suffix",
+                63 | 64 => b"zaz",
+                69 => b"just z",
+                _ => b"ordinary input",
+            });
+            let end = bytes.len();
+            // The iterator must not admit a hit exactly at the end of a record.
+            bytes.push(if i == 69 { b'z' } else { 0 });
+            start..end
+        })
+        .collect();
+    let arena = TextArena::new(&bytes);
+    let chunk = Arc::new(Chunk::new(
+        ranges
+            .into_iter()
+            .map(|range| Item {
+                text: arena.view(range),
+                ..Item::default()
+            })
+            .collect(),
+    ));
+    for (query, expected) in [
+        ("za", vec![30, 63, 64]),
+        ("zz", vec![63, 64]),
+        ("z", vec![30, 63, 64, 69]),
+        ("zq", Vec::new()),
+    ] {
+        let p = build(query, true, true, false, Case::Ignore);
+        let bits = ascii_batch_candidates(&chunk, &p.term_sets[0][0]).unwrap();
+        let admitted: Vec<_> = (0..CHUNK_SIZE)
+            .filter(|&i| bits[i / 64] & (1u64 << (i % 64)) != 0)
+            .collect();
+        assert_eq!(admitted, expected, "{query}");
+        let mut slab = Slab::unbounded();
+        let hits = chunk_matches(&p, &chunk, &mut slab);
+        assert_eq!(
+            hits.iter().map(|hit| hit.item as usize).collect::<Vec<_>>(),
+            expected,
+            "{query}"
+        );
+        #[cfg(feature = "profiling")]
+        {
+            assert_eq!(slab.scan_counters.chunks_scanned, 1);
+            assert_eq!(
+                slab.scan_counters.prefilter_rejected,
+                CHUNK_SIZE - expected.len()
+            );
+            assert_eq!(slab.scan_counters.candidates_scored, expected.len());
+            let hits_again = chunk_matches(&p, &chunk, &mut slab);
+            assert_eq!(hits_again, hits);
+            assert_eq!(
+                slab.scan_counters.chunks_skipped_by_cache,
+                usize::from(expected.is_empty())
+            );
+        }
+    }
+}

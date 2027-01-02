@@ -358,3 +358,60 @@ impl Deref for ItemRef<'_> {
         self.item
     }
 }
+
+#[cfg(test)]
+#[test]
+fn matched_ansi_background_with_nth_drops_regular_and_keeps_other_attributes() {
+    use crate::ansi::AnsiState;
+    use sif_tui::tui::DARK256;
+
+    let item = Item {
+        colors: Some(Arc::from([
+            AnsiOffset {
+                offset: [0, 1],
+                color: AnsiState {
+                    bg: Color(6),
+                    ..AnsiState::default()
+                },
+            },
+            AnsiOffset {
+                offset: [1, 1],
+                color: AnsiState {
+                    attr: Attr::FULL_BG,
+                    lbg: Color(5),
+                    ..AnsiState::default()
+                },
+            },
+        ])),
+        ..Item::new(b"x", 0)
+    };
+    let base = ColorPair::new(Color::DEFAULT, Color::DEFAULT, Attr::UNDEFINED);
+    assert_eq!(
+        color_offsets(
+            &item,
+            &[[0, 1]],
+            &[[0, 1]],
+            &DARK256,
+            base,
+            base,
+            Attr::UNDEFINED,
+            Attr::REGULAR | Attr::DIM,
+            Attr::ITALIC,
+            false
+        ),
+        [
+            ColorOffset {
+                offset: [0, 1],
+                color: ColorPair::new(Color::DEFAULT, Color(6), Attr::DIM | Attr::ITALIC),
+                matched: true,
+                url: None
+            },
+            ColorOffset {
+                offset: [1, 1],
+                color: ColorPair::new(Color::DEFAULT, Color(5), Attr::FULL_BG),
+                matched: false,
+                url: None
+            },
+        ]
+    );
+}

@@ -266,3 +266,29 @@ pub(crate) fn index_bounds(chunks: &Chunks) -> (i32, i32) {
     let max = chunks.last().map_or(min, |chunk| chunk.last_index(min));
     (min, max)
 }
+
+#[cfg(test)]
+#[test]
+fn pass_order_requires_nonempty_contiguous_indices() {
+    use std::sync::Arc;
+
+    use crate::{Item, chunklist::Chunk};
+
+    for (indices, expected) in [
+        (&[][..], None),
+        (&[10, 11][..], Some((11, true))),
+        (&[10, 12][..], None),
+        (&[i32::MAX, i32::MIN][..], Some((i32::MIN, true))),
+    ] {
+        let chunks = if indices.is_empty() {
+            Arc::from([])
+        } else {
+            vec![Arc::new(Chunk::new(
+                indices.iter().map(|&i| Item::new(b"item", i)).collect(),
+            ))]
+            .into()
+        };
+        let merger = Merger::pass(chunks, true, Revision::default(), 0);
+        assert_eq!(merger.contiguous_pass_order(), expected, "{indices:?}");
+    }
+}
