@@ -6,7 +6,7 @@ use sif_tui::{WindowType, make_border_style};
 use sif_util::Executor;
 
 use crate::proxy::NativePaneEnv;
-use crate::terminal::{CoordinatorEvents, Terminal};
+use crate::terminal::{CoordinatorEvents, PaneId, Terminal};
 use crate::{Chunk, MatchResult, Merger, Revision};
 
 use super::*;
@@ -29,6 +29,8 @@ impl Write for Output {
 // across frames to test that redraws overwrite old content, not just emit text.
 struct Screen {
     cells: Vec<Vec<u8>>,
+    red: Vec<Vec<bool>>,
+    red_fg: bool,
     x: usize,
     y: usize,
 }
@@ -37,6 +39,8 @@ impl Screen {
     fn new(width: usize, height: usize) -> Self {
         Self {
             cells: vec![vec![b' '; width]; height],
+            red: vec![vec![false; width]; height],
+            red_fg: false,
             x: 0,
             y: 0,
         }
@@ -59,7 +63,8 @@ impl Screen {
                         b'A' => self.y -= args.parse::<usize>().unwrap(),
                         b'B' => self.y += args.parse::<usize>().unwrap(),
                         b'G' => self.x = args.parse::<usize>().unwrap() - 1,
-                        b'm' | b'h' | b'l' => (),
+                        b'm' => self.red_fg = args.contains("38;2;255;0;0"),
+                        b'h' | b'l' => (),
                         other => panic!("unexpected CSI {args}{}", char::from(other)),
                     }
                     bytes = &bytes[end + 1..];
@@ -68,6 +73,7 @@ impl Screen {
                     let row = &mut self.cells[self.y];
                     let x = self.x.min(row.len() - 1);
                     row[x] = byte;
+                    self.red[self.y][x] = self.red_fg;
                     self.x += 1;
                 }
                 other => panic!("expected an ASCII screen fixture, got {other:#x}"),
@@ -257,6 +263,143 @@ fn keep_right_with_an_empty_pattern_matches_the_pass_through_list() {
     let mut screen = Screen::new(12, 5);
     screen.apply(&draw(&term, &output));
     assert_eq!(screen.rows(), [">", "  1/1", "> ..ijklmnop", "", ""]);
+}
+
+#[test]
+fn horizontal_scroll_keeps_match_highlighting_aligned_with_the_trimmed_text() {
+    for (result, query, visible) in [
+        (b"abcdefghijklzmnopqrstuvw".as_slice(), "lz", "> ..hijklz.."),
+        (b"abcdefghijklzq".as_slice(), "lz", "> ..ghijklzq"),
+        (b"abcdefghijklzmnopqrstuvw".as_slice(), "cd", "> abcdefgh.."),
+    ] {
+        let opts = crate::options::parse_options(
+            false,
+            &[
+                "--layout=reverse".into(),
+                "--hscroll-off=0".into(),
+                "--color=hl+:#ff0000".into(),
+            ],
+        )
+        .unwrap();
+        let (term, output) = terminal(opts, 12, 5);
+        publish(&term, &[result]);
+        term.0.state.lock().unwrap().list.display_pattern = Some(Arc::new(Pattern::new(
+            query,
+            Default::default(),
+            Arc::new(Default::default()),
+        )));
+        let mut screen = Screen::new(12, 5);
+        screen.apply(&draw(&term, &output));
+        assert_eq!(screen.rows()[2], visible);
+        let red: Vec<_> = screen.cells[2]
+            .iter()
+            .zip(&screen.red[2])
+            .filter_map(|(&cell, &red)| red.then_some(cell))
+            .collect();
+        assert_eq!(red, query.as_bytes());
+    }
+}
+
+#[test]
+fn an_inline_header_owns_its_frame_colors_below_a_top_margin() {
+    let opts = crate::options::parse_options(
+        false,
+        &[
+            "--layout=reverse".into(),
+            "--list-border=sharp".into(),
+            "--header-border=inline".into(),
+            "--header=heading".into(),
+            "--margin=2,0,0,0".into(),
+            "--color=header-border:#ff0000".into(),
+        ],
+    )
+    .unwrap();
+    let (term, output) = terminal(opts, 80, 24);
+    let (width, height, header_row, list_row, border_col) = {
+        let mut state = term.0.state.lock().unwrap();
+        state.resize_windows(&term.0.config, None, false);
+        (
+            state.renderer.max_x() as usize,
+            state.renderer.max_y() as usize,
+            state.windows.get(WindowId::Header).top() as usize,
+            state.windows.get(WindowId::List).top() as usize,
+            state.windows.list_border.as_ref().unwrap().left() as usize,
+        )
+    };
+    let mut screen = Screen::new(width, height);
+    screen.apply(&draw(&term, &output));
+    assert_eq!(screen.cells[header_row][border_col], b'|');
+    assert!(
+        screen.red[header_row][border_col],
+        "header side uses header-border color"
+    );
+    let divider = header_row + 1;
+    assert_eq!(screen.cells[divider][border_col + 1], b'-');
+    assert!(
+        screen.red[divider][border_col + 1],
+        "the divider belongs to the header"
+    );
+    assert_eq!(screen.cells[list_row][border_col], b'|');
+    assert!(
+        !screen.red[list_row][border_col],
+        "list side keeps its own color"
+    );
+}
+
+#[test]
+fn showing_a_preview_does_not_repaint_an_unchanged_outer_frame() {
+    let mut opts = Options {
+        border_shape: BorderShape::Sharp,
+        ..Options::default()
+    };
+    opts.preview.command = "echo preview".into();
+    opts.preview.border = BorderShape::None;
+    opts.preview.hidden = true;
+    let (term, output) = terminal(opts, 80, 24);
+    let mut state = term.0.state.lock().unwrap();
+    state.resize_windows(&term.0.config, None, true);
+    state.renderer.refresh_windows(&[]);
+    let frame = b"--------------------";
+    assert!(memchr::memmem::find(&std::mem::take(&mut *output.0.lock().unwrap()), frame).is_some());
+
+    state.previews[PaneId::Primary].active_opts_mut().hidden = false;
+    state.resize_windows(&term.0.config, Some(PaneId::Primary), false);
+    state.renderer.refresh_windows(&[]);
+    assert!(state.previews.primary().has_preview_window());
+    assert!(memchr::memmem::find(&output.0.lock().unwrap(), frame).is_none());
+}
+
+#[test]
+fn preview_resize_clears_stale_text_but_preserves_a_live_result() {
+    for (active, version, shown) in [(true, 1, "old preview"), (true, 0, ""), (false, 1, "")] {
+        let mut opts = Options::default();
+        opts.preview.border = BorderShape::None;
+        let (term, output) = terminal(opts, 20, 5);
+        let mut state = term.0.state.lock().unwrap();
+        let pane = &mut state.previews[PaneId::Primary];
+        pane.active = active;
+        pane.output.result.version = version;
+        let mut old_window = state.renderer.new_window(
+            1,
+            1,
+            12,
+            3,
+            WindowType::Preview,
+            make_border_style(BorderShape::None, false),
+            false,
+        );
+        old_window.move_to(&mut state.renderer, 0, 0);
+        old_window.print(&mut state.renderer, b"old preview");
+        state.create_preview_windows(1, 1, 12, 3);
+        state.renderer.refresh_windows(&[]);
+        let mut screen = Screen::new(20, 5);
+        screen.apply(&std::mem::take(&mut *output.0.lock().unwrap()));
+        assert_eq!(
+            screen.rows()[1].trim_start(),
+            shown,
+            "active={active}, version={version}"
+        );
+    }
 }
 
 #[test]

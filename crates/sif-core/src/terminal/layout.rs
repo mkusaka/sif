@@ -1155,7 +1155,7 @@ impl State {
         }
         let top = top + layout.padding[0];
         let left = left + layout.padding[3];
-        let (mut width, height) = (layout.width, layout.height);
+        let (width, height) = (layout.width, layout.height);
         self.layout.area_lines = height;
         self.layout.area_columns = width;
 
@@ -1373,15 +1373,9 @@ impl State {
             inner_width += 1;
             if !matches!(
                 (position, preview_geometry),
-                (WindowPosition::Left, Some(_))
+                (WindowPosition::Left | WindowPosition::Right, Some(_))
             ) {
-                width += 1;
-                if !matches!(
-                    (position, preview_geometry),
-                    (WindowPosition::Right, Some(_))
-                ) {
-                    list_width += 1;
-                }
+                list_width += 1;
             }
         }
         let list_window = |r: &mut LightRenderer| {

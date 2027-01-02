@@ -1,5 +1,6 @@
 use super::*;
 use crate::Revision;
+use crate::terminal::tests::publish;
 
 #[test]
 fn header_change_keeps_target_across_older_result() {
@@ -88,25 +89,41 @@ fn selection_order() {
     }
 }
 
-fn publish(term: &Terminal, revision: Revision, final_: bool, rows: &[&[u8]]) {
-    let chunks = vec![Arc::new(Chunk::new(
-        rows.iter()
-            .enumerate()
-            .map(|(index, row)| Item::new(row, index as i32))
-            .collect(),
-    ))]
-    .into();
-    let mut merger = Merger::pass(chunks, false, revision, 0);
-    merger.final_ = final_;
-    let merger = Arc::new(merger);
-    term.update_list(
-        MatchResult {
-            merger: Some(Arc::clone(&merger)),
-            pass_merger: Some(merger),
-            ..MatchResult::default()
-        },
-        None,
+#[test]
+fn vertical_motion_reports_when_it_reaches_the_requested_item() {
+    let term = super::super::test_terminal(Options {
+        layout: crate::options::LayoutType::Reverse,
+        cycle: true,
+        ..Options::default()
+    });
+    publish(&term, Revision::default(), true, &[b"a", b"b", b"c"]);
+    let mut state = term.0.state.lock().unwrap();
+    assert!(state.vset(1));
+    assert_eq!(state.list.current_index(), Some(1));
+    assert!(!state.vset(99));
+    assert_eq!(state.list.current_index(), Some(2));
+    assert!(
+        !state.vmove(-1, false),
+        "do not cycle when the caller disallows it"
     );
+    assert_eq!(state.list.current_index(), Some(2));
+    assert!(
+        state.vmove(-1, true),
+        "down from the bottom cycles to the top"
+    );
+    assert_eq!(state.list.current_index(), Some(0));
+    assert!(
+        state.vmove(-1, true),
+        "down moves towards later results in reverse layout"
+    );
+    assert_eq!(state.list.current_index(), Some(1));
+    state.decorations.cycle = false;
+    assert!(state.vmove(-1, true));
+    assert!(
+        !state.vmove(-1, true),
+        "allowing cycle cannot override --no-cycle"
+    );
+    assert_eq!(state.list.current_index(), Some(2));
 }
 
 #[test]

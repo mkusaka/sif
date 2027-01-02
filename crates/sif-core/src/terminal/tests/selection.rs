@@ -23,12 +23,16 @@ fn bulk_run_reselection_appends_in_both_orders_across_index_wrap() {
         let merger = pass(i32::MAX - 65, tac, 1);
         let mut selections = Selections::default();
         let count = merger.len() - 1; // finite --multi
+        assert!(!selections.set_run(&merger, 2, 1));
+        assert!(selections.is_empty());
         assert!(selections.set_run(&merger, count, 1));
         assert!(!selections.clear_full_run(&merger));
         assert_eq!(selections.len(), count);
         assert!(!selections.contains(merger.get(count).unwrap().index()));
         let mut expected: Vec<_> = merger.iter().take(count).map(|item| item.index()).collect();
         let first = merger.get(0).unwrap();
+        assert!(selections.contains(first.index()));
+        assert!(!selections.set_run(&merger, merger.len(), 200));
         assert!(!selections.insert(OwnedItemRef::new(&merger, first), 200));
         for pos in [0, 63, 64, 127] {
             let index = merger.get(pos).unwrap().index();
@@ -84,8 +88,22 @@ fn bulk_run_releases_expired_snapshot_and_keeps_original_order() {
     let owner = Arc::downgrade(&merger);
     drop(merger);
     assert!(owner.upgrade().is_some());
-    selections.retain(|index| (5..=8).contains(&index));
+    // Filtering just one item should not expand the mostly intact bulk
+    // selection into per-item entries, or change its selection timestamps.
+    selections.retain(|index| index != 129);
+    assert!(owner.upgrade().is_some());
+    assert_eq!(selections.len(), ROWS - 1);
+    assert_eq!(
+        selections
+            .unordered()
+            .next()
+            .map(|(order, item)| (order, item.index())),
+        Some((101, 128))
+    );
+    selections.retain(|index| index < 65);
+    assert_eq!(selections.len(), 65);
     assert!(owner.upgrade().is_none());
+    selections.retain(|index| (5..=8).contains(&index));
     let mut retained: Vec<_> = selections
         .unordered()
         .map(|(order, item)| (order, item.index()))

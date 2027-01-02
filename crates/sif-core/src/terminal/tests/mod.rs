@@ -1,5 +1,27 @@
 use super::*;
 use crate::functions::write_temporary_file;
+use crate::{Chunk, MatchResult};
+
+pub(super) fn publish(term: &Terminal, revision: Revision, final_: bool, rows: &[&[u8]]) {
+    let chunks = vec![Arc::new(Chunk::new(
+        rows.iter()
+            .enumerate()
+            .map(|(index, row)| Item::new(row, index as i32))
+            .collect(),
+    ))]
+    .into();
+    let mut merger = Merger::pass(chunks, false, revision, 0);
+    merger.final_ = final_;
+    let merger = Arc::new(merger);
+    term.update_list(
+        MatchResult {
+            merger: Some(Arc::clone(&merger)),
+            pass_merger: Some(merger),
+            ..MatchResult::default()
+        },
+        None,
+    );
+}
 
 fn request() -> SearchRequest {
     SearchRequest {

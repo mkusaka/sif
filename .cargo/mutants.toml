@@ -78,6 +78,11 @@ exclude_re = [
     "options/validation\\.rs:\\d+:32: replace < with <= in post_process_options",
     # The light renderer is always supported on Unix, so the right side is never evaluated.
     "options/validation\\.rs:\\d+:68: replace > with (?:<|==|>=) in post_process_options",
+    # Page actions pass either +1 or -1; neither comparison can see zero.
+    "terminal/actions_list\\.rs:\\d+:27: replace < with <= in EventLoop<'_>::move_page$",
+    "terminal/actions_list\\.rs:\\d+:58: replace > with >= in EventLoop<'_>::move_page$",
+    # Follow is updated only after a move, when offset and previous are already unequal.
+    "terminal/actions_preview\\.rs:\\d+:29: replace > with >= in EventLoop<'_>::scroll_preview_by$",
     # The cutoff only selects the sorting algorithm; both give the same order.
     "result\\.rs:\\d+:20: replace < with (?:<=|==|>) in radix_sort_results",
     # Constant evaluation checks the generated tables. They satisfy the checks, so a weaker
