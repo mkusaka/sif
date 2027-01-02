@@ -36,10 +36,10 @@ QUERIES = {
 }
 
 
-def fold_fixture(path, corpus):
+def fold_fixture(path, corpus, rows=None):
     short = corpus in ('fold-short', 'fold-cjk', 'fold-kana')
     with path.open('w', encoding='utf-8') as out:
-        for i in range(100_000 if short else 20_000):
+        for i in range(rows or (100_000 if short else 20_000)):
             word = ('main', 'MAIN', 'máín', 'lib')[i % 4] if i % 3 == 0 else 'lib'
             rare = '/rareq' if i % 101 == 0 else ''
             if corpus == 'fold-short':
@@ -69,9 +69,9 @@ def fold_fixture(path, corpus):
             out.write(line + '\n')
 
 
-def fixture(path, corpus):
+def fixture(path, corpus, fold_rows=None):
     if corpus.startswith('fold-'):
-        fold_fixture(path, corpus)
+        fold_fixture(path, corpus, fold_rows)
         return
     if corpus in ('paths', 'mixed', 'cjk'):
         generate(path, corpus, 200_000)
@@ -123,9 +123,12 @@ def main():
     parser.add_argument('--query', action='append', help='replace the selected corpora’s queries')
     parser.add_argument('--direction', choices=('both', 'forward', 'backward'), default='both')
     parser.add_argument('--rounds', type=int, default=5)
+    parser.add_argument('--fold-rows', type=int, help='override row count in fold corpora')
     args = parser.parse_args()
     if len(args.binaries) < 2 or args.rounds < 1:
         parser.error('need at least two binaries and one round')
+    if args.fold_rows is not None and args.fold_rows < 1:
+        parser.error('--fold-rows must be positive')
     bins = [p.resolve(strict=True) for p in args.binaries]
     env = {k: v for k, v in os.environ.items() if not k.startswith(('FZF_', 'SIF_'))}
     target = Path(__file__).resolve().parent.parent / 'target'
@@ -136,7 +139,7 @@ def main():
     with TemporaryDirectory(prefix='exact-scan-', dir=target) as directory:
         for corpus in args.corpus or QUERIES:
             source = Path(directory) / corpus
-            fixture(source, corpus)
+            fixture(source, corpus, args.fold_rows)
             for query in args.query or QUERIES[corpus]:
                 for backwards in (False, True):
                     label = 'backward' if backwards else 'forward'
