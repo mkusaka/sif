@@ -1,0 +1,206 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  # Builds and packages every target without publishing anything.
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    name: Verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions: {}
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate release tag
+        id: version
+        run: |
+          package_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_NAME" != "v$package_version" ]]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} must match Cargo.toml version ${package_version}"
+            exit 1
+          fi
+          echo "version=${package_version}" >> "$GITHUB_OUTPUT"
+      - name: Install Rust
+        run: rustup toolchain install 1.101.0 --profile minimal --component rustfmt,clippy && rustup default 1.101.0
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - run: cargo test --workspace --locked
+
+  build:
+    name: Build (${{ matrix.target }})
+    needs: verify
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions: {}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - target: darwin_arm64
+            runner: macos-26
+          - target: darwin_amd64
+            runner: macos-26-intel
+          # The oldest image, so that the binary runs with glibc 2.35 and later.
+          - target: linux_amd64
+            runner: ubuntu-22.04
+          - target: linux_arm64
+            runner: ubuntu-22.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install 1.101.0 --profile minimal --component llvm-tools && rustup default 1.101.0
+      - name: Build binary
+        env:
+          CARGO_PROFILE_RELEASE_STRIP: "true"
+        run: python3 scripts/pgo-build.py
+      - name: Check the required glibc
+        if: runner.os == 'Linux'
+        run: |
+          newest=$(objdump -T target/release/sif | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -n 1)
+          echo "needs $newest"
+          [[ "$(printf '%s\nGLIBC_2.35\n' "$newest" | sort -V | tail -n 1)" == GLIBC_2.35 ]]
+      - name: Package archive
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          target/release/sif --version | grep -F "$VERSION"
+          [[ "$(printf 'hello\nworld\n' | target/release/sif -f wld)" == world ]]
+          mkdir -p dist
+          cp crates/sif/man/man1/fzf.1 "$RUNNER_TEMP/sif.1"
+          tar -czf "dist/sif_${TARGET}.tar.gz" -C target/release sif -C "$GITHUB_WORKSPACE" LICENSE LICENSE-fzf README.md -C "$RUNNER_TEMP" sif.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sif_${{ matrix.target }}
+          path: dist/sif_${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    if: github.event_name == 'push'
+    needs: [verify, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: sif_*
+          path: dist
+          merge-multiple: true
+      - name: Write checksums
+        run: |
+          cd dist
+          sha256sum sif_*.tar.gz > checksums.txt
+          cat checksums.txt
+      - name: Attest release artifacts
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: dist/checksums.txt
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Upload while draft, then publish so the release becomes immutable with every asset attached.
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --draft \
+            --verify-tag \
+            --title "sif $GITHUB_REF_NAME" \
+            --generate-notes
+          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false
+
+  homebrew:
+    name: Update Homebrew tap
+    if: github.event_name == 'push'
+    needs: [verify, release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Render Homebrew formula
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          # Fails unless the published release is immutable and its attestation verifies.
+          gh release verify "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY"
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern checksums.txt --dir "$RUNNER_TEMP"
+          (cd "$RUNNER_TEMP" && gh release verify-asset "$GITHUB_REF_NAME" checksums.txt --repo "$GITHUB_REPOSITORY")
+          base="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}"
+          sha() {
+            local sum
+            sum="$(awk -v f="sif_$1.tar.gz" '$2 == f { print $1 }' "$RUNNER_TEMP/checksums.txt")"
+            [[ "$sum" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::missing checksum for $1" >&2; exit 1; }
+            echo "$sum"
+          }
+          export FORMULA_PATH="$RUNNER_TEMP/sif.rb"
+          cp packaging/homebrew/sif.rb "$FORMULA_PATH"
+          DARWIN_ARM64_URL="$base/sif_darwin_arm64.tar.gz"
+          DARWIN_X64_URL="$base/sif_darwin_amd64.tar.gz"
+          LINUX_ARM64_URL="$base/sif_linux_arm64.tar.gz"
+          LINUX_X64_URL="$base/sif_linux_amd64.tar.gz"
+          DARWIN_ARM64_SHA256="$(sha darwin_arm64)"
+          DARWIN_X64_SHA256="$(sha darwin_amd64)"
+          LINUX_ARM64_SHA256="$(sha linux_arm64)"
+          LINUX_X64_SHA256="$(sha linux_amd64)"
+          export DARWIN_ARM64_URL DARWIN_X64_URL LINUX_ARM64_URL LINUX_X64_URL
+          export DARWIN_ARM64_SHA256 DARWIN_X64_SHA256 LINUX_ARM64_SHA256 LINUX_X64_SHA256
+          ruby <<'RUBY'
+          path = ENV.fetch("FORMULA_PATH")
+          text = File.read(path)
+          %w[VERSION DARWIN_ARM64_URL DARWIN_ARM64_SHA256 DARWIN_X64_URL DARWIN_X64_SHA256
+             LINUX_ARM64_URL LINUX_ARM64_SHA256 LINUX_X64_URL LINUX_X64_SHA256].each do |key|
+            placeholder = "__#{key}__"
+            raise "missing placeholder: #{placeholder}" unless text.include?(placeholder)
+            text.gsub!(placeholder, ENV.fetch(key))
+          end
+          File.write(path, text)
+          RUBY
+          ruby -c "$FORMULA_PATH"
+          cat "$FORMULA_PATH"
+          echo "FORMULA_CONTENTS_B64=$(base64 < "$FORMULA_PATH" | tr -d '\n')" >> "$GITHUB_ENV"
+      - name: Dispatch tap update
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          if [[ -z "${GH_TOKEN:-}" ]]; then
+            echo "::error::Missing required secret: HOMEBREW_TAP_TOKEN (environment: release)"
+            exit 1
+          fi
+          gh api repos/mkusaka/homebrew-tap/dispatches \
+            -f event_type=update-formula \
+            -f "client_payload[formula]=sif" \
+            -f "client_payload[repository]=${GITHUB_REPOSITORY}" \
+            -f "client_payload[version]=${VERSION}" \
+            -f "client_payload[formula_contents_b64]=${FORMULA_CONTENTS_B64}"
