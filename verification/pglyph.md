@@ -14,7 +14,8 @@ iterator contracts.
 | `resize_scratch` | Both typed workspaces obey the strict-fit budgeting rule; a rejected index request leaves the full budget to the rune request. Live prefixes survive resize and all newly exposed entries are zero. This is a logical element budget, not a claim about the allocator's physical capacity. |
 | `classify`, `initial_state`, `next_state`, `cluster_start`, `cluster_push`, `byte_cluster_tail`, `rune_cluster_tail`, `byte_cluster` | Packed table lookup gives the specified width and grapheme property, including Hangul arithmetic and ambiguous-width selection. Transition rules distinguish CRLF from other controls, pair adjacent regional indicators, and retain the special pictographic state. The two tails consume exactly the maximal joining prefix. On the Go-decoded scalar sequence they agree on the width and lookahead state, and cutting the bytes partitions that scalar sequence. Positive consumption and exact suffix preservation imply that repeating the scan covers every scalar once, even on malformed input. |
 | `sum_cluster_widths`, `newline_cells`, `byte_width_limit`, `rune_width_limit` | The result is the ordered sum of actual cluster widths, including the separate CR/LF policy. The ASCII shortcut implements the same sum. The width-limit loops stop at the first rejected cluster, report the accepted prefix, and include the rejected cluster in the overflow width. These real loops call the checked cluster builders directly; no caller-provided partition or width callback is needed. |
-| `simple_lowercase`, `unicode_case`, `unicode_category`, `scorer_class` | A hit uses the selected entry's stride/parity/delta and yields a valid Unicode scalar; a hole leaves case unchanged. Scorer classification uses the ASCII table or the Unicode range category, with Unicode whitespace and nonword fallbacks. |
+| `build_scalar_class`, `build_block_class`, `build_block_has_case` | The const builders sweep sorted, disjoint ranges. Each scalar entry is the exact category (including holes); each non-mixed block gives that answer for every scalar in it. A block marked as having no case cannot intersect any case range. |
+| `simple_lowercase`, `category`, `simple_case`, `scorer_class` | The cached Unicode lookups give the same answers as `search_category` and `search_case`. A range hit uses its stride/parity/delta as applicable and case results are valid Unicode scalars; a hole leaves case unchanged. The scorer uses the ASCII table or the shared cached category lookup, with Unicode whitespace and nonword fallbacks. |
 | `new_scheme`, `ascii_classes`, `class_bonuses`, `normalize_all`, `rune_fuzzy_index` | Scheme names choose the specified delimiters, initial class and weights; every ASCII entry obeys the class rule and every pair obeys the transition score rule. Normalization preserves the length and applies the page rule at every position. The rune-search adapter discharges both first/last finder contracts; its scope contains every feasible embedding of a nonempty pattern. |
 | `ordinary_key`, `escape_key`, `escape_frame`, `numeric_key`, `nav`, `meta_modifier`, `string_reply`, `paste_reply` | A nonempty frame consumes at least one byte and no more than its length, including an extra ESC prefix. Ordinary control/UTF-8 and Alt scalar fallbacks agree with the decoder. The CSI/SS3 short keys and function keys use their tabulated entries; numeric keys satisfy the navigation/editing/function/paste mapping exactly, or reject malformed CSI frames. The framing proof now excludes any earlier final, including rxvt `$`. Frame replacement ends at a CSI terminator. OSC/DCS/APC reply recognition and bracketed-paste reply grammar are byte predicates. |
 | `mouse_buttons`, `click_update`, `parse_rgb`, `sgr_color`, `continuation_columns`, `fits_cluster`, `wrap_push`, `next_fill_row` | Mouse button bits specify wheel direction and modifiers. A double click requires recent identical saved positions on a release/drag and clears the pair. Hex pairs use exact radix-16 semantics, including signs and a zero component on error. SGR uses exact RGB byte extraction or the specified palette code. Wrapping flushes exactly when the next cluster would overflow and resets to the continuation width; fill advances only to an available row. |
@@ -30,8 +31,12 @@ iterator contracts.
   not give `i32` the range of Go's 64-bit `int`.
 - Width-table searches require the same packed-table invariants checked by
   Rust constant evaluation: ordered run starts, first start 128, valid
-  property IDs and legal cell codes. Case range ordering and all delta/stride
-  targets of the actual tables are checked in constant evaluation. The two
+  property IDs and legal cell codes. Class/case range ordering and all case
+  targets of the actual tables are checked in constant evaluation. The Unicode
+  adapters pass the same ranges used to initialize their const-built caches;
+  Verus checks the builders and consumers against the same cache predicates.
+  Both category caches still use one byte per entry, checked at compile time.
+  The two
   normalization page arrays' existing const checks supply their dimensions,
   indices and zero sentinel. Unicode table generation is not axiomatized.
 - The byte cluster adapter checks nonemptiness; the scalar/byte limit loops
@@ -88,6 +93,24 @@ whitespace, swapping the rune-search directions, retaining the prefix column
 on a wrap, allowing a fill to move beyond the last row, reading the wrong
 mouse modifier bit, and no longer treating rxvt `$` as a final.
 
+Unicode cache mutations rejected by Verus: skip a range at its inclusive end,
+flip the scalar builder's parity, cache a mixed class block as empty,
+invert the case-block flag, return no class on a scalar-cache
+hit, or replace an uncased scalar with NUL. The ordinary cached-vs-range test
+still checks every Unicode scalar for category, lowercase, and uppercase.
+
+On AArch64 with Rust 1.101.0, an optimized `category` probe returning the
+category discriminant (255 for no class) went from 27 to 18 static instructions
+in the lookup dispatch, excluding range search. The scalar path went from 22
+to 9 executed instructions and the cached BMP block path from 23 to 14. The
+scalar entry is returned directly; the block path tests the mixed sentinel
+before tail-calling the search. Neither cache path needs a bounds-panic call.
+The optimized `classes_of` profile passes with a 2% combined budget for
+`search_category`, `unicode_category`, and `interval_entry` on mixed and CJK
+workloads. The cache change passed 826 Verus obligations, 609 ordinary workspace
+checks, five IR tests, four optimized profile tests, pinned Clippy, and 384
+Go-filter comparisons with 2,600 input records.
+
 AArch64 release assembly probes with Rust 1.101.0, before/after (static
 instructions in the named probe, excluding out-of-line callees): decoding
 574 → 525, scalar width with limit 278 → 187, byte width with limit 270 → 257,
@@ -99,7 +122,7 @@ widening now follows a `Vec::resize` zero fill. These are code-generation
 checks, not a claim that every input is faster. The dedicated IR checks
 include both ASCII prefix and rune count, without calls or panic paths.
 
-Final checks: 669 Verus obligations; 101 util, 66 algo and 60 TUI ordinary
+Earlier glyph and event checks: 669 Verus obligations; 101 util, 66 algo and 60 TUI ordinary
 tests; five separately enabled IR tests; and pinned Clippy with `-D warnings`.
 All 84 Go-filter comparisons passed across the three schemes and both matchers,
 using case/normalization queries, mixed Unicode text, and malformed UTF-8.
