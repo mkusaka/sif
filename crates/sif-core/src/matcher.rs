@@ -369,3 +369,40 @@ fn run<S: Send + 'static>(
         events.set(Event::SearchFin(result));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Item, chunklist::Chunk, pattern::PatternOptions};
+
+    #[test]
+    fn a_cancelled_scan_does_not_publish_an_empty_success() {
+        let chunks = vec![Arc::new(Chunk::new(vec![Item::new(b"data", 0)]))].into();
+        let pattern = Arc::new(Pattern::new(
+            "data",
+            PatternOptions::default(),
+            Arc::default(),
+        ));
+        let request = MatchRequest::new(chunks, pattern, true);
+        let mut scanner = Scanner::new(false, 1);
+        let result = scanner.scan_inner(
+            &request,
+            || true,
+            |_, _, _| panic!("cancelled scan reported progress"),
+        );
+        assert!(result.cancelled);
+        assert!(result.merger.is_none() && result.pass_merger.is_none());
+        let completed = scanner.scan(&request);
+        assert!(!completed.cancelled);
+        assert_eq!(completed.merger.unwrap().len(), 1);
+    }
+
+    #[test]
+    fn stopping_a_matcher_joins_the_worker_once() {
+        let mut matcher = Matcher::new(false, 1, Arc::new(EventBox::<Event<()>>::default()));
+        matcher.stop();
+        assert!(matcher.worker.is_none());
+        assert!(matcher.control.queue.lock().unwrap().stopped);
+        matcher.stop();
+    }
+}

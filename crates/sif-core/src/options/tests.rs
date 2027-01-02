@@ -882,6 +882,34 @@ fn height_walker_and_tiebreak_keep_fzf_modifiers() {
 }
 
 #[test]
+fn style_presets_configure_both_previews_and_validate_their_border() {
+    let full = parse(&["--style=full:double"]).unwrap();
+    assert_eq!(
+        [
+            full.input_border_shape,
+            full.list_border_shape,
+            full.preview.border,
+            full.preview2.border
+        ],
+        [BorderShape::Double; 4]
+    );
+    assert!(full.preview.info && full.preview2.info && full.cursor_line);
+    assert_eq!(full.info_style, InfoStyle::InlineRight);
+
+    let minimal = parse(&["--style=minimal"]).unwrap();
+    assert_eq!(
+        [minimal.preview.border, minimal.preview2.border],
+        [BorderShape::Line; 2]
+    );
+    assert!(!minimal.preview.info && !minimal.preview2.info && !minimal.cursor_line);
+    assert_eq!(minimal.scrollbar.as_deref(), Some(""));
+    assert_eq!(
+        parse(&["--style=bespoke"]).err().as_deref(),
+        Some("unsupported style preset: bespoke")
+    );
+}
+
+#[test]
 fn label_and_header_lines_only_discard_their_documented_newline() {
     for (input, label, lines) in [
         ("one", "one", &["one"][..]),

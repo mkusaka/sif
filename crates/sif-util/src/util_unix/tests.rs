@@ -191,7 +191,15 @@ fn shell_words_handles_operators_and_unclosed_quotes() {
     ] {
         assert_eq!(shell_words(text).unwrap(), expected);
     }
-    for text in ["sh '", "sh \"", "sh `", "sh $(", "sh \\"] {
+    for text in [
+        "sh '",
+        "sh \"",
+        "sh `",
+        "sh $(",
+        "sh \\",
+        "sh raw(x)",
+        "sh $(echo $(x))",
+    ] {
         assert_eq!(shell_words(text), None, "{text:?}");
     }
 }
