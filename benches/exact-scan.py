@@ -13,6 +13,7 @@ from filter import generate
 
 
 COMMON = ("'e", "'ea", "'src", "'/main", "'aaab", '!e', "'main")
+FOLD = ("'main", 'main', '!main', 'zqx', "'rareq")
 QUERIES = {
     'paths': COMMON + ("'fzf", "'nomatch", "'MAIN"),
     'mixed': ("'main", "'cafe", "'カナ", "'日本", "'nomatch"),
@@ -23,10 +24,51 @@ QUERIES = {
     'dense': ("'e", "'ea", '!e', "'aaab"),
     'dense-short': ("'e", "'ea", '!e', "'aaab"),
     'dense-offset': ("'e", "'ea", '!e', "'aaab"),
+    'fold-short': FOLD,
+    'fold-one': FOLD,
+    'fold-five': FOLD,
+    'fold-many': FOLD,
+    'fold-cjk': FOLD,
+    'fold-kana': FOLD,
+    'fold-adversarial': ("'aaab", 'aaab', '!aaab'),
 }
 
 
+def fold_fixture(path, corpus):
+    short = corpus in ('fold-short', 'fold-cjk', 'fold-kana')
+    with path.open('w', encoding='utf-8') as out:
+        for i in range(100_000 if short else 20_000):
+            word = ('main', 'MAIN', 'máín', 'lib')[i % 4] if i % 3 == 0 else 'lib'
+            rare = '/rareq' if i % 101 == 0 else ''
+            if corpus == 'fold-short':
+                line = f'/project/{i:06d}/café/{word}{rare}.rs'
+            elif corpus in ('fold-cjk', 'fold-kana'):
+                unit = '資料世界検索' if corpus == 'fold-cjk' else 'あいうえおカナcafé'
+                run = unit * (9 if corpus == 'fold-cjk' else 5)
+                accent = 'é' if i % 3 != 0 else ''
+                line = f'{accent}{run}/{word}{rare}/{i:06d}/{run}'
+            else:
+                if corpus == 'fold-adversarial':
+                    line = list('a' * 792 + f'/{i:06d}/')
+                else:
+                    unit = 'éàñóúâ' if corpus == 'fold-many' else 'src/pkg/lib/test.rs/'
+                    line = list((unit * 800)[:800])
+                    end = f'/{i:06d}/'
+                    line[-len(end):] = end
+                    word = f'/{word}{rare}/'
+                    at = (37, 390, 755)[i % 3]
+                    line[at:at + len(word)] = word
+                accents = 5 if corpus == 'fold-five' else 1
+                for j in range(accents):
+                    line[(i * 47 + j * 137) % 790] = 'é'
+                line = ''.join(line)
+            out.write(line + '\n')
+
+
 def fixture(path, corpus):
+    if corpus.startswith('fold-'):
+        fold_fixture(path, corpus)
+        return
     if corpus in ('paths', 'mixed', 'cjk'):
         generate(path, corpus, 200_000)
         if corpus == 'mixed':
