@@ -79,7 +79,7 @@ impl<'a> TextArena<'a> {
     }
 }
 
-// The maximum offset is reserved for an owned record whose length does not fit in a u32.
+// Reserve the maximum offset as the sentinel for an owned record with no explicit end.
 fn raw_span_end(end: usize) -> Option<u32> {
     u32::try_from(end).ok().filter(|&end| end < u32::MAX)
 }
