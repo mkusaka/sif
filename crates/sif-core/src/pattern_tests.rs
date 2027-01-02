@@ -521,8 +521,11 @@ fn ascii_candidate_bitmap_respects_record_and_word_boundaries() {
                 CHUNK_SIZE - expected.len()
             );
             assert_eq!(slab.scan_counters.candidates_scored, expected.len());
-            let hits_again = chunk_matches(&p, &chunk, &mut slab);
-            assert_eq!(hits_again, hits);
+            let first_len = hits.len();
+            let mut hits = hits;
+            p.match_chunk(&chunk, 0, &mut slab, &mut hits, || false);
+            assert_eq!(hits[..first_len], hits[first_len..]);
+            assert_eq!(slab.scan_counters.candidates_scored, 2 * expected.len());
             assert_eq!(
                 slab.scan_counters.chunks_skipped_by_cache,
                 usize::from(expected.is_empty())
