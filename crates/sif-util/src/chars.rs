@@ -64,9 +64,7 @@ impl<'a> TextArena<'a> {
     /// Retain a record byte for byte, regardless of UTF-8 validity.
     pub fn raw(&self, range: Range<usize>) -> ByteSlice {
         let bytes = &self.input[range.clone()];
-        if let Ok(end) = u32::try_from(range.end)
-            && end < u32::MAX
-        {
+        if let Some(end) = raw_span_end(range.end) {
             return ByteSlice(ByteSpan {
                 arena: self.backing(),
                 start: range.start as u32,
@@ -79,6 +77,11 @@ impl<'a> TextArena<'a> {
     fn backing(&self) -> Arc<Vec<u8>> {
         Arc::clone(self.backing.get_or_init(|| Arc::new(self.input.to_vec())))
     }
+}
+
+// The maximum offset is reserved for an owned record whose length does not fit in a u32.
+fn raw_span_end(end: usize) -> Option<u32> {
+    u32::try_from(end).ok().filter(|&end| end < u32::MAX)
 }
 
 /// An immutable record or a span within a shared input block.
@@ -98,7 +101,7 @@ impl From<&[u8]> for ByteSlice {
 impl ByteSlice {
     /// Copy only this record rather than retaining unrelated input bytes.
     pub fn detached(&self) -> Self {
-        if self.0.start == 0 && self.len() == self.0.arena.len() {
+        if self.len() == self.0.arena.len() {
             self.clone()
         } else {
             Self::from(&**self)
@@ -1850,6 +1853,56 @@ mod tests {
     }
 
     #[test]
+    fn detached_records_keep_only_their_own_bytes() {
+        let input = b"first\n\xfflast";
+        let arena = TextArena::new(input);
+        let record = arena.raw(6..input.len());
+        assert_eq!(&*record, b"\xfflast");
+        assert_eq!(format!("{record:?}"), "ByteSlice([255, 108, 97, 115, 116])");
+        let detached = record.detached();
+        assert_eq!(&*detached, &*record);
+        assert_eq!(detached.0.arena.as_slice(), b"\xfflast");
+        assert!(Arc::ptr_eq(&detached.0.arena, &detached.detached().0.arena));
+        assert_eq!(&*arena.raw(6..6), b"");
+        assert_eq!(arena.raw(0..5).detached().0.arena.as_slice(), b"first");
+    }
+
+    #[test]
+    fn raw_span_offsets_reserve_the_owned_record_sentinel() {
+        assert_eq!(raw_span_end(u32::MAX as usize - 1), Some(u32::MAX - 1));
+        assert_eq!(raw_span_end(u32::MAX as usize), None);
+        // Exercise the encoding without allocating an oversized record.
+        let owned = ByteSlice(ByteSpan {
+            arena: Arc::new(vec![255, 0]),
+            start: 0,
+            end: u32::MAX,
+        });
+        assert_eq!(&*owned, b"\xff\0");
+    }
+
+    #[test]
+    fn detached_ascii_view_keeps_index_and_releases_arena() {
+        let arena = TextArena::new(b"first\n last \n");
+        let mut view = arena.view(6..12);
+        view.index = 42;
+        assert_eq!(
+            view.ascii_span(),
+            Some((b"first\n last \n".as_slice(), 6..12))
+        );
+        assert_eq!(view.trim_length(), 4);
+        let detached = view.detached_copy();
+        assert_eq!(detached.ascii_span(), None);
+        assert_eq!(detached.bytes(), Some(b" last ".as_slice()));
+        assert_eq!(detached.index, 42);
+        assert_eq!(detached.trim_length(), 4);
+        if let Text::SharedAscii(span) = &view.text {
+            assert_eq!(format!("{span:?}"), "ByteSpan([32, 108, 97, 115, 116, 32])");
+        } else {
+            panic!("expected a shared span");
+        }
+    }
+
+    #[test]
     fn test_rune_slices_alias_the_text() {
         let chars = to_chars("한글abc");
         let runes = chars.runes().expect("rune mode");
@@ -1861,6 +1914,37 @@ mod tests {
         assert!(!chars.may_fold_to_ascii());
         assert_eq!(copy.iter().collect::<String>(), "e글abc");
         assert_eq!(chars.to_str(), "한글abc");
+    }
+
+    #[test]
+    fn wrapped_lines_count_variation_selectors_and_both_crlf_cells() {
+        // Go's Chars.Lines counts emoji presentation as two cells, text as one,
+        // and each raw control as one cell even when CRLF forms one grapheme.
+        for (text, cols, expected) in [
+            ("⌚\u{fe0e}x", 2, &["⌚\u{fe0e}x"][..]),
+            ("♥\u{fe0f}x", 2, &["♥\u{fe0f}", "x"][..]),
+            ("ab\r\nx", 3, &["ab", "\r\nx"][..]),
+            ("ab\r\nx", 4, &["ab\r\n", "x"][..]),
+        ] {
+            let (lines, overflow) = to_chars(text).lines(false, 10, cols, 0, 8, false);
+            assert!(!overflow);
+            assert_eq!(
+                lines
+                    .iter()
+                    .map(|line| line.iter().collect::<String>())
+                    .collect::<Vec<_>>(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn hangul_grapheme_property_distinguishes_trailing_consonants() {
+        // LV and LVT have different continuation rules in the grapheme state machine.
+        assert_eq!(grapheme_info('가'), (7, 2));
+        assert_eq!(grapheme_info('각'), (8, 2));
+        assert_eq!(grapheme_info('개'), (7, 2));
+        assert_eq!(grapheme_info('객'), (8, 2));
     }
 
     #[test]

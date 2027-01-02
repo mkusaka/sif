@@ -78,6 +78,16 @@ fn repeat_to_fill() {
 #[test]
 fn string_width() {
     assert_eq!(sif_util::string_width("─"), 1);
+    assert_eq!(sif_util::string_width(b"a\r\n\tb\0\x1b\x7f"), 4);
+}
+
+#[test]
+fn rune_width_respects_the_ambiguous_width_policy() {
+    use sif_util::width::{AmbiguousWidth, rune_width};
+    for (rune, narrow, wide) in [('─', 1, 2), ('한', 2, 2), ('\u{301}', 0, 0), ('x', 1, 1)] {
+        assert_eq!(rune_width(rune, AmbiguousWidth::Narrow), narrow);
+        assert_eq!(rune_width(rune, AmbiguousWidth::Wide), wide);
+    }
 }
 
 #[test]

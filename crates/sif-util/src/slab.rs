@@ -27,6 +27,22 @@ impl ScanCounters {
     }
 }
 
+#[cfg(all(test, feature = "profiling"))]
+#[test]
+fn emitting_scan_counters_starts_a_fresh_interval() {
+    let mut counters = ScanCounters {
+        chunks_scanned: 4,
+        chunks_skipped_by_cache: 2,
+        prefilter_rejected: 7,
+        candidates_scored: 11,
+    };
+    counters.emit();
+    assert_eq!(counters.chunks_scanned, 0);
+    assert_eq!(counters.chunks_skipped_by_cache, 0);
+    assert_eq!(counters.prefilter_rejected, 0);
+    assert_eq!(counters.candidates_scored, 0);
+}
+
 #[derive(Debug)]
 pub struct Slab {
     i16: Box<[i16]>,

@@ -419,12 +419,16 @@ pub fn kill_command(child: &Child) -> io::Result<()> {
 /// Cancel a child by group ID without borrowing its `Child` from the thread
 /// responsible for waiting on it. Do not reuse a stale ID once the group exits.
 pub fn kill_process_group(group: u32) -> io::Result<()> {
-    let group = i32::try_from(group)
+    let group = child_group_id(group)?;
+    Ok(process::kill_process_group(group, process::Signal::KILL)?)
+}
+
+fn child_group_id(group: u32) -> io::Result<process::Pid> {
+    i32::try_from(group)
         .ok()
         .filter(|&pid| pid > 1)
         .and_then(process::Pid::from_raw)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid process group ID"))?;
-    Ok(process::kill_process_group(group, process::Signal::KILL)?)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid process group ID"))
 }
 
 /// Wait for a child to exit without reaping it. The caller still owns the PID
@@ -458,9 +462,10 @@ pub fn wait_readable(
 ) -> io::Result<(bool, bool)> {
     let deadline = timeout.map(|t| Instant::now() + t);
     let [input, cancel_raw] = [fd, cancel].map(|fd| fd.map(|fd| fd.as_raw_fd()));
-    let nfds = input.max(cancel_raw).unwrap_or(-1) + 1;
+    let nfds = input.max(cancel_raw).map_or(0, |fd| fd + 1);
     let elements = event::fd_set_num_elements(2, nfds);
-    let mut stack = [event::FdSetElement::default(); 1024 / (8 * size_of::<event::FdSetElement>())];
+    // Common low descriptors fit on the stack; larger sets are allocated below.
+    let mut stack = [event::FdSetElement::default(); 16];
     let mut heap;
     let set = if elements <= stack.len() {
         &mut stack[..elements]
@@ -518,3 +523,6 @@ pub fn read(fd: BorrowedFd<'_>, buffer: &mut [u8]) -> io::Result<usize> {
 pub fn set_stdin(file: &impl AsFd) -> io::Result<()> {
     Ok(rustix::stdio::dup2_stdin(file)?)
 }
+
+#[cfg(test)]
+mod tests;
