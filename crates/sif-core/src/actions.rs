@@ -1183,9 +1183,9 @@ pub fn parse_keymap(keymap: &mut Keymap, input: &str) -> Result<(), String> {
             continue;
         };
         for name in keys.drain(..) {
+            // parse_key_chords already decodes the escaped comma.
             let event = match name {
                 "\0" => key(':').into(),
-                "\x01" => key(',').into(),
                 "\x02" => key('+').into(),
                 _ => parse_key_chords(name, "key name required")?
                     .1

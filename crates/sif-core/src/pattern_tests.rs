@@ -480,7 +480,7 @@ fn ascii_candidate_bitmap_respects_record_and_word_boundaries() {
             });
             let end = bytes.len();
             // The iterator must not admit a hit exactly at the end of a record.
-            bytes.push(if i == 69 { b'z' } else { 0 });
+            bytes.push(if matches!(i, 69 | 70) { b'z' } else { 0 });
             start..end
         })
         .collect();
