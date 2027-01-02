@@ -14,7 +14,7 @@ choose a new policy for these inputs.
 | --- | --- |
 | `greedy_window`, `v1_scan`, `v1_scored` | An ordered witness exists iff the scan succeeds. Forward V1 minimizes end, then maximizes start at that end; backward V1 maximizes start, then minimizes end at that start. The shortening scan must succeed, and the span admits the witness but cannot end one rune earlier. The V1 scoring caller is verified. |
 | `calculate_score` | With a minimal feasible end and bounded length and bonuses, every pattern index access and `i32` update is in bounds. The score equals the recursive hit/gap and chunk-bonus rule. Optional positions are strictly increasing, in the span, and one per matching pattern rune. |
-| `exact_scan`, `exact_scored`, `boundary_ok`, `boundary_score` | The scan terminates, including on candidate restarts. It finds a contiguous occurrence iff there is one satisfying the selected boundary policy, and chooses the first with maximum starting bonus among candidates through the first threshold hit (or through exhaustion). Boundary matches obey the separator conditions and the underscore deductions. Exact scoring is composed with the occurrence proof. |
+| `exact_scan`, `exact_scored`, `boundary_ok`, `boundary_score` | The scan terminates, including on candidate restarts and jumps. `next` may conservatively stop at a nonmatch, but must not pass a position where the first character in scan order can match; `None` certifies the entire remainder. `log_without_head` shows that a jump preserves the ordered occurrence log. As before, the scan finds an occurrence iff one satisfies the boundary policy, and chooses the first with maximum starting bonus through the first threshold hit (or through exhaustion). Boundary matches obey the separator conditions and underscore deductions. Exact scoring is composed with the occurrence proof. |
 | `prefix_span`, `suffix_span`, `equal_span`, `aligned_scan`, `aligned_score`, `equal_scored`, `equal_score` | The trimmed span fits exactly the corresponding alignment policy; success requires and is guaranteed by equality at every aligned pair, including optional normalization of the equal matcher's pattern. Successful prefix/suffix scores follow the same recursive scorer; equal scores are linear in pattern length. |
 | `fuzzy_index`, `folded_subsequence` | For a nonempty pattern, the finder succeeds iff there is a subsequence under the byte/rune finder predicate. The returned scope starts at the first head hit minus its optional predecessor and ends after the last tail hit; it contains **every** feasible alignment. The folded scan succeeds iff the pattern is a subsequence under its predicate, with ASCII uppercase computed according to the case flag. |
 | `prefilterable`, `fold_char`, `class_bonus` | The rune-prefilter gate checks the ASCII fold flag or the non-ASCII stability predicate as appropriate. Folding applies lowercase before normalization, each only when enabled. Every scheme cell obeys the character-transition bonus rule, stays in `0..=10`, and gives at least 8 after a separator. |
@@ -45,7 +45,16 @@ iterator, slice, ASCII uppercase, and vector operations use vstd specs.
   the lexicographic variant `(n - (i - p), n - i)`. A miss moves the candidate
   start by one; a full hit resets `i` to the candidate start before the common
   increment. This matters: skipping overlapping candidates misses the
-  higher-bonus second `aa` in case-insensitive `xaAa`.
+  higher-bonus second `aa` in case-insensitive `xaAa`. Only with `p == 0` can
+  `next` jump. Its contract uses scan-order coordinates and the folded equality
+  relation *without* separator tests; adding the boundary policy cannot create
+  a hit in the skipped interval. The adapter reflects backward byte/rune
+  offsets before returning them. Byte storage is ASCII, and the forward fuzzy
+  scope includes one predecessor unless its start is zero. The decoded-text
+  adapter jumps only when the same fold gate as `ascii_fuzzy_index` admitted
+  the raw-rune prefilter (a bypass gives the full scope). The fold preimages
+  are checked against the actual Unicode tables by
+  `exact_rune_jump_gate_covers_non_ascii_fold_preimages`.
 - `prefix_match`, `suffix_match`, and `equal_match` pass whitespace counts
   obtained by scanning only the text, so each is at most `Chars::len`.
   The equal counts can overlap on all-white text; `equal_span` handles this.
@@ -90,7 +99,8 @@ With one executable mutation at a time, `--verify-function` rejected all of:
 | `v1_scan` | Use zero instead of the shortened forward start. |
 | `fuzzy_index` | Drop the predecessor from the scope. |
 | `calculate_score` | Always apply the opening gap penalty. |
-| `exact_scan` | Skip the full-hit restart so that overlapping starts are lost. |
+| `exact_scan` | Skip the full-hit restart so that overlapping starts are lost; separately, advance one more position than `next` certifies. |
+| `exact_scored` (jump contract) | Start the delegated search at `i + 1` instead of `i` when it fits; Verus cannot certify the extra skipped position. |
 | `prefix_span` | Reject an exact fit. |
 | `suffix_span` | Return the untrimmed end. |
 | `equal_span` | Accept any noninverted window. |
@@ -116,8 +126,12 @@ folded feasibility prefilter 190 → 198. The V1 proof uses a consuming range
 iterator, including a reversed range for shortening: the ordinary forward
 miss loop keeps one text-index increment instead of three, and rune access
 inlines on the shortening path. Exact's mismatch path has the same restart
-arithmetic; boundary rejection does not compute the discarded bonus. The
-folded proof uses a slice iterator and `any`, not per-rune indexing: the
+arithmetic; boundary rejection does not compute the discarded bonus. Those figures predate
+exact candidate jumps; see the [instruction-count measurements](../docs/performance.md#round-five-exact-candidate-jumps).
+The retained scalar exact loop is a test oracle for both representations, both
+scan directions, boundary mode, case and normalization, and matches adjacent
+to or beyond SIMD chunk boundaries. The IR exhaustion assertion checks that a
+`None` candidate leaves no loop, call, or text load. The folded proof uses a slice iterator and `any`, not per-rune indexing: the
 ordinary case-sensitive no-hit inner cycle retains the same loads, tests and
 branches. These are code-generation checks, not timing claims or a speed
 claim for every path.
@@ -125,10 +139,11 @@ claim for every path.
 The existing Go-derived tests were retained. New tests enumerate small V1
 witnesses and scopes independently, exercise overlaps, missing needles and
 threshold exits, and check scoring, trimming, folding, and separator cases.
-The 3 ignored IR assertions pass with their pinned compiler. Matched lines and
-score order agreed with the Go reference for 60 filter cases across V1, exact,
+The original proof round agreed with Go on 60 filter cases across V1, exact,
 boundary, prefix, suffix and equal, each over 11,110 ASCII/mixed-case/accented
-lines.
+lines. For candidate jumps, the scalar oracle compares 4,791,312 exact
+results, including score and span. All six ignored IR assertions pass with
+Rust 1.101.0.
 
 ## Remaining nontrivial adapter code
 
