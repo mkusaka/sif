@@ -28,6 +28,9 @@ macro_rules! kernel_proof {
 }
 
 macro_rules! kernel_while {
+    ([true] invariant [$($invariant:tt)*] decreases [$($decreases:tt)*] $body:block) => {
+        loop $body
+    };
     ([$cond:expr] invariant [$($invariant:tt)*] decreases [$($decreases:tt)*] $body:block) => {
         while $cond $body
     };

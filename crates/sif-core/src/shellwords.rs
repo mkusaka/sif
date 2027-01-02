@@ -316,5 +316,26 @@ pub fn parse_with_envs(line: &str) -> Result<(Vec<String>, Vec<String>), Error> 
     Parser::default().parse_with_envs(line)
 }
 
+#[test]
+fn posix_quote_round_trips_but_fish_quote_is_not_posix_syntax() {
+    use sif_util::Executor;
+
+    let posix = Executor::new("sh -c");
+    for word in [
+        "",
+        "'",
+        "'\\'",
+        "\t\n",
+        "$HOME",
+        "`date`",
+        "雪🌱",
+        "# ; & | < >",
+    ] {
+        assert_eq!(parse(&posix.quote_entry(word)).unwrap(), [word]);
+    }
+    let fish = Executor::new("fish -c");
+    assert!(parse(&fish.quote_entry("'")).is_err());
+}
+
 #[cfg(test)]
 mod tests;

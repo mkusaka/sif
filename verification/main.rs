@@ -61,6 +61,11 @@ macro_rules! verified_constants {
 }
 
 macro_rules! kernel_while {
+    ([true] invariant [$($invariant:tt)*] decreases [$($decreases:tt)*] $body:block) => {
+        vstd::prelude::verus_exec_expr! {
+            loop invariant $($invariant)* decreases $($decreases)* $body
+        }
+    };
     ([$cond:expr] invariant [$($invariant:tt)*] decreases [$($decreases:tt)*] $body:block) => {
         vstd::prelude::verus_exec_expr! {
             while $cond

@@ -129,7 +129,6 @@ verified_kernel! {
 
 verified_kernel! {
     #[inline]
-    #[allow(while_true)]
     fn split_offsets<M: FieldOutput, R: FieldOffsets>(out: &mut M, offsets: &mut R, text: &[u8], final_empty: bool)
         -> [unit: ()]
     requires [old(out).fields().len() == 0, ordered_ends(old(offsets).ends(), 0, text@.len() as int)]
@@ -160,6 +159,12 @@ verified_kernel! {
                 pterm_snapshot!(before, Seq<usize>, offsets.ends());
                 pterm_snapshot!(prior, Seq<Field>, out.fields());
                 let Some(end) = offsets.next_end() else {
+                    kernel_proof! {
+                        partition_end(prior@, text@, 0, start as int);
+                        if prior@.len() > 0 {
+                            assert(prior@[prior@.len() - 1].end == old(offsets).ends().last());
+                        }
+                    }
                     if final_empty || start < text.len() {
                         let field = field_fragment(text, start, text.len());
                         let _ = out.push_field(field, start, text.len(), prefix);
@@ -250,6 +255,31 @@ verified_kernel! {
 
 verified_kernel! {
     #[inline]
+    fn preview_move(offset: i32, amount: i32, header: i32, body: i32, cycle: bool) -> [at: i32]
+    requires [0 <= header, body > 0, header as int + body <= i32::MAX,
+        header <= offset < header as int + body,
+        i32::MIN <= offset as int + amount <= i32::MAX,
+        cycle ==> offset as int + amount - header >= i32::MIN]
+    ensures [
+        header <= at < header as int + body,
+        cycle ==> at as int == header as int + (offset as int + amount - header) % (body as int),
+        !cycle ==> at as int == vstd::math::max(header as int,
+            vstd::math::min(offset as int + amount, header as int + body - 1)),
+    ] {
+        let next = offset + amount;
+        if cycle {
+            let relative = next - header;
+            let remainder = relative % body;
+            kernel_proof! { positive_divisor_remainder(relative as int, body as int); }
+            header + if remainder < 0 { remainder + body } else { remainder }
+        } else {
+            preview_offset(next, header, body)
+        }
+    }
+}
+
+verified_kernel! {
+    #[inline]
     fn preview_bar(rows: i32, lines: i32, header: i32, bottom: i32, offset: i32) -> [bar: (i32, i32)]
     by nonlinear_arith
     requires [0 <= header <= bottom, 0 <= bottom - header <= lines,
@@ -284,6 +314,61 @@ verified_kernel! {
             vstd::arithmetic::div_mod::lemma_div_is_ordered(product as int, rows as int * of, of as int);
         }
         (product / divisor) as i32
+    }
+}
+
+pterm_sink! {
+    trait PreviewComponents {
+        view [spec fn components(&self) -> Seq<(bool, i64)>;]
+        fn next_component(&mut self) -> [part: Option<(bool, i64)>]
+        requires []
+        ensures [match part {
+            Some(p) => old(self).components().len() > 0 && p == old(self).components()[0]
+                && final(self).components() == old(self).components().skip(1),
+            None => old(self).components().len() == 0 && final(self).components().len() == 0,
+        }];
+    }
+}
+
+verified_kernel! {
+    #[inline]
+    fn preview_expression<M: PreviewComponents>(components: &mut M) -> [value: (i64, Option<i64>)]
+    requires []
+    ensures [
+        preview_expression_value(old(components).components(), value,
+            old(components).components().len() - final(components).components().len()
+                - if value.1.is_some() { 1int } else { 0int }),
+    ] {
+        let mut base = -1i64;
+        kernel_proof! {
+            reveal_with_fuel(preview_addends, 1);
+            assert(components.components().skip(0) =~= components.components());
+        }
+        kernel_while! {
+            [true]
+            invariant [
+                preview_prefix(old(components).components(), components.components(), base),
+            ]
+            decreases [components.components().len()]
+            {
+                pterm_snapshot!(rest, Seq<(bool, i64)>, components.components());
+                match components.next_component() {
+                    None => return (base, None),
+                    Some((true, n)) => {
+                        kernel_proof! {
+                            assert(old(components).components()[old(components).components().len() - rest@.len()] == rest@[0]);
+                        }
+                        return (base, Some(n));
+                    }
+                    Some((false, n)) => {
+                        kernel_proof! {
+                            preview_prefix_advance(old(components).components(), rest@, base, n);
+                        }
+                        base = base.wrapping_add(n);
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -638,6 +723,8 @@ verified_kernel! {
                 let [begin, end] = ranges[i];
                 let lo = begin as usize;
                 let hi = end as usize;
+                // Keep the slice bounds check even for an empty or reversed interval.
+                let _ = &cols[lo..hi];
                 let mut at = lo;
                 kernel_while! {
                     [at < hi]
@@ -679,6 +766,7 @@ verified_kernel! {
                 && cell.bg == was.bg && cell.matched == was.matched && cell.nth == was.nth
         },
     ] {
+        let _ = &cols[begin..end];
         let mut at = begin;
         kernel_while! {
             [at < end]
@@ -809,7 +897,6 @@ verified_kernel! {
 
 verified_kernel! {
     #[inline]
-    #[allow(while_true)]
     fn wrapped_margin<M: ItemLineCounts>(measure: &mut M, start: i32, low: i32, high: i32,
         cursor: i32, count: i32, height: i32, gap: i32, margin: i32, forward: bool) -> [offset: i32]
     requires [0 <= low <= start <= high <= cursor < count, cursor - low < height,
@@ -853,24 +940,26 @@ verified_kernel! {
                 offset = next;
             }
         }
-        offset
     }
 }
 
 verified_kernel! {
     #[inline]
-    fn single_row_margin(offset: i32, low: i32, high: i32, cursor: i32, height: i32, margin: i32) -> [at: i32]
+    fn single_row_margin(offset: i32, low: i32, high: i32, cursor: i32, height: i32, margin: i32, gap: i32) -> [at: i32]
     requires [0 <= low <= offset <= high <= cursor, cursor - low < height,
-        height > 0, 0 <= margin <= height / 2]
+        height > 0, 0 <= margin <= height / 2, gap <= 0]
     ensures [low <= at <= high,
-        vstd::math::max(low as int, cursor as int - (height - 1 - margin))
+        vstd::math::max(low as int, cursor as int - (height - 1 - gap - margin))
             <= vstd::math::min(high as int, cursor - margin)
-        ==> margin <= cursor - at && margin <= height - (cursor - at) - 1,
-        margin <= cursor - offset && margin <= height - (cursor - offset) - 1 ==> at == offset,
+        ==> margin <= cursor - at && margin <= height - (cursor - at) - 1 - gap,
+        margin <= cursor - offset && margin <= height - (cursor - offset) - 1 - gap ==> at == offset,
     ] {
         // Phase one increases the rows before the cursor; phase two increases those after it.
         let at = offset.min(low.max(cursor - margin));
-        at.max(high.min(cursor - (height - 1 - margin)))
+        // A negative gap can be supplied by an attached option. Any bound beyond
+        // i32::MAX gives the same lower threshold after clamping to nonnegative offsets.
+        let after_limit = (i64::from(height - 1 - margin) - i64::from(gap)).min(i64::from(i32::MAX)) as i32;
+        at.max(high.min(cursor - after_limit))
     }
 }
 
@@ -878,7 +967,8 @@ verified_kernel! {
     #[inline]
     fn constrain_list<M: ItemLineCounts>(measure: &mut M, offset: i32, input_cursor: i32, count: i32,
         height: i32, gap: i32, scroll_off: i32, multi: bool) -> [pos: (i32, i32)]
-    requires [0 <= count, 0 <= height <= 65536, 0 <= gap <= 16383, !multi ==> gap == 0]
+    requires [0 <= count, 0 <= height <= 65536,
+        multi && count > 0 ==> 0 <= gap <= 16383, !multi ==> gap <= 0]
     ensures [0 <= pos.0 <= count,
         height > 0 ==> 0 <= pos.0 <= pos.1 && (count > 0 ==> pos.1 < count && pos.1 - pos.0 < height),
         height > 0 && count == 0 ==> pos == (0i32, 0i32),
@@ -893,7 +983,8 @@ verified_kernel! {
         let margin = (height / 2).min(scroll_off.max(0));
         if !multi || count == 0 {
             let (at, low, high) = crate::kernels::list_viewport(offset, cursor, count, height);
-            return (single_row_margin(at, low, high, cursor, height, margin), cursor);
+            let gap = if count == 0 { 0 } else { gap };
+            return (single_row_margin(at, low, high, cursor, height, margin, gap), cursor);
         }
         let mut passes = height;
         kernel_while! {
@@ -1004,6 +1095,19 @@ mod tests {
         assert_eq!(preview_expression_result(30, 11, 2), 25);
         assert_eq!(preview_expression_result(i64::MIN, 11, 2), i32::MAX);
         assert_eq!(preview_expression_result(-1, 11, 0), 0);
+        assert_eq!(preview_move(5, -1, 5, 10, true), 14);
+        assert_eq!(preview_move(5, -1, 5, 10, false), 5);
+
+        struct Parts(std::vec::IntoIter<(bool, i64)>);
+        impl PreviewComponents for Parts {
+            fn next_component(&mut self) -> Option<(bool, i64)> {
+                self.0.next()
+            }
+        }
+        let mut parts = Parts(vec![(false, 10), (false, -2), (true, 3), (false, 10)].into_iter());
+        assert_eq!(preview_expression(&mut parts), (7, Some(3)));
+        assert_eq!(parts.next_component(), Some((false, 10)));
+        assert_eq!(preview_expression(&mut parts), (-1, None));
     }
 
     #[test]
@@ -1046,7 +1150,8 @@ mod tests {
         assert_eq!(constrain_list(h, 1, 0, 2, 4, 0, 3, true), (0, 0));
         assert_eq!(constrain_list(h, 2, 8, 2, 0, 0, 3, true), (2, 8));
         assert_eq!(constrain_list(h, 0, 2, 3, 3, 0, 1, false), (0, 2));
-        assert_eq!(single_row_margin(0, 0, 3, 3, 4, 2), 2);
+        assert_eq!(single_row_margin(0, 0, 3, 3, 4, 2, 0), 2);
+        assert_eq!(single_row_margin(0, 0, 3, 3, 4, 2, -1), 1);
     }
 
     struct TestOsc;

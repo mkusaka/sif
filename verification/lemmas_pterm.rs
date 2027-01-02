@@ -37,6 +37,7 @@ pub proof fn fields_initial(fields: Seq<Field>, text: Seq<u8>, start: int)
     ensures awk_tokens(fields, text, start, start), field_prefix(fields, 0, start as i32) == start as i32,
 {
     reveal_with_fuel(field_prefix, 1);
+    reveal(fields_partition);
 }
 
 pub open spec fn ordered_ends(ends: Seq<usize>, lo: int, hi: int) -> bool {
@@ -61,6 +62,7 @@ pub proof fn offset_split_link(fields: Seq<Field>, rest: Seq<usize>, ends: Seq<u
     }
 }
 
+#[verifier::opaque]
 pub open spec fn fields_partition(fields: Seq<Field>, text: Seq<u8>, start: int, end: int) -> bool {
     0 <= start <= end <= text.len()
     && (if fields.len() == 0 { end == start } else { fields.last().end == end })
@@ -84,6 +86,14 @@ pub open spec fn awk_tokens(fields: Seq<Field>, text: Seq<u8>, start: int, end: 
         && (forall|i: int| 0 <= i < fields.len() ==> awk_field(#[trigger] fields[i], text, start))
 }
 
+pub proof fn partition_end(fields: Seq<Field>, text: Seq<u8>, start: int, end: int)
+    requires fields_partition(fields, text, start, end),
+    ensures 0 <= start <= end <= text.len(),
+        if fields.len() == 0 { end == start } else { fields.last().end == end },
+{
+    reveal(fields_partition);
+}
+
 pub proof fn fields_extend(fields: Seq<Field>, text: Seq<u8>, start: int, begin: int, end: int)
     requires fields.len() > 0, fields_partition(fields.drop_last(), text, start, begin),
         begin <= end <= text.len(), fields.last().begin == begin, fields.last().end == end,
@@ -91,6 +101,7 @@ pub proof fn fields_extend(fields: Seq<Field>, text: Seq<u8>, start: int, begin:
         fields.last().text == text.subrange(begin, end),
     ensures fields_partition(fields, text, start, end),
 {
+    reveal(fields_partition);
     assert forall|i: int| 0 <= i < fields.len() implies {
         let f = #[trigger] fields[i];
         start <= f.begin <= f.end <= end && f.text == text.subrange(f.begin as int, f.end as int)
@@ -106,6 +117,23 @@ pub proof fn fields_extend(fields: Seq<Field>, text: Seq<u8>, start: int, begin:
     }
 }
 
+pub proof fn awk_field_end(f: Field, text: Seq<u8>, start: int)
+    requires awk_field(f, text, start), f.end < text.len(),
+    ensures awk_boundary(text, f.end as int),
+{
+    reveal(awk_field);
+}
+
+pub proof fn awk_make_field(f: Field, text: Seq<u8>, start: int)
+    requires f.begin < f.end, f.begin != start ==> awk_boundary(text, f.begin as int),
+        f.end < text.len() ==> awk_boundary(text, f.end as int),
+        forall|j: int| f.begin < j < f.end ==> !(#[trigger] awk_boundary(text, j)),
+    ensures awk_field(f, text, start),
+{
+    reveal(awk_field);
+}
+
+#[verifier::spinoff_prover]
 pub proof fn awk_tokens_extend(fields: Seq<Field>, text: Seq<u8>, start: int, begin: int, end: int)
     requires fields.len() > 0, awk_tokens(fields.drop_last(), text, start, begin),
         begin < end <= text.len(), fields.last().begin == begin, fields.last().end == end,
@@ -117,12 +145,14 @@ pub proof fn awk_tokens_extend(fields: Seq<Field>, text: Seq<u8>, start: int, be
 {
     fields_extend(fields, text, start, begin, end);
     assert(awk_field(fields.last(), text, start)) by {
+        let prior = fields.drop_last();
+        partition_end(prior, text, start, begin);
         if start < begin {
-            let prior = fields.drop_last();
             assert(prior.len() > 0 && prior.last().end == begin);
             assert(awk_field(prior[prior.len() - 1], text, start));
+            awk_field_end(prior.last(), text, start);
         }
-        reveal(awk_field);
+        awk_make_field(fields.last(), text, start);
     };
     assert forall|i: int| 0 <= i < fields.len() implies awk_field(#[trigger] fields[i], text, start) by {
         if i < fields.len() - 1 { assert(fields[i] == fields.drop_last()[i]); }
@@ -199,6 +229,66 @@ pub(crate) proof fn color_partition_extend(spans: Seq<(usize, usize)>, cells: Se
             }
         }
     }
+}
+
+pub proof fn positive_divisor_remainder(x: int, d: int)
+    requires d > 0,
+    ensures {
+        let r = vstd::arithmetic::div_mod::rust_rem(x, d);
+        -d < r < d && (if r < 0 { r + d } else { r }) == x % d
+    },
+{
+    use vstd::arithmetic::div_mod::{lemma_fundamental_div_mod, lemma_fundamental_div_mod_converse_mod, lemma_mod_bound};
+    lemma_mod_bound(x, d);
+    if x == 0 { lemma_fundamental_div_mod_converse_mod(0, d, 0, 0); }
+    if x < 0 {
+        let r = (-x) % d;
+        let q = (-x) / d;
+        lemma_fundamental_div_mod(-x, d);
+        lemma_mod_bound(-x, d);
+        if r == 0 {
+            assert(x == -q * d) by (nonlinear_arith) requires -x == d * q;
+            lemma_fundamental_div_mod_converse_mod(x, d, -q, 0);
+        } else {
+            assert(x == (-q - 1) * d + (d - r)) by (nonlinear_arith) requires -x == d * q + r;
+            lemma_fundamental_div_mod_converse_mod(x, d, -q - 1, d - r);
+        }
+    }
+}
+
+#[verifier::opaque]
+pub open spec fn preview_addends(parts: Seq<(bool, i64)>, n: int) -> i64
+    decreases n,
+{
+    if n <= 0 { -1i64 } else {
+        vstd::wrapping::i64_specs::wrapping_add(preview_addends(parts, n - 1), parts[n - 1].1)
+    }
+}
+
+pub open spec fn preview_expression_value(parts: Seq<(bool, i64)>, value: (i64, Option<i64>), n: int) -> bool {
+    0 <= n <= parts.len() && (forall|i: int| 0 <= i < n ==> !(#[trigger] parts[i]).0)
+        && value.0 == preview_addends(parts, n)
+        && match value.1 {
+            None => n == parts.len(),
+            Some(denom) => n < parts.len() && parts[n] == (true, denom),
+        }
+}
+
+pub open spec fn preview_prefix(parts: Seq<(bool, i64)>, rest: Seq<(bool, i64)>, base: i64) -> bool {
+    let n = parts.len() - rest.len();
+    0 <= n <= parts.len() && rest == parts.skip(n)
+        && (forall|i: int| 0 <= i < n ==> !(#[trigger] parts[i]).0)
+        && base == preview_addends(parts, n)
+}
+
+pub proof fn preview_prefix_advance(parts: Seq<(bool, i64)>, rest: Seq<(bool, i64)>, base: i64, n: i64)
+    requires preview_prefix(parts, rest, base), rest.len() > 0, rest[0] == (false, n),
+    ensures preview_prefix(parts, rest.skip(1), vstd::wrapping::i64_specs::wrapping_add(base, n)),
+{
+    let consumed = parts.len() - rest.len();
+    assert(rest.skip(1) =~= parts.skip(consumed + 1));
+    assert(parts[consumed] == rest[0]);
+    reveal_with_fuel(preview_addends, 1);
 }
 
 pub open spec fn space_total(s: (i128, i128, i128, i128)) -> int {

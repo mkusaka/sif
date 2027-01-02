@@ -293,12 +293,13 @@ impl EventLoop<'_> {
             pane.output.offset_pending = false;
             return;
         }
-        let offset = previous + amount;
-        let offset = if pane.active_opts().cycle {
-            (offset - scroll.header_lines).rem_euclid(scroll.body_lines) + scroll.header_lines
-        } else {
-            scroll.constrain(offset)
-        };
+        let offset = crate::kernels::preview_move(
+            previous,
+            amount,
+            scroll.header_lines,
+            scroll.body_lines,
+            pane.active_opts().cycle,
+        );
         if offset != previous {
             pane.output
                 .following
