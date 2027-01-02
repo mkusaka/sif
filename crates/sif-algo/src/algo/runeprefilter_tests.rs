@@ -1,7 +1,11 @@
 //! Differential and whole-Unicode checks for the rune-array prefilter.
 
 use super::{tests::random, *};
-use crate::{normalize::normalize_unchecked, normalize_runes};
+use crate::{
+    normalize::normalize_unchecked,
+    normalize_runes,
+    runeindex::{index_ascii_rune, index_rune, last_index_ascii_rune, last_index_rune},
+};
 use sif_util::chars::{runes_to_chars, to_chars};
 
 fn scalars(start: u32) -> impl Iterator<Item = char> {

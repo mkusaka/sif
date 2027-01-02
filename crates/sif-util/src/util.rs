@@ -1,8 +1,10 @@
 mod lowercase;
 
 use crate::{
-    kernels::{self, repeat_division, tab_width, width_prefix},
-    width::{AmbiguousWidth, Cluster, decode, graphemes, step},
+    kernels::{self, repeat_division},
+    width::{
+        AmbiguousWidth, decode, graphemes, scalar_width_limit, string_width_mode, width_limit,
+    },
 };
 
 /// Width with CR and LF each taking one column.
@@ -11,24 +13,7 @@ pub fn string_width(input: impl AsRef<[u8]>) -> i32 {
 }
 
 pub fn string_width_with(input: impl AsRef<[u8]>, ambiguous: AmbiguousWidth) -> i32 {
-    let input = input.as_ref();
-    if input.is_ascii() {
-        return input
-            .iter()
-            .filter(|&&b| !b.is_ascii_control() || matches!(b, b'\r' | b'\n'))
-            .count() as i32;
-    }
-    graphemes(input, ambiguous)
-        .map(|(cluster, width)| newline_width(cluster, width))
-        .sum()
-}
-
-fn newline_width(cluster: &[u8], width: i32) -> i32 {
-    match cluster {
-        b"\r\n" => 2,
-        b"\r" | b"\n" => 1,
-        _ => width,
-    }
+    string_width_mode::<true>(input.as_ref(), ambiguous)
 }
 
 /// Width including tabs, and the scalar index of the first cluster over the
@@ -49,30 +34,7 @@ pub fn runes_width_with(
     limit: i32,
     ambiguous: AmbiguousWidth,
 ) -> (i32, Option<usize>) {
-    let Some(&first) = runes.first() else {
-        return (0, None);
-    };
-    let initial = Cluster::new(first, ambiguous);
-    let (end, width, overflow) = width_prefix(runes, limit, initial, |text, width, mut cluster| {
-        let mut end = 1;
-        let cells = loop {
-            let Some(&ch) = text.get(end) else {
-                break cluster.width;
-            };
-            if let Some(completed) = cluster.push(ch, ambiguous) {
-                break completed;
-            }
-            end += 1;
-        };
-        let (current, rest) = text.split_at(end);
-        let w = match current {
-            ['\t'] => tab_width(width, prefix_width, tabstop),
-            ['\r', '\n'] => 2,
-            ['\r' | '\n'] => 1,
-            _ => cells,
-        };
-        Some((rest, w, cluster))
-    });
+    let (end, width, overflow) = scalar_width_limit(runes, ambiguous, prefix_width, tabstop, limit);
     (overflow.unwrap_or(width), overflow.map(|_| end))
 }
 
@@ -95,15 +57,8 @@ pub fn strings_width_with(
     ambiguous: AmbiguousWidth,
 ) -> (i32, Option<usize>) {
     let input = input.as_ref();
-    let (end, width, overflow) = width_prefix(input, limit, (), |text, width, ()| {
-        let (cluster, rest, w) = step(text, ambiguous)?;
-        let w = if cluster == b"\t" {
-            tab_width(width, prefix_width, tabstop)
-        } else {
-            newline_width(cluster, w)
-        };
-        Some((rest, w, ()))
-    });
+    let (end, width, overflow) =
+        width_limit::<true>(input, ambiguous, prefix_width, tabstop, limit);
     if let Some(w) = overflow {
         (w, Some(kernels::decoded_count(&input[..end])))
     } else {
@@ -133,10 +88,7 @@ pub fn truncate_with(
     ambiguous: AmbiguousWidth,
 ) -> (Vec<char>, i32) {
     let input = input.as_ref();
-    let (end, width, _) = width_prefix(input, limit, (), |text, _, ()| {
-        let (cluster, rest, w) = step(text, ambiguous)?;
-        Some((rest, newline_width(cluster, w), ()))
-    });
+    let (end, width, _) = width_limit::<false>(input, ambiguous, 0, 0, limit);
     (scalars(&input[..end]).collect(), width)
 }
 
@@ -246,18 +198,7 @@ pub fn to_kebab_case(input: &str) -> String {
 }
 
 fn simple_lowercase(ch: char) -> char {
-    if ch.is_ascii() {
-        return ch.to_ascii_lowercase();
-    }
-    let cp = u32::from(ch);
-    let ranges = lowercase::RANGES;
-    if let Some(index) = kernels::lowercase_range(ranges, cp) {
-        let (start, _, stride, delta) = ranges[index];
-        if (cp - start).is_multiple_of(stride) {
-            return char::from_u32((cp as i32 + delta) as u32).unwrap();
-        }
-    }
-    ch
+    kernels::simple_lowercase(lowercase::RANGES, ch)
 }
 
 #[cfg(test)]
@@ -282,6 +223,7 @@ fn lowercase_range_boundaries() {
 #[cfg(test)]
 #[test]
 fn tab_and_repeat_arithmetic_boundaries() {
+    use crate::kernels::tab_width;
     assert_eq!(tab_width(1, 7, 8), 8);
     assert_eq!(tab_width(0, 7, 8), 1);
     assert_eq!(tab_width(0, i32::MAX, i32::MAX), i32::MAX);

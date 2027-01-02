@@ -3,7 +3,9 @@
 The text and
 Unicode loops live in `crates/sif-util/src/text_bodies.rs` and
 `crates/sif-algo/src/table_bodies.rs`; the TUI graphic lookup is in the TUI
-kernel file. All are compiled in production and by Verus from the same source.
+kernel file. All are compiled in production and by Verus from the same source. The follow-up [glyph area](pglyph.md) covers
+cluster builders, the specialized width loops, decoding and representation
+operations, and the remaining case-table arithmetic.
 
 | Kernel | Checked by Verus |
 | --- | --- |
@@ -13,7 +15,7 @@ kernel file. All are compiled in production and by Verus from the same source.
 | `leading_bytes`, `trailing_bytes`, `leading_runes`, `trailing_runes`, `trimmed_bytes`, `trimmed_runes` | The scans find the maximal whitespace runs (using the Unicode White_Space predicate); trimming is the interval from the first to the last non-whitespace scalar, saturated to `u16`, or zero for all whitespace. |
 | `suffix_bytes`, `suffix_runes`, `copy_byte_runes`, `copy_char_runes` | The suffix test returns exactly the start of an exact suffix or `None`. Byte copying widens each byte exactly, and rune copying preserves the destination beyond the available input. |
 | `num_byte_lines`, `num_rune_lines`, `split_lines` | Line counting is one plus LF occurrences, clipped at the cap with the original representation-dependent zero-cap edge. The logical line splitter retains each LF in the preceding line and emits the exact original input when uncapped, or a prefix when capped. |
-| `width_prefix` | Given a cluster partition, additive widths and a contracted step (which can carry a lookahead state), the result reports the full width if everything fits, or the longest fitting cluster prefix and the width including the first rejected cluster. Production callers are the byte and scalar width helpers, both truncators, and the wrapping width scan. |
+| `width_prefix` | Given a cluster partition, additive widths and a contracted step (which can carry a lookahead state), the result reports the full width if everything fits, or the longest fitting cluster prefix and the width including the first rejected cluster. The `Chars` wrapping width scan still supplies a callback; byte/scalar width limits and truncation now use the specialized [glyph kernels](pglyph.md). |
 | `word_break`, `wrap_logical_line`, `wrap_lines` | Backward search finds the last space or tab. Each logical line is consumed in strictly advancing pieces and preserved in order; all completed wrapped lines concatenate to the input lines, or a prefix when the cap clips them. |
 | `decimal_field`, `next_version_field`, `compare_version_fields` | Signed base-10 fields are interpreted as machine `isize`, with invalid, overflowing, or missing fields treated as zero. The answer is the sign of the first differing field on the zero-padded key. Strict key order is transitive and asymmetric; zero comparison is equality of keys. |
 | `kebab_case` | Given a lowercase mapping, each input scalar emits exactly its lowercase value, preceded by `-` only for noninitial ASCII uppercase letters. |
@@ -25,10 +27,10 @@ kernel file. All are compiled in production and by Verus from the same source.
 - The `count_runes` contract needs no assumptions about the input, including
   where it sizes the `from_non_ascii` allocation. `slice_right`'s invalid-text
   branch uses `byte_offset` with the **same** byte buffer as was decoded by
-  `from_non_ascii`, which consumes one byte per replacement scalar. The
-  representation invariant relating the cached runes and bytes, the copies,
-  the arena offsets/ownership, and the mutation of the `Chars` enum are not
-  proved as a unit. `trim_suffix` feeds its in-bounds prefix length into this
+  `from_non_ascii`, which consumes one byte per erroneous byte. The
+  [glyph proofs](pglyph.md) now cover this decode loop and the prefix and
+  prepend sequence relations; arena ownership, atomic metadata and the
+  heap-backed enum itself are not proved as a unit. `trim_suffix` feeds its in-bounds prefix length into this
   operation. `trim_trailing_whitespaces` still expects its public `max_index`
   to be at most the text length, as required by `trim_right_end`.
 - The line counters require `len < usize::MAX`: an allocated byte or char
@@ -37,12 +39,11 @@ kernel file. All are compiled in production and by Verus from the same source.
   `dest.len() <= len - from`. The V2 path's offset and destination are a
   window of the same input. A public caller supplying a larger byte-mode
   destination still panics; the rune branch copies only what fits.
-- The `width_prefix` callers supply one cluster advance at a time: `step`
-  for bytes, `Cluster::push` for scalars, and the transition table loop for
-  `Chars` wrapping. Each returns a strictly shorter suffix on nonempty
-  input and supplies that piece's delta plus its next state. The callback
-  contracts are reviewed at these sites, not proved for those inner scanners.
-  The width theorem assumes nonnegative widths and representable prefix
+- The `width_prefix` callback for `Chars` wrapping is the narrow-width
+  transition-table loop. It returns a strictly shorter suffix on nonempty
+  input and supplies that piece's delta plus its next state. This callback's
+  contract is still reviewed; the byte/scalar width limits and truncation
+  no longer use it. The generic width theorem assumes nonnegative widths and representable prefix
   sums. Tabs require positive `tabstop`; the contract of `tab_width` also
   requires the accumulated width plus prefix to be nonnegative and
   representable. The generic public API does not enforce these conditions.
@@ -114,43 +115,18 @@ proof:
 - `index_byte_two` / `last_index_byte_two`: delegate entirely to memchr's
   first/last two-byte search. There is no owned scalar path to verify and
   the standalone Verus command does not link that external crate.
-- `Chars::{new,set_text,uncached_copy,detached_copy,bytes,ascii_span,runes,
-  get,len,to_str,to_bytes,to_runes,prepend,slice_right}`, `to_chars`,
-  `from_non_ascii`, `runes_to_chars`, `TextArena::{view,raw,backing}`,
-  `ByteSlice::{from,detached,deref}`: the kernels cover the relevant
-  offsets, copies, bitmap, cache masks and scans, but not the complete
-  representation relation across allocations, arena borrowing, atomic
-  cache operations, and UTF-8 views. Direct specs on `Utf8Chunk` and
-  `Utf8Chunks` were rejected as unsupported external types; no external
-  type shim is used. `prepend` and the constructors still use these std
-  transformations and/or iterator/string collection. Display and debug
-  impls additionally use unmodeled formatter callbacks.
-- `width::Prop::for_char`, `State::{initial,extend}`, `Cluster::{new,push}`,
-  `width::{step,graphemes,rune_width,string_width}`, `chars::grapheme_info`,
-  and the inner callbacks in `width_overflow`, `runes_width_with`,
-  `strings_width_with` and both `truncate` paths: prefix and wrap consumers
-  are verified, not a Unicode segmentation or Unicode width conformance
-  theorem. Establishing that theorem still needs a shared spec for the
-  two transition machines and table-classification invariants; the current
-  proofs neither model the Unicode grapheme standard nor discharge the
-  callback hypotheses from the real cluster builders. The independent
-  `util::string_width_with` sums and `repeat_to_fill_with`'s remaining
-  iterator/tail and allocation logic are not lifted into these contracts.
-  `newline_width` and `scalars` are unproved adapters over those slices and
-  the verified decoder.
-- `unicode::{category,to_lower,to_upper,simple_case}`, `util::simple_lowercase`:
-  range selection and the real table ordering are checked, but the final
-  category parity and case delta/stride arithmetic and Unicode generator
-  equivalence are not in the same contract. `normalize_rune`'s cross-crate
-  fold guard and `normalize_runes`'s allocation/map are outside the proved
-  page lookup. Full Unicode equivalence is tested by the existing digest or
-  exhaustive mapping checks rather than trusted in Verus.
+- The [glyph follow-up](pglyph.md) covers the shared grapheme machine, both
+  ordered width sums, decode/widening, the pure `Chars` view and edit
+  operations, category parity, case arithmetic, and the normalization map.
+  It lists their remaining storage, table-generation, iterator, and wrapping
+  boundaries. In particular it does not prove Unicode standard conformance
+  or the `Chars::width_overflow` callback for the separate narrow table.
 - `util::constrain` for ordered non-integer and float implementations uses
   std comparisons, including NaN and signed zeros, not the verified integer
   kernel. `is_tty` is OS-backed.
 - `Slab::{new,unbounded,score_limit,scores,scratch}`: backing allocation,
-  ownership and `Vec` capacities are not verified; only length decisions
-  and score split are covered. `ScanCounters::emit` is backed by tracing.
+  ownership and physical `Vec` capacities are not verified; the length
+  decisions, contents after workspace resize, and score split are covered. `ScanCounters::emit` is backed by tracing.
 - `EventBox::{new,wait,coalesce_until,set,set_many,update,try_set,insert,peek,
   watch,unwatch,wait_for}` and `ConcurrentSet::{new,add,remove,for_each}`:
   logic uses mutex/condition-variable state, timing, arbitrary event keys

@@ -1,6 +1,6 @@
 //! Reusable, worker-local scratch space for matching.
 
-use crate::kernels::slab_lengths;
+use crate::kernels::resize_scratch;
 
 #[cfg(feature = "profiling")]
 #[derive(Debug, Default)]
@@ -90,9 +90,13 @@ impl Slab {
         indices: usize,
         runes: usize,
     ) -> (&mut [i16], &mut [usize], &mut [char]) {
-        let (n_indices, n_runes) = slab_lengths(self.size32, indices, runes);
-        self.indices.resize(n_indices, 0);
-        self.runes.resize(n_runes, '\0');
+        resize_scratch(
+            &mut self.indices,
+            &mut self.runes,
+            self.size32,
+            indices,
+            runes,
+        );
         (&mut self.i16, &mut self.indices, &mut self.runes)
     }
 }

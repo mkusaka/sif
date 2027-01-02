@@ -200,6 +200,7 @@ const _: () = {
     while i < RUNS.len() {
         assert!(i == 0 || RUNS[i - 1] >> 7 < RUNS[i] >> 7);
         assert!((RUNS[i] >> 3) & 15 < 15);
+        assert!(RUNS[i] & 7 <= 5);
         i += 1;
     }
 };

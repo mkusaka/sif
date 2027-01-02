@@ -132,15 +132,13 @@ lines.
 
 ## Remaining nontrivial adapter code
 
-- `Scheme::new`, `Scheme::class`, `Scheme::bonus`, `Scheme::bonus_at`: the
-  class-transition calculation is proved, but assembling the Rust tables,
-  Unicode classification, `Chars` representation access, and the real table
-  lookup callbacks are not in the verifier crate. Their bounded values and
-  index conventions are reviewed at the callback boundary.
-- `try_skip`, `try_skip_backwards`, `rune_fuzzy_index`, `ascii_fuzzy_index`:
-  platform byte/rune search and the storage/Unicode-fold eligibility dispatch
-  remain outside Verus. `fuzzy_index` verifies the scan given the resulting
-  first/last contracts.
+- Scheme construction and character classification are now verified in the
+  [glyph area](pglyph.md). `Scheme::bonus`/`bonus_at` and the matcher callbacks
+  that access `Chars` still rely on reviewed index and projection conventions.
+- `try_skip`, `try_skip_backwards`, `ascii_fuzzy_index`: platform byte searches
+  and storage/Unicode-fold eligibility dispatch remain outside Verus. The
+  `rune_fuzzy_index` adapter now discharges its first/last contracts using the
+  shared rune scans.
 - `folded_ascii_subsequence` and `rune_prefilterable`: the loops and
   policy gates are proved; Unicode category, case mapping, and normalization
   inside their predicates are supplied as read-only callbacks.

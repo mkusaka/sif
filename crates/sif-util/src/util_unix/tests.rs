@@ -280,3 +280,11 @@ fn wait_readable_distinguishes_input_cancellation_and_timeout() {
         (false, false)
     );
 }
+
+#[test]
+fn a_canonical_quoted_word_is_read_back() {
+    assert_eq!(
+        scan_posix_quoted_word("'猫'\\''犬'").as_deref(),
+        Some("猫'犬")
+    );
+}

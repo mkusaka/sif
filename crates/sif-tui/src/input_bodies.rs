@@ -65,10 +65,11 @@ verified_kernel! {
         match result {
             Ok(Some(end)) => 3 <= end <= bytes@.len()
                 && csi_final(bytes@, end as int - 1)
-                && all_csi_parameters(bytes@, end as int - 1),
-            Ok(None) => all_csi_parameters(bytes@, bytes@.len() as int),
+                && all_csi_parameters(bytes@, end as int - 1)
+                && no_csi_final(bytes@, end as int - 1),
+            Ok(None) => all_csi_parameters(bytes@, bytes@.len() as int) && no_csi_final(bytes@, bytes@.len() as int),
             Err(()) => exists|i: int| 2 <= i < bytes@.len()
-                && all_csi_parameters(bytes@, i)
+                && all_csi_parameters(bytes@, i) && no_csi_final(bytes@, i)
                 && !csi_parameter(#[trigger] bytes@[i]) && !csi_final(bytes@, i),
         },
     ] {
@@ -78,7 +79,7 @@ verified_kernel! {
             [i < bytes.len()]
             invariant [
                 2 <= i, i == 2 || i <= bytes.len(),
-                all_csi_parameters(bytes@, i as int),
+                all_csi_parameters(bytes@, i as int), no_csi_final(bytes@, i as int),
                 digits == digits_between(bytes@, 2, i as int),
             ]
             decreases [bytes.len() as int - i]
@@ -91,7 +92,7 @@ verified_kernel! {
                 if !(0x20..=0x3f).contains(&byte) {
                     kernel_proof! {
                         assert(exists|j: int| 2 <= j < bytes@.len()
-                            && all_csi_parameters(bytes@, j)
+                            && all_csi_parameters(bytes@, j) && no_csi_final(bytes@, j)
                             && !csi_parameter(#[trigger] bytes@[j]) && !csi_final(bytes@, j)) by {
                             let j = i as int;
                             assert(!csi_parameter(bytes@[j]) && !csi_final(bytes@, j));
@@ -228,7 +229,7 @@ verified_kernel! {
         reply.is_some() ==> {
             let end = reply.unwrap().0;
             6 <= end <= bytes@.len() && bytes@[0] == 27 && bytes@[1] == b'['
-                && bytes@[end - 1] == b'R'
+                && digit(bytes@[2]) && bytes@[end - 1] == b'R'
                 && (first_column ==> bytes@[end - 2] == b'1' && bytes@[end - 3] == b';')
                 && -1 <= reply.unwrap().1.0 && -1 <= reply.unwrap().1.1
         },

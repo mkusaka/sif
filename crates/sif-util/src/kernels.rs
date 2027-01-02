@@ -3,7 +3,7 @@
 macro_rules! verified_kernel {
     ($(#[$attr:meta])* fn $name:ident generics [$($params:tt)*]
         ($($arg:ident: $ty:ty),*) -> [$out:ident: $ret:ty]
-        ghost [$($witness:ident: $witness_ty:ty),+]
+        $(ghost [$($witness:ident: $witness_ty:ty),+])?
         requires [$($pre:tt)*] ensures [$($post:tt)*] $body:block) => {
         $(#[$attr])*
         pub(crate) fn $name<$($params)*>($($arg: $ty),*) -> $ret $body
@@ -15,11 +15,11 @@ macro_rules! verified_kernel {
         $(#[$attr])*
         pub(crate) fn $name<$($param),+>($($arg: $ty),*) -> $ret $body
     };
-    ($(#[$attr:meta])* fn $name:ident($($arg:ident: $ty:ty),*) -> [$out:ident: $ret:ty]
+    ($(#[$attr:meta])* fn $name:ident $(<const $n:ident: $nt:ty>)? ($($arg:ident: $ty:ty),*) -> [$out:ident: $ret:ty]
         $(ghost [$($witness:ident: $witness_ty:ty),+])?
         $(by $method:ident)? requires [$($pre:tt)*] ensures [$($post:tt)*] $body:block) => {
         $(#[$attr])*
-        pub(crate) fn $name($($arg: $ty),*) -> $ret $body
+        pub(crate) fn $name $(<const $n: $nt>)? ($($arg: $ty),*) -> $ret $body
     };
 }
 
@@ -53,6 +53,8 @@ macro_rules! kernel_with_snapshot {
 
 #[path = "kernel_bodies.rs"]
 mod bodies;
+#[path = "glyph_bodies.rs"]
+mod glyph;
 #[path = "text_bodies.rs"]
 mod text;
 macro_rules! env_sink {
@@ -67,4 +69,4 @@ macro_rules! env_sink {
 
 #[path = "quote_bodies.rs"]
 mod quote;
-pub(crate) use {bodies::*, quote::*, text::*};
+pub(crate) use {bodies::*, glyph::*, quote::*, text::*};

@@ -18,6 +18,7 @@ libc = "0.2"
 rustix = { version = "1.1", features = ["event", "fs", "process", "stdio"] }
 
 [dev-dependencies]
+ir-assert = "=0.1.2"
 proptest = { version = "1", default-features = false, features = ["std"] }
 unicode-segmentation = "=1.10.1" # Unicode 15.0, like uniseg 0.4.7
 

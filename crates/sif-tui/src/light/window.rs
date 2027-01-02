@@ -169,11 +169,11 @@ impl LightWindow {
                     self.posx += line.display_width;
                 }
                 if i + 1 < lines.len() || !last_line {
-                    if self.posy + 1 >= self.height {
+                    let Some(next) = crate::kernels::next_fill_row(self.posy, self.height) else {
                         return FillReturn::Suspend;
-                    }
+                    };
                     self.move_and_clear(r, self.posy, self.posx);
-                    self.move_to(r, self.posy + 1, 0);
+                    self.move_to(r, next, 0);
                     r.set_sgr(reset);
                     if lines.len() > 1 {
                         let mut sign = self.wrap_sign.as_bytes();
@@ -191,10 +191,10 @@ impl LightWindow {
             }
         }
         if self.posx >= self.width {
-            if self.posy + 1 >= self.height {
+            let Some(next) = crate::kernels::next_fill_row(self.posy, self.height) else {
                 return FillReturn::Suspend;
-            }
-            self.move_to(r, self.posy + 1, 0);
+            };
+            self.move_to(r, next, 0);
             r.set_sgr(reset);
             return FillReturn::NextLine;
         }
@@ -419,15 +419,12 @@ fn csi_color(fg: Color, bg: Color, ul: Color, attr: Attr) -> String {
         }
     }
     for (c, primary) in [(fg, 38), (bg, 48), (ul, 58)] {
-        if c.is_24() {
-            let (r, g, b) = ((c.0 >> 16) & 255, (c.0 >> 8) & 255, c.0 & 255);
-            write!(&mut code, ";{primary};2;{r};{g};{b}").unwrap();
-        } else if primary != 58 && (0..8).contains(&c.0) {
-            write!(&mut code, ";{}", c.0 + primary - 8).unwrap();
-        } else if primary != 58 && (8..16).contains(&c.0) {
-            write!(&mut code, ";{}", c.0 + primary + 44).unwrap();
-        } else if (0..256).contains(&c.0) {
-            write!(&mut code, ";{primary};5;{}", c.0).unwrap();
+        use crate::kernels::SgrColor;
+        match crate::kernels::sgr_color(c.0, primary) {
+            SgrColor::Rgb(r, g, b) => write!(&mut code, ";{primary};2;{r};{g};{b}").unwrap(),
+            SgrColor::Direct(codepoint) => write!(&mut code, ";{codepoint}").unwrap(),
+            SgrColor::Indexed(index) => write!(&mut code, ";{primary};5;{index}").unwrap(),
+            SgrColor::Unset => {}
         }
     }
     if code.len() == 2 {

@@ -2,7 +2,7 @@
 
 use sif_util::chars::may_fold_to_ascii;
 
-use crate::kernels::text::normalize_at;
+use crate::kernels::{class::normalize_all, text::normalize_at};
 
 pub fn normalize_rune(r: char) -> char {
     // Every key maps to ASCII and is marked by the inexpensive fold bitmap.
@@ -17,7 +17,7 @@ pub(crate) fn normalize_unchecked(r: char) -> char {
 }
 
 pub fn normalize_runes(runes: &[char]) -> Vec<char> {
-    runes.iter().copied().map(normalize_rune).collect()
+    normalize_all(runes, &PAGES, &DATA)
 }
 
 // Sparse two-level table: only populated pages occupy 256 bytes each.

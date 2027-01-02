@@ -49,8 +49,9 @@
 | `atoi`, `digits`, `csi_end`, `string_end`, `mouse_frame`, `offset_reply` | Decimal input either equals the mathematical signed `i32` value or produces the original fallback on malformed/out-of-range input. Digit and framing loops terminate and identify the first matching boundary. Successful mouse and cursor-report frames consume positive lengths within the input slice, with checked numeric parsing even for enormous fields. |
 | `word_begin`, `word_end` | Given a match start inside the corresponding query fragment, the returned cursor is in bounds and the associated deletion range is valid, including the cursor after a forward deletion. |
 
-Color state interpretation and complete terminal event classification are still
-outside the proofs.
+The [glyph/event follow-up](pglyph.md) verifies the byte-level key decoder,
+RGB and palette classification, and click-history updates. Terminal IO,
+formatting and core color-state interpretation are still outside the proofs.
 
 ## Call sites and trust boundaries
 
@@ -371,17 +372,22 @@ Platform-specific syscalls, tty theme detection and fd handles are not modeled.
 
 ### `crates/sif-tui/src/light/input.rs`
 
-Event classification, UTF-8/Alt fallback, numeric key mapping, mouse button/click history, reply multiplexing and deadline/I/O transitions are beyond numeric and frame boundaries. No full get_char consumption theorem.
+The [event kernels](pglyph.md) prove bounds and classification for ready
+frames, including UTF-8/Alt and click history. Mouse button interpretation,
+reply multiplexing and deadline/I/O transitions remain outside the proof;
+there is no full `get_char` buffer/cursor theorem.
 
 - `cancel`, `stop`, `new`, `bench_parse`, `wait_readable`, `getch`, `get_bytes_internal`
-- `get_bytes`, `esc_sequence`, `parse_escape`, `mouse_sequence`, `check_offset`, `query_offset`, `read_available`
-- `read_rest`, `cancel_handle`, `get_char`, `same_geometry`, `csi_introducer`, `string_reply`, `still_arriving`
-- `incomplete_escape`, `numeric_key`, `meta_modifier`, `nav`, `paste_reply`, `find_reply`, `query_terminal`
+- `get_bytes`, `esc_sequence`, `mouse_sequence`, `check_offset`, `query_offset`, `read_available`
+- `read_rest`, `cancel_handle`, `get_char`, `same_geometry`, `still_arriving`
+- `incomplete_escape`, `find_reply`, `query_terminal`
 - `query_startup`, `query_startup_for`, `find_offset`
 
 ### `crates/sif-tui/src/light/window.rs`
 
-Cursor mutation, glyph/color formatting, grapheme/tab widths, renderer methods, and raw terminal effects remain outside containment and clearing kernels.
+Cursor mutation, glyph/color formatting, tab expansion, renderer methods,
+and raw terminal effects are not proved end to end. The [event kernels](pglyph.md)
+cover the next-row rule, the wrap transition, and the numeric SGR classification.
 
 - `new`, `draw_h_line`, `outer_horizontal`, `vertical`, `draw_frame`, `fill_text`, `set_bg`
 - `top`, `left`, `width`, `height`, `x`, `y`, `enclose_x`

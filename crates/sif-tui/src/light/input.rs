@@ -1,7 +1,12 @@
 //! Byte input, terminal reply framing, and cancellation.
 
 use super::*;
-use crate::kernels::{csi_end, digits, modifier, mouse_frame, mouse_sub, offset_reply, string_end};
+use crate::kernels::{
+    csi_end, csi_introducer, escape_frame, escape_key, mouse_frame, mouse_sub, offset_reply,
+    ordinary_key, paste_reply,
+};
+#[cfg(test)]
+use crate::kernels::{string_end, string_reply};
 use EventType::*;
 use std::os::{fd::AsFd, unix::net::UnixStream};
 use std::time::{Duration, Instant};
@@ -182,93 +187,24 @@ impl LightInput {
     }
 
     fn esc_sequence(&mut self) -> (Event, usize) {
-        let mut skipped = 0;
-        let mut size = 1;
-        let event = self.parse_escape(&mut skipped, &mut size);
-        // An extra ESC is a prefix, not part of the CSI/SS3 being framed.
-        // Remove it before checking whether the rest is still arriving.
-        self.start += skipped;
         let bytes = &self.buffer[self.start..];
-        if bytes.len() >= 3
-            && csi_introducer(bytes[1])
-            && let Ok(Some(end)) = csi_end(bytes)
-        {
-            if event.event_type == Invalid && size > end {
-                size = end;
+        let (kind, char, mut size, skipped) = escape_key(bytes);
+        let event = if kind == Mouse {
+            self.mouse_sequence(skipped, &mut size)
+        } else {
+            Event {
+                event_type: kind,
+                char,
+                mouse_event: None,
             }
-            if end > 4 && end > size {
-                return (Invalid.as_event(), end);
-            }
+        };
+        // The extra ESC is a prefix, not part of the framed CSI/SS3.
+        self.start += skipped;
+        if let Some(size) = escape_frame(&self.buffer[self.start..], event.event_type, size) {
+            (Invalid.as_event(), size)
+        } else {
+            (event, size)
         }
-        (event, size)
-    }
-
-    fn parse_escape(&mut self, skipped: &mut usize, size: &mut usize) -> Event {
-        let invalid = Invalid.as_event();
-        let mut bytes = &self.buffer[self.start..];
-        if bytes.len() < 2 {
-            return Esc.as_event();
-        }
-        if let Some((end, _)) = offset_reply(bytes, false).or_else(|| paste_reply(bytes)) {
-            *size = end;
-            return invalid;
-        }
-        *size = 2;
-        if bytes[1] == 8 {
-            return CtrlAltBackspace.as_event();
-        }
-        if (1..=26).contains(&bytes[1]) {
-            return ctrl_alt_key(char::from(bytes[1] + b'a' - 1));
-        }
-        let alt = bytes.len() > 2 && bytes[1] == ESC;
-        if alt {
-            *skipped = 1;
-            bytes = &bytes[1..];
-        }
-        match bytes[1] {
-            ESC => return Esc.as_event(),
-            127 => return AltBackspace.as_event(),
-            b'[' | b'O' => {
-                let Some(&third) = bytes.get(2) else {
-                    return invalid;
-                };
-                *size = 3;
-                let result = match third {
-                    b'A'..=b'D' => Some(nav(third, if alt { 2 } else { 0 })),
-                    b'H' => Some(Home),
-                    b'F' => Some(End),
-                    b'Z' => Some(ShiftTab),
-                    b'P' => Some(F1),
-                    b'Q' => Some(F2),
-                    b'R' => Some(F3),
-                    b'S' => Some(F4),
-                    b'<' => return self.mouse_sequence(*skipped, size),
-                    b'1'..=b'8' => numeric_key(bytes, third, size),
-                    _ => None,
-                };
-                if let Some(event) = result {
-                    return event.as_event();
-                }
-                if let Ok(Some(end)) = csi_end(bytes)
-                    && end > 4
-                {
-                    *size = end;
-                    return invalid;
-                }
-            }
-            b']' | b'P' | b'_' => {
-                if let Some(end) = string_end(bytes)
-                    && string_reply(bytes)
-                {
-                    *size = end;
-                    return invalid;
-                }
-            }
-            _ => {}
-        }
-        let (c, n) = width::decode(&bytes[1..]);
-        *size = 1 + n;
-        alt_key(c)
     }
 
     fn mouse_sequence(&mut self, skipped: usize, size: &mut usize) -> Event {
@@ -277,7 +213,7 @@ impl LightInput {
         if bytes.len() < 9 || !self.shared.mouse.load(Relaxed) {
             return invalid;
         }
-        let Some((frame, down, mut t, x, y)) = mouse_frame(bytes) else {
+        let Some((frame, down, t, x, y)) = mouse_frame(bytes) else {
             return invalid;
         };
         *size = frame;
@@ -285,45 +221,32 @@ impl LightInput {
             return invalid;
         }
         let y = mouse_sub(y, self.shared.offset.lock().unwrap().row());
-        let wheel = t >= 64;
-        let scroll = if wheel {
-            t -= 64;
-            match t & 3 {
-                0 => 1,
-                1 => -1,
-                _ => 0,
-            }
-        } else {
-            0
-        };
-        let left = t & 3 == 0;
+        let buttons = crate::kernels::mouse_buttons(t);
         let mut mouse = MouseEvent {
             y,
             x,
-            s: scroll,
-            ctrl: t & 16 != 0,
-            alt: t & 8 != 0,
-            shift: t & 4 != 0,
+            s: buttons.scroll,
+            ctrl: buttons.ctrl,
+            alt: buttons.alt,
+            shift: buttons.shift,
             ..MouseEvent::default()
         };
-        if !wheel {
-            let drag = t & 32 != 0;
+        if !buttons.wheel {
+            let (left, drag) = (buttons.left, buttons.drag);
             let recent = self
                 .prev_down
                 .is_some_and(|t| t.elapsed() < DOUBLE_CLICK_DURATION);
+            (self.previous_click, self.last_click, mouse.double) = crate::kernels::click_update(
+                self.previous_click,
+                self.last_click,
+                recent,
+                down,
+                drag,
+                left,
+                (x, y),
+            );
             if down && !drag {
-                self.previous_click = if left && recent {
-                    self.last_click
-                } else {
-                    None
-                };
-                self.last_click = left.then_some((x, y));
                 self.prev_down = Some(Instant::now());
-            } else if recent && self.last_click.is_some() && self.previous_click == self.last_click
-            {
-                mouse.double = true;
-                self.previous_click = None;
-                self.last_click = None;
             }
             mouse.left = left;
             mouse.down = down;
@@ -489,15 +412,16 @@ impl Input for LightInput {
                     (event, size)
                 }
             }
-            c @ 0..=31 => (CONTROL[c as usize].as_event(), 1),
-            127 => (Backspace.as_event(), 1),
             _ => {
-                let (c, n) = width::decode(bytes);
-                if c == '\u{fffd}' {
-                    (Esc.as_event(), 1)
-                } else {
-                    (key(c), n)
-                }
+                let (event_type, char, n) = ordinary_key(bytes);
+                (
+                    Event {
+                        event_type,
+                        char,
+                        mouse_event: None,
+                    },
+                    n,
+                )
             }
         };
         self.start += n;
@@ -505,60 +429,8 @@ impl Input for LightInput {
     }
 }
 
-const CONTROL: [EventType; 32] = [
-    CtrlSpace,
-    CtrlA,
-    CtrlB,
-    CtrlC,
-    CtrlD,
-    CtrlE,
-    CtrlF,
-    CtrlG,
-    CtrlBackspace,
-    Tab,
-    CtrlJ,
-    CtrlK,
-    CtrlL,
-    Enter,
-    CtrlN,
-    CtrlO,
-    CtrlP,
-    CtrlQ,
-    CtrlR,
-    CtrlS,
-    CtrlT,
-    CtrlU,
-    CtrlV,
-    CtrlW,
-    CtrlX,
-    CtrlY,
-    CtrlZ,
-    Esc,
-    CtrlBackSlash,
-    CtrlRightBracket,
-    CtrlCaret,
-    CtrlSlash,
-];
-
 fn same_geometry(a: TermSize, b: TermSize) -> bool {
     (a.lines, a.columns) == (b.lines, b.columns)
-}
-fn csi_introducer(b: u8) -> bool {
-    matches!(b, b'[' | b'O')
-}
-fn string_reply(bytes: &[u8]) -> bool {
-    let Some(payload) = bytes.get(2..) else {
-        return false;
-    };
-    match bytes[1] {
-        b']' => digits(payload).is_some_and(|n| payload.get(n) == Some(&b';')),
-        b'P' => matches!(
-            payload,
-            [b'>' | b'!', b'|', ..] | [b'0' | b'1', b'$' | b'+', b'r', ..]
-        ),
-        b'_' => matches!(payload, [b'G', b, b'=', ..] if b.is_ascii_alphabetic()),
-        _ => false,
-    }
 }
 fn still_arriving(bytes: &[u8]) -> bool {
     bytes
@@ -574,211 +446,6 @@ fn incomplete_escape(bytes: &[u8]) -> bool {
     })
 }
 
-fn numeric_key(bytes: &[u8], third: u8, size: &mut usize) -> Option<EventType> {
-    let Some(&fourth) = bytes.get(3) else {
-        return Some(Invalid);
-    };
-    if csi_end(bytes).is_err() {
-        return None;
-    }
-    *size = 4;
-    let get = |i| bytes.get(i).copied().unwrap_or_default();
-    let rxvt = matches!(fourth, b'~' | b'$' | b'^' | b'@');
-    let event = match third {
-        b'2' => {
-            if fourth == b'~' {
-                return Some(Insert);
-            }
-            if get(4) == b'~' {
-                *size = 5;
-                match fourth {
-                    b'0' => return Some(F9),
-                    b'1' => return Some(F10),
-                    b'3' => return Some(F11),
-                    b'4' => return Some(F12),
-                    _ => {}
-                }
-            }
-            if fourth == b'0' && matches!(get(4), b'0' | b'1') && get(5) == b'~' {
-                *size = 6;
-                return Some(if get(4) == b'0' {
-                    BracketedPasteBegin
-                } else {
-                    BracketedPasteEnd
-                });
-            }
-            Invalid
-        }
-        b'3' | b'5' | b'6' => {
-            let events = match third {
-                b'3' => [
-                    Delete,
-                    ShiftDelete,
-                    AltDelete,
-                    AltShiftDelete,
-                    CtrlDelete,
-                    CtrlShiftDelete,
-                    CtrlAltDelete,
-                    CtrlAltShiftDelete,
-                ],
-                b'5' => [
-                    PageUp,
-                    ShiftPageUp,
-                    AltPageUp,
-                    AltShiftPageUp,
-                    CtrlPageUp,
-                    CtrlShiftPageUp,
-                    CtrlAltPageUp,
-                    CtrlAltShiftPageUp,
-                ],
-                _ => [
-                    PageDown,
-                    ShiftPageDown,
-                    AltPageDown,
-                    AltShiftPageDown,
-                    CtrlPageDown,
-                    CtrlShiftPageDown,
-                    CtrlAltPageDown,
-                    CtrlAltShiftPageDown,
-                ],
-            };
-            if fourth == b'~' {
-                return Some(events[0]);
-            }
-            if get(6) == b'~' && get(4) == b'1' {
-                *size = 7;
-                if let Some(m) = meta_modifier(get(5)) {
-                    return Some(events[m]);
-                }
-            }
-            if get(5) == b'~' {
-                *size = 6;
-                if let Some(m) = modifier(get(4)).filter(|&m| m != 0) {
-                    return Some(events[m]);
-                }
-            }
-            Invalid
-        }
-        b'4' | b'8' if rxvt => End,
-        b'7' if rxvt => Home,
-        b'1' => match fourth {
-            b'~' => Home,
-            b'1'..=b'5' | b'7'..=b'9' => {
-                if get(4) == b'~' {
-                    *size = 5;
-                    [F1, F2, F3, F4, F5, Invalid, F6, F7, F8][(fourth - b'1') as usize]
-                } else {
-                    Invalid
-                }
-            }
-            b';' => {
-                if bytes.len() < 6 {
-                    return Some(Invalid);
-                }
-                *size = 6;
-                if let Some(m) = modifier(get(4)) {
-                    let mut c = get(5);
-                    let m = if get(4) == b'1'
-                        && let Some(m) = meta_modifier(c)
-                    {
-                        if bytes.len() < 7 {
-                            return Some(Invalid);
-                        }
-                        *size = 7;
-                        c = get(6);
-                        m
-                    } else {
-                        m
-                    };
-                    if matches!(c, b'A'..=b'D' | b'H' | b'F') {
-                        return Some(nav(c, m));
-                    }
-                }
-                return None;
-            }
-            _ => return None,
-        },
-        _ => return None,
-    };
-    Some(event)
-}
-
-fn meta_modifier(c: u8) -> Option<usize> {
-    match c {
-        b'0' | b'2' => Some(3),
-        b'1' => Some(2),
-        b'3' | b'5' => Some(6),
-        b'4' | b'6' => Some(7),
-        _ => None,
-    }
-}
-fn nav(c: u8, m: usize) -> EventType {
-    let events = match c {
-        b'A' => [
-            Up,
-            ShiftUp,
-            AltUp,
-            AltShiftUp,
-            CtrlUp,
-            CtrlShiftUp,
-            CtrlAltUp,
-            CtrlAltShiftUp,
-        ],
-        b'B' => [
-            Down,
-            ShiftDown,
-            AltDown,
-            AltShiftDown,
-            CtrlDown,
-            CtrlShiftDown,
-            CtrlAltDown,
-            CtrlAltShiftDown,
-        ],
-        b'C' => [
-            Right,
-            ShiftRight,
-            AltRight,
-            AltShiftRight,
-            CtrlRight,
-            CtrlShiftRight,
-            CtrlAltRight,
-            CtrlAltShiftRight,
-        ],
-        b'D' => [
-            Left,
-            ShiftLeft,
-            AltLeft,
-            AltShiftLeft,
-            CtrlLeft,
-            CtrlShiftLeft,
-            CtrlAltLeft,
-            CtrlAltShiftLeft,
-        ],
-        b'H' => [
-            Home,
-            ShiftHome,
-            AltHome,
-            AltShiftHome,
-            CtrlHome,
-            CtrlShiftHome,
-            CtrlAltHome,
-            CtrlAltShiftHome,
-        ],
-        b'F' => [
-            End,
-            ShiftEnd,
-            AltEnd,
-            AltShiftEnd,
-            CtrlEnd,
-            CtrlShiftEnd,
-            CtrlAltEnd,
-            CtrlAltShiftEnd,
-        ],
-        _ => return Invalid,
-    };
-    events[m]
-}
-
 #[derive(Clone, Copy)]
 enum Query {
     Offset,
@@ -791,14 +458,6 @@ struct Reply {
     value: (i32, i32),
 }
 
-fn paste_reply(bytes: &[u8]) -> Option<(usize, (i32, i32))> {
-    let rest = bytes.strip_prefix(b"\x1b[?2004;")?;
-    if let [mode @ b'0'..=b'4', b'$', b'y', ..] = rest {
-        Some((11, ((mode - b'0').into(), 0)))
-    } else {
-        None
-    }
-}
 fn find_reply(bytes: &[u8], query: Query) -> Option<Reply> {
     memchr::memchr_iter(ESC, bytes).find_map(|i| {
         let (n, value) = match query {

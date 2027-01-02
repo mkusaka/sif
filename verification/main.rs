@@ -19,11 +19,11 @@ macro_rules! verified_kernel {
     };
     ($(#[$attr:meta])* fn $name:ident generics [$($params:tt)*]
         ($($arg:ident: $ty:ty),*) -> [$out:ident: $ret:ty]
-        ghost [$($witness:ident: $witness_ty:ty),+] requires [$($pre:tt)*] ensures [$($post:tt)*] $body:block) => {
+        $(ghost [$($witness:ident: $witness_ty:ty),+])? requires [$($pre:tt)*] ensures [$($post:tt)*] $body:block) => {
         use vstd::prelude::*;
         vstd::prelude::verus! {
             $(#[$attr])*
-            pub(crate) fn $name<$($params)*>($($arg: $ty),*, $(Ghost($witness): Ghost<$witness_ty>),+) -> ($out: $ret)
+            pub(crate) fn $name<$($params)*>($($arg: $ty),* $(, $(Ghost($witness): Ghost<$witness_ty>),+)?) -> ($out: $ret)
                 requires $($pre)*
                 ensures $($post)*
             $body
@@ -231,17 +231,30 @@ macro_rules! pterm_sink {
 mod screen;
 #[path = "../crates/sif-tui/src/input_bodies.rs"]
 mod input;
+use input::{csi_end, digits, offset_reply, string_end};
+use terminal::modifier;
+#[path = "../crates/sif-tui/src/event_bodies.rs"]
+mod event;
 mod lemmas_ptext;
+mod lemmas_pglyph;
+#[path = "../crates/sif-util/src/glyph_bodies.rs"]
+mod glyph;
 
 #[path = "../crates/sif-util/src/kernel_bodies.rs"]
 mod text;
-use text::{continuation_bits, trimmed_len};
+use text as bodies;
+use text::{continuation_bits, slab_lengths, tab_width, trimmed_len};
 #[path = "../crates/sif-util/src/text_bodies.rs"]
 mod text_loops;
+use text_loops::{bitmap_contains, byte_offset, copy_byte_runes, count_runes, decode_scalar};
 #[path = "../crates/sif-algo/src/table_bodies.rs"]
 mod text_search;
+use text_search as runeindex;
+#[path = "../crates/sif-algo/src/class_bodies.rs"]
+mod class;
 #[path = "../crates/sif-algo/src/kernel_bodies.rs"]
 mod matching;
+use matching::{BONUS_BOUNDARY, MAX_BONUS};
 #[path = "../crates/sif-core/src/kernel_bodies.rs"]
 mod engine;
 mod kernels {

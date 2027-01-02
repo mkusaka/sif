@@ -23,7 +23,11 @@
 
 mod tables;
 
-use crate::kernels::{decode_scalar, width_prefix, width_run};
+use crate::kernels::{
+    byte_cluster, byte_width_limit, classify, decode_scalar, rune_width_limit, sum_cluster_widths,
+};
+#[cfg(test)]
+use crate::kernels::{cluster_start, rune_cluster_tail, width_run};
 
 /// The width assigned to East Asian Ambiguous characters. Set `Wide` for fzf's
 /// `--ambidouble`. Other widths and segmentation do not depend on this choice.
@@ -33,74 +37,6 @@ pub enum AmbiguousWidth {
     #[default]
     Narrow = 1,
     Wide = 2,
-}
-
-#[derive(Clone, Copy, Eq, PartialEq)]
-#[repr(u8)]
-enum Prop {
-    Any,
-    Prepend,
-    Cr,
-    Lf,
-    Control,
-    Extend,
-    RegionalIndicator,
-    SpacingMark,
-    L,
-    V,
-    T,
-    Lv,
-    Lvt,
-    Zwj,
-    ExtendedPictographic,
-}
-
-impl Prop {
-    const ALL: [Self; 15] = {
-        use Prop::*;
-        [
-            Any,
-            Prepend,
-            Cr,
-            Lf,
-            Control,
-            Extend,
-            RegionalIndicator,
-            SpacingMark,
-            L,
-            V,
-            T,
-            Lv,
-            Lvt,
-            Zwj,
-            ExtendedPictographic,
-        ]
-    };
-
-    fn for_char(c: char, ambiguous: AmbiguousWidth) -> (Self, i32) {
-        let cp = u32::from(c);
-        if cp < 128 {
-            return match c {
-                '\r' => (Self::Cr, 0),
-                '\n' => (Self::Lf, 0),
-                '\0'..='\x1f' | '\x7f' => (Self::Control, 0),
-                _ => (Self::Any, 1),
-            };
-        }
-        if (0xac00..=0xd7a3).contains(&cp) {
-            let prop = if (cp - 0xac00).is_multiple_of(28) {
-                Self::Lv
-            } else {
-                Self::Lvt
-            };
-            return (prop, 2);
-        }
-        let run = width_run(tables::RUNS, cp);
-        let packed = tables::RUNS[run] as u8 & 0x7f;
-        let width = packed & 7;
-        let width = if width == 5 { ambiguous as u8 } else { width };
-        (Self::ALL[usize::from(packed >> 3)], i32::from(width))
-    }
 }
 
 #[cfg(test)]
@@ -117,9 +53,34 @@ fn packed_width_run_boundaries() {
     assert_eq!(width_run(runs, 0x10ffff), runs.len() - 1);
 }
 
+#[cfg(test)]
+#[test]
+fn byte_and_scalar_clusters_pair_controls_and_indicators_and_keep_wide_marks() {
+    // GB3, GB12/13, the two wide dashes, and a chain of spacing marks.
+    let text = "\r\n🇦🇧🇨\u{2e3a}\u{2e3b}a\u{0903}\u{0903}\u{0903}";
+    let expected = [(2, 0), (2, 2), (1, 2), (1, 3), (1, 4), (4, 4)];
+    let runes: Vec<_> = text.chars().collect();
+    let mut rest = runes.as_slice();
+    let mut cluster = cluster_start(tables::RUNS, rest[0], 1);
+    for ((bytes, w), (len, width)) in
+        graphemes(text.as_bytes(), AmbiguousWidth::Narrow).zip(expected)
+    {
+        let (end, cells, next) = rune_cluster_tail(tables::RUNS, &rest[1..], cluster, 1);
+        assert_eq!((end + 1, cells), (len, width));
+        assert_eq!(str::from_utf8(bytes).unwrap().chars().count(), len);
+        assert_eq!(w, width);
+        cluster = next;
+        rest = &rest[end + 1..];
+    }
+    assert!(rest.is_empty());
+    assert_eq!(string_width(text, AmbiguousWidth::Narrow), 15);
+    assert_eq!(crate::util::string_width(text), 17);
+    assert_eq!(rune_width('·', AmbiguousWidth::Wide), 2);
+}
+
 /// Width of an isolated scalar, ignoring its grapheme context.
 pub fn rune_width(ch: char, ambiguous: AmbiguousWidth) -> i32 {
-    Prop::for_char(ch, ambiguous).1
+    classify(tables::RUNS, ch, ambiguous as i32).1
 }
 
 /// Decode one scalar, consuming exactly one byte on error (like Go's
@@ -129,122 +90,29 @@ pub fn decode(input: &[u8]) -> (char, usize) {
     decode_scalar(input)
 }
 
-#[derive(Clone, Copy)]
-enum State {
-    Any,
-    Cr,
-    ControlLf,
-    L,
-    LvV,
-    LvtT,
-    Prepend,
-    Pictographic,
-    PictographicZwj,
-    RiOdd,
-    RiEven,
-}
-
-impl State {
-    fn initial(prop: Prop) -> Self {
-        use State::*;
-        match prop {
-            Prop::Cr => Cr,
-            Prop::Control | Prop::Lf => ControlLf,
-            Prop::L => L,
-            Prop::Lv | Prop::V => LvV,
-            Prop::Lvt | Prop::T => LvtT,
-            Prop::Prepend => Prepend,
-            Prop::ExtendedPictographic => Pictographic,
-            Prop::RegionalIndicator => RiOdd,
-            _ => Any,
-        }
-    }
-
-    /// Returns the next state within this cluster; `None` is a boundary.
-    fn extend(self, prop: Prop) -> Option<Self> {
-        use State::*;
-        Some(match (self, prop) {
-            (Cr, Prop::Lf) => ControlLf, // GB3
-            (Cr | ControlLf, _) | (_, Prop::Cr | Prop::Lf | Prop::Control) => return None, // GB4/5
-            (L, Prop::L) => L,           // GB6
-            (L, Prop::V | Prop::Lv) | (LvV, Prop::V) => LvV, // GB6/7
-            (L, Prop::Lvt) | (LvV | LvtT, Prop::T) => LvtT, // GB6/7/8
-            (Pictographic, Prop::Extend) => Pictographic, // GB11
-            (Pictographic, Prop::Zwj) => PictographicZwj, // GB11
-            (_, Prop::Extend | Prop::Zwj | Prop::SpacingMark) => Any, // GB9/9a
-            (Prepend, p) => Self::initial(p), // GB9b
-            (PictographicZwj, Prop::ExtendedPictographic) => Pictographic, // GB11
-            (RiOdd, Prop::RegionalIndicator) => RiEven, // GB12/13
-            _ => return None,            // GB999
-        })
-    }
-}
-
-/// Shared cluster state for bytes and already-decoded scalars.
-pub(crate) struct Cluster {
-    first: Prop,
-    state: State,
-    pub(crate) width: i32,
-}
-
-impl Cluster {
-    pub(crate) fn new(ch: char, ambiguous: AmbiguousWidth) -> Self {
-        let (first, width) = Prop::for_char(ch, ambiguous);
-        Self {
-            first,
-            state: State::initial(first),
-            width,
-        }
-    }
-
-    /// Update this cluster, or replace it with the start of the next cluster.
-    /// Returns the completed cluster's width on a boundary.
-    pub(crate) fn push(&mut self, ch: char, ambiguous: AmbiguousWidth) -> Option<i32> {
-        let (prop, width) = Prop::for_char(ch, ambiguous);
-        let Some(state) = self.state.extend(prop) else {
-            let completed = self.width;
-            *self = Self {
-                first: prop,
-                state: State::initial(prop),
-                width,
-            };
-            return Some(completed);
-        };
-        self.state = state;
-        match self.first {
-            Prop::ExtendedPictographic => match ch {
-                '\u{fe0e}' => self.width = 1,
-                '\u{fe0f}' => self.width = 2,
-                _ => (),
-            },
-            Prop::RegionalIndicator | Prop::L => (),
-            _ => self.width += width,
-        }
-        None
-    }
+#[inline]
+pub(crate) fn scalar_width_limit(
+    input: &[char],
+    ambiguous: AmbiguousWidth,
+    prefix: i32,
+    tabstop: i32,
+    limit: i32,
+) -> (usize, i32, Option<i32>) {
+    rune_width_limit(
+        tables::RUNS,
+        input,
+        ambiguous as i32,
+        prefix,
+        tabstop,
+        limit,
+    )
 }
 
 /// Extract one grapheme cluster: `(cluster, rest, monospace_width)`. Call again
 /// with `rest` for the next cluster. Wrapping needs no word/line-break state:
 /// fzf wraps only at grapheme boundaries. Invalid bytes remain in the slices.
 pub fn step(input: &[u8], ambiguous: AmbiguousWidth) -> Option<(&[u8], &[u8], i32)> {
-    let (&first, rest) = input.split_first()?;
-    if first.is_ascii() && rest.first().is_none_or(u8::is_ascii) {
-        if first == b'\r' && rest.first() == Some(&b'\n') {
-            return Some((&input[..2], &input[2..], 0));
-        }
-        return Some((&input[..1], rest, i32::from(!first.is_ascii_control())));
-    }
-    let (ch, mut end) = decode(input);
-    let mut cluster = Cluster::new(ch, ambiguous);
-    while end < input.len() {
-        let (ch, len) = decode(&input[end..]);
-        if let Some(width) = cluster.push(ch, ambiguous) {
-            return Some((&input[..end], &input[end..], width));
-        }
-        end += len;
-    }
-    Some((input, &[], cluster.width))
+    (!input.is_empty()).then(|| byte_cluster(tables::RUNS, input, ambiguous as i32))
 }
 
 /// Iterate over raw grapheme slices and their uniseg widths.
@@ -261,22 +129,37 @@ pub fn graphemes(input: &[u8], ambiguous: AmbiguousWidth) -> impl Iterator<Item 
 /// occupies one column, including both bytes in a CRLF cluster.
 #[inline]
 pub fn truncate_bytes(input: &[u8], limit: i32, ambiguous: AmbiguousWidth) -> (&[u8], i32) {
-    let (end, width, _) = width_prefix(input, limit, (), |text, _, ()| {
-        let (cluster, rest, w) = step(text, ambiguous)?;
-        let width = w + cluster
-            .iter()
-            .filter(|&&b| matches!(b, b'\r' | b'\n'))
-            .count() as i32;
-        Some((rest, width, ()))
-    });
+    let (end, width, _) = width_limit::<false>(input, ambiguous, 0, 0, limit);
     (&input[..end], width)
+}
+
+#[inline]
+pub(crate) fn width_limit<const TABS: bool>(
+    input: &[u8],
+    ambiguous: AmbiguousWidth,
+    prefix: i32,
+    tabstop: i32,
+    limit: i32,
+) -> (usize, i32, Option<i32>) {
+    byte_width_limit::<TABS>(
+        tables::RUNS,
+        input,
+        ambiguous as i32,
+        prefix,
+        tabstop,
+        limit,
+    )
 }
 
 /// Raw uniseg width (CR, LF and tab take zero columns).
 pub fn string_width(input: impl AsRef<[u8]>, ambiguous: AmbiguousWidth) -> i32 {
-    let input = input.as_ref();
-    if input.is_ascii() {
-        return input.iter().filter(|b| !b.is_ascii_control()).count() as i32;
-    }
-    graphemes(input, ambiguous).map(|(_, width)| width).sum()
+    string_width_mode::<false>(input.as_ref(), ambiguous)
+}
+
+#[inline]
+pub(crate) fn string_width_mode<const NEWLINES: bool>(
+    input: &[u8],
+    ambiguous: AmbiguousWidth,
+) -> i32 {
+    sum_cluster_widths::<NEWLINES>(tables::RUNS, input, ambiguous as i32)
 }

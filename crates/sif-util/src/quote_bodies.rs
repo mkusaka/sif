@@ -267,10 +267,6 @@ mod tests {
         ] {
             assert_eq!(scan_posix_word(noncanonical), None);
         }
-        assert_eq!(
-            crate::util_unix::scan_posix_quoted_word("'猫'\\''犬'"),
-            Some("猫'犬".to_string())
-        );
     }
 
     #[test]

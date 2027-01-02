@@ -217,13 +217,7 @@ pub fn hex_to_color(rrggbb: &str) -> Color {
         rrggbb.len() >= 7,
         "expected an RGB color with six hex digits"
     );
-    let component = |i| {
-        rrggbb
-            .get(i..i + 2)
-            .and_then(|s| i32::from_str_radix(s, 16).ok())
-            .unwrap_or(0)
-    };
-    Color((1 << 24) + (component(1) << 16) + (component(3) << 8) + component(5))
+    Color(crate::kernels::parse_rgb(rrggbb.as_bytes()))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -501,177 +495,7 @@ pub trait Window {
     fn set_wrap_sign(&mut self, sign: String, width: i32);
 }
 
-/// User input and synthetic terminal events, in Go discriminant order.
-#[repr(u8)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum EventType {
-    Rune,
-
-    CtrlA,
-    CtrlB,
-    CtrlC,
-    CtrlD,
-    CtrlE,
-    CtrlF,
-    CtrlG,
-    CtrlH,
-    Tab,
-    CtrlJ,
-    CtrlK,
-    CtrlL,
-    Enter,
-    CtrlN,
-    CtrlO,
-    CtrlP,
-    CtrlQ,
-    CtrlR,
-    CtrlS,
-    CtrlT,
-    CtrlU,
-    CtrlV,
-    CtrlW,
-    CtrlX,
-    CtrlY,
-    CtrlZ,
-    Esc,
-    CtrlSpace,
-    // https://apple.stackexchange.com/questions/24261/how-do-i-send-c-that-is-control-slash-to-the-terminal
-    CtrlBackSlash,
-    CtrlRightBracket,
-    CtrlCaret,
-    CtrlSlash,
-    ShiftTab,
-    Backspace,
-    Delete,
-    PageUp,
-    PageDown,
-    Up,
-    Down,
-    Left,
-    Right,
-    Home,
-    End,
-    Insert,
-    ShiftUp,
-    ShiftDown,
-    ShiftLeft,
-    ShiftRight,
-    ShiftDelete,
-    ShiftHome,
-    ShiftEnd,
-    ShiftPageUp,
-    ShiftPageDown,
-    F1,
-    F2,
-    F3,
-    F4,
-    F5,
-    F6,
-    F7,
-    F8,
-    F9,
-    F10,
-    F11,
-    F12,
-    AltBackspace,
-    AltUp,
-    AltDown,
-    AltLeft,
-    AltRight,
-    AltDelete,
-    AltHome,
-    AltEnd,
-    AltPageUp,
-    AltPageDown,
-    AltShiftUp,
-    AltShiftDown,
-    AltShiftLeft,
-    AltShiftRight,
-    AltShiftDelete,
-    AltShiftHome,
-    AltShiftEnd,
-    AltShiftPageUp,
-    AltShiftPageDown,
-    CtrlUp,
-    CtrlDown,
-    CtrlLeft,
-    CtrlRight,
-    CtrlHome,
-    CtrlEnd,
-    CtrlBackspace,
-    CtrlDelete,
-    CtrlPageUp,
-    CtrlPageDown,
-    Alt,
-    CtrlAlt,
-    CtrlAltUp,
-    CtrlAltDown,
-    CtrlAltLeft,
-    CtrlAltRight,
-    CtrlAltHome,
-    CtrlAltEnd,
-    CtrlAltBackspace,
-    CtrlAltDelete,
-    CtrlAltPageUp,
-    CtrlAltPageDown,
-    CtrlShiftUp,
-    CtrlShiftDown,
-    CtrlShiftLeft,
-    CtrlShiftRight,
-    CtrlShiftHome,
-    CtrlShiftEnd,
-    CtrlShiftDelete,
-    CtrlShiftPageUp,
-    CtrlShiftPageDown,
-    CtrlAltShiftUp,
-    CtrlAltShiftDown,
-    CtrlAltShiftLeft,
-    CtrlAltShiftRight,
-    CtrlAltShiftHome,
-    CtrlAltShiftEnd,
-    CtrlAltShiftDelete,
-    CtrlAltShiftPageUp,
-    CtrlAltShiftPageDown,
-    Mouse,
-    DoubleClick,
-    LeftClick,
-    RightClick,
-    SLeftClick,
-    SRightClick,
-    ScrollUp,
-    ScrollDown,
-    SScrollUp,
-    SScrollDown,
-    PreviewScrollUp,
-    PreviewScrollDown,
-    Preview2ScrollUp,
-    Preview2ScrollDown,
-    // Synthetic / non-user events. Everything from Invalid onward is
-    // either internally generated or a state-change notification, not
-    // direct user input. Use `>= Invalid` to gate activity tracking.
-    // BracketedPasteBegin/End sit here too: they enclose user input
-    // (which arrives as Rune events) and should not appear in FZF_KEY.
-    Invalid,
-    Fatal,
-    BracketedPasteBegin,
-    BracketedPasteEnd,
-    Resize,
-    Change,
-    BackwardEOF,
-    Start,
-    Load,
-    Focus,
-    One,
-    Zero,
-    Result,
-    Jump,
-    JumpCancel,
-    ClickHeader,
-    ClickFooter,
-    Multi,
-    Every,
-    ResultFinal,
-}
+pub use crate::kernels::EventType;
 impl EventType {
     pub const fn as_event(self) -> Event {
         Event {
@@ -1429,7 +1253,7 @@ fn wrap_line_internal(
         count += 1;
     };
     let mut max_width = initial_max;
-    let cont_max = (initial_max - wrap_sign_width).max(1);
+    let cont_max = crate::kernels::continuation_columns(initial_max, wrap_sign_width);
     let mut width = 0;
     for (cluster, mut w) in graphemes(input, ambiguous) {
         match cluster {
@@ -1437,11 +1261,11 @@ fn wrap_line_internal(
             b"\r" => w = 1,
             _ => {}
         }
-        if prefix + width + w > max_width {
-            flush(&mut line, width);
-            prefix = 0;
-            width = 0;
-            max_width = cont_max;
+        let completed;
+        (prefix, width, max_width, completed) =
+            crate::kernels::wrap_push(prefix, width, max_width, w, cont_max);
+        if let Some(previous) = completed {
+            flush(&mut line, previous);
         }
         if render {
             if cluster == b"\t" {
@@ -1450,7 +1274,6 @@ fn wrap_line_internal(
                 line.extend_from_slice(cluster);
             }
         }
-        width += w;
     }
     flush(&mut line, width);
     (lines, count)
