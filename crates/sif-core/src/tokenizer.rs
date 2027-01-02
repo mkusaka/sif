@@ -6,7 +6,10 @@ use std::sync::Arc;
 use regex::bytes::Regex;
 use sif_util::chars::{Chars, runes_to_chars, to_chars};
 
-use crate::kernels::{FieldOffsets, FieldOutput, split_awk, split_offsets};
+use crate::kernels::{
+    FieldBytes, FieldOffsets, FieldOutput, FieldRange, append_tokens, append_transformed,
+    field_parts, split_awk, split_offsets,
+};
 
 /// One-based, inclusive field bounds; zero denotes an open bound.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -245,37 +248,35 @@ pub fn strip_last_delimiter<'a>(text: &'a [u8], delimiter: &Delimiter) -> &'a [u
 
 pub fn join_tokens(tokens: &[Token]) -> Vec<u8> {
     let mut out = Vec::new();
-    for token in tokens {
-        out.extend_from_slice(&token.text.to_bytes());
-    }
+    append_tokens(&mut out, tokens);
     out
+}
+
+impl FieldBytes for Token {
+    #[inline]
+    fn append_bytes(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.text.to_bytes());
+    }
+}
+
+impl FieldRange for Range {
+    #[inline]
+    fn bounds(&self) -> (i64, i64) {
+        (self.begin, self.end)
+    }
 }
 
 /// Append the text of `join_tokens(&transform(tokens, ranges))` without
 /// building the intermediate fields.
 pub fn append_fields(out: &mut Vec<u8>, tokens: &[Token], ranges: &[Range]) {
-    let n = tokens.len() as i64;
-    for range in ranges {
-        let (begin, end, _) = crate::kernels::field_bounds(range.begin, range.end, n);
-        if begin < end {
-            for token in &tokens[begin as usize..end as usize] {
-                out.extend_from_slice(&token.text.to_bytes());
-            }
-        }
-    }
+    append_transformed(out, tokens, ranges);
 }
 
 pub fn transform(tokens: &[Token], with_nth: &[Range]) -> Vec<Token> {
-    let n = tokens.len() as i64;
     with_nth
         .iter()
         .map(|r| {
-            let (begin, end, prefix_index) = crate::kernels::field_bounds(r.begin, r.end, n);
-            let parts = if begin < end {
-                &tokens[begin as usize..end as usize]
-            } else {
-                &[]
-            };
+            let (parts, prefix_index) = field_parts(tokens, r.begin, r.end);
             let text = match parts {
                 [part] if !r.is_full() => Arc::clone(&part.text),
                 _ => Arc::new(to_chars(join_tokens(parts))),

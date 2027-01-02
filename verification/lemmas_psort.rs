@@ -9,11 +9,11 @@ macro_rules! order_ghost {
 
 macro_rules! order_trait {
     (trait $name:ident $(<$type_arg:ident>)? { spec [$($spec:tt)*] $(fn $method:ident($($args:tt)*) -> [$out:ident: $ret:ty]
-        ensures [$($post:tt)*];)* }) => {
+        $(requires [$($pre:tt)*])? ensures [$($post:tt)*];)* }) => {
         vstd::prelude::verus! {
             pub(crate) trait $name $(<$type_arg>)? {
                 $($spec)*
-                $(fn $method($($args)*) -> ($out: $ret) ensures $($post)*;)*
+                $(fn $method($($args)*) -> ($out: $ret) $(requires $($pre)*)? ensures $($post)*;)*
             }
         }
     };

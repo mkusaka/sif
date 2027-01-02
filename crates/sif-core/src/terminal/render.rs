@@ -13,9 +13,10 @@ use sif_util::slab::Slab;
 use sif_util::util::{
     constrain, runes_width_with, string_width_with, strings_width_with, truncate_with,
 };
-use sif_util::width::{AmbiguousWidth, graphemes};
+use sif_util::width::{AmbiguousWidth, graphemes, truncate_bytes};
 
 use crate::ansi::{Url, extract_color};
+use crate::kernels::{query_yank, trim_ascii_left, trim_drain, trim_right_prefix};
 use crate::options::{InfoStyle, LayoutType, Options};
 use crate::pattern::Pattern;
 use crate::result::{ColorOffset, Offset, color_offsets};
@@ -65,7 +66,7 @@ impl TextMetrics {
     pub fn trim_right_from(self, runes: &[char], prefix_width: i32, width: i32) -> (&[char], bool) {
         let (_, overflow) =
             runes_width_with(runes, prefix_width, self.tabstop, width, self.ambiguous);
-        overflow.map_or((runes, false), |index| (&runes[..index], true))
+        trim_right_prefix(runes, overflow)
     }
 
     pub fn display_width_with_limit(self, runes: &[char], prefix_width: i32, limit: i32) -> i32 {
@@ -89,7 +90,7 @@ impl TextMetrics {
         encoded.clear();
         encoded.extend(runes);
         if encoded.bytes().all(|b| (b' '..=b'~').contains(&b)) {
-            let trimmed = runes.len().saturating_sub(limit.max(0) as usize);
+            let trimmed = trim_ascii_left(runes.len(), width, ellipsis_width);
             return (&runes[trimmed..], trimmed);
         }
         queue.clear();
@@ -98,16 +99,6 @@ impl TextMetrics {
         let mut queued_width = 0;
         let mut pending = 0;
         let mut trimmed = 0;
-        let process =
-            |queue: &mut VecDeque<(usize, i32)>, adjusted: &mut i32, trimmed: &mut usize| {
-                while *adjusted > limit {
-                    let Some((len, width)) = queue.pop_front() else {
-                        break;
-                    };
-                    *adjusted -= width;
-                    *trimmed += len;
-                }
-            };
         // Removing a cell before the next tab can increase the tab's width.
         // Hold up to one tab stop before committing the segment widths.
         for (cluster, width) in graphemes(encoded.as_bytes(), self.ambiguous) {
@@ -129,12 +120,12 @@ impl TextMetrics {
                     }
                     queue.back_mut().unwrap().1 = self.tabstop;
                 }
-                process(queue, &mut adjusted, &mut trimmed);
+                (adjusted, trimmed) = trim_drain(queue, adjusted, trimmed, limit);
                 pending = queue.len();
                 queued_width = 0;
             }
         }
-        process(queue, &mut adjusted, &mut trimmed);
+        let (_, trimmed) = trim_drain(queue, adjusted, trimmed, limit);
         (&runes[trimmed..], trimmed)
     }
 
@@ -1136,16 +1127,10 @@ impl PartBuffers {
             part.prefix = if index == 2 { left_width } else { 0 };
             part.clipped = false;
             self.ellipsis.clear();
-            let mut ellipsis_width = 0;
-            for (cluster, width) in graphemes(deco.ellipsis.as_bytes(), metrics.ambiguous) {
-                let width = cell_width(cluster, width);
-                if ellipsis_width + width > max_width {
-                    break;
-                }
-                ellipsis_width += width;
-                self.ellipsis
-                    .extend(std::str::from_utf8(cluster).unwrap().chars());
-            }
+            let (ellipsis, ellipsis_width) =
+                truncate_bytes(deco.ellipsis.as_bytes(), max_width, metrics.ambiguous);
+            self.ellipsis
+                .extend(std::str::from_utf8(ellipsis).expect("grapheme boundary").chars());
             // Frozen parts leave room for the middle ellipsis.
             let adjusted_width = max_width - if index < 2 { ellipsis_width } else { 0 };
             let mut width = metrics.display_width_with_limit(runes, part.prefix, adjusted_width);
@@ -1198,11 +1183,8 @@ impl PartBuffers {
                     } else {
                         part.trimmed.extend(&runes[diff..]);
                     }
-                    let ellipsis_len = self.ellipsis.len();
-                    part.trimmed.resize(kept + ellipsis_len, '\0');
-                    part.trimmed.copy_within(..kept, ellipsis_len);
-                    part.trimmed[..ellipsis_len].copy_from_slice(&self.ellipsis);
-                    part.shift += diff as i32 - ellipsis_len as i32;
+                    query_yank(&mut part.trimmed, &self.ellipsis, 0);
+                    part.shift += diff as i32 - self.ellipsis.len() as i32;
                 }
                 width = metrics.display_width_with_limit(&part.trimmed, 0, max_width);
             }

@@ -10,7 +10,8 @@ use std::ops::Range;
 use std::sync::{Arc, LazyLock};
 
 use crate::kernels::{
-    PreviewComponents, preview_bar, preview_expression, preview_expression_result, preview_offset,
+    PreviewComponents, PreviewHeights, PreviewWidths, preview_bar, preview_expression,
+    preview_expression_result, preview_header, preview_offset, preview_page, preview_wrap_rows,
 };
 use regex::bytes::Regex;
 use sif_tui::{
@@ -431,6 +432,29 @@ impl PreviewScroll {
     }
 }
 
+struct MeasuredPreviewLines<'a> {
+    measure: PreviewMeasure<'a>,
+    lines: &'a [Arc<[u8]>],
+}
+
+impl PreviewHeights for MeasuredPreviewLines<'_> {
+    #[inline]
+    fn line_height(&mut self, index: usize) -> i32 {
+        self.measure.preview_line_height(&self.lines[index]).0
+    }
+}
+
+struct PreviewClusters<I>(I);
+
+impl<'a, I: Iterator<Item = (&'a [u8], i32)>> PreviewWidths for PreviewClusters<I> {
+    #[inline]
+    fn next_width(&mut self) -> Option<i32> {
+        self.0
+            .next()
+            .map(|(cluster, width)| if cluster == b"\r" { 1 } else { width })
+    }
+}
+
 impl PreviewMeasure<'_> {
     pub fn preview_header_size(self, lines: &[Arc<[u8]>]) -> (i32, i32) {
         let Some((_, height)) = self.geometry else {
@@ -440,13 +464,9 @@ impl PreviewMeasure<'_> {
         if n == 0 || n as usize >= lines.len() {
             return (0, 0);
         }
-        let mut rows = 0;
-        for line in &lines[..n as usize] {
-            rows += self.preview_line_height(line).0;
-            if rows >= height {
-                return (0, 0);
-            }
-        }
+        let Some(rows) = preview_header(&mut MeasuredPreviewLines { measure: self, lines }, n, height) else {
+            return (0, 0);
+        };
         if contains_image(&lines[..n as usize]) {
             (0, 0)
         } else {
@@ -486,27 +506,18 @@ impl PreviewMeasure<'_> {
         scroll: PreviewScroll,
         start: i32,
         direction: i32,
-        mut rows: i32,
+        rows: i32,
         cycle: bool,
     ) -> i32 {
-        let mut i = start - scroll.header_lines;
-        let mut count = 0;
-        while count < scroll.body_lines {
-            if i < 0 || i >= scroll.body_lines {
-                if !cycle {
-                    break;
-                }
-                i = (i + scroll.body_lines) % scroll.body_lines;
-            }
-            let (height, _) = self.preview_line_height(&lines[(i + scroll.header_lines) as usize]);
-            if height > rows {
-                break;
-            }
-            rows -= height;
-            count += 1;
-            i += direction;
-        }
-        count.max(1)
+        preview_page(
+            &mut MeasuredPreviewLines { measure: self, lines },
+            scroll.header_lines,
+            scroll.body_lines,
+            start,
+            direction,
+            rows,
+            cycle,
+        )
     }
 
     pub fn preview_line_height(self, line: &[u8]) -> (i32, bool) {
@@ -533,18 +544,13 @@ impl PreviewMeasure<'_> {
             };
             // Count with the same ambiguous character width as word wrapping
             // and tab expansion. A clipped wide glyph can leave a column unused.
-            let mut max = max_width;
-            let mut width = prefix_width;
-            total += 1;
-            for (cluster, w) in graphemes(&text, metrics.ambiguous) {
-                let w = if cluster == b"\r" { 1 } else { w };
-                if width + w > max {
-                    total += 1;
-                    width = 0;
-                    max = (max_width - self.wrap_sign_width).max(1);
-                }
-                width += w;
-            }
+            total = preview_wrap_rows(
+                &mut PreviewClusters(graphemes(&text, metrics.ambiguous)),
+                total,
+                prefix_width,
+                max_width,
+                self.wrap_sign_width,
+            );
             prefix_width = self.wrap_sign_width;
         }
         (total, false)

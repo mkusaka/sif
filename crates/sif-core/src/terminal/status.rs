@@ -6,6 +6,7 @@ use std::fmt::Write as _;
 use std::sync::{MutexGuard, TryLockError};
 use std::time::Duration;
 
+use crate::kernels::write_json_string;
 use crate::pattern::Pattern;
 use crate::server::GetParams;
 use crate::{Item, ItemRef, Range};
@@ -123,26 +124,6 @@ impl Terminal {
         drop(state);
         status_json(&status)
     }
-}
-
-fn write_json_string(out: &mut String, text: &str) {
-    out.push('"');
-    for ch in text.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\x08' => out.push_str("\\b"),
-            '\x0c' => out.push_str("\\f"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\0'..='\x1f' | '<' | '>' | '&' | '\u{2028}' | '\u{2029}' => {
-                write!(out, "\\u{:04x}", ch as u32).unwrap();
-            }
-            _ => out.push(ch),
-        }
-    }
-    out.push('"');
 }
 
 fn write_item(out: &mut String, item: &StatusItem) {

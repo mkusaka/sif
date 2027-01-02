@@ -944,11 +944,15 @@ impl<'a> EventLoop<'a> {
             let mut event = EventType::JumpCancel;
             if self.event.event_type == EventType::Rune
                 && let Some(index) = self.locked.binding.jump_labels.find(self.event.char)
-                && (index as i32) < self.locked.max_items()
-                && index < self.locked.list.merger.len()
+                && let Some(target) = crate::kernels::list_jump(
+                    index,
+                    self.locked.list.offset,
+                    self.locked.list.merger.len() as i32,
+                    self.locked.max_items(),
+                )
             {
                 event = EventType::Jump;
-                self.locked.list.cy = index as i32 + self.locked.list.offset;
+                self.locked.list.cy = target;
                 if self.locked.binding.jumping == JumpMode::AcceptEnabled {
                     self.req(&[Req::Close]);
                 }

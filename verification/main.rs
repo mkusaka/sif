@@ -188,6 +188,7 @@ mod lemmas_pv1;
 #[path = "../crates/sif-algo/src/scan_bodies.rs"]
 mod scans;
 mod lemmas_pterm;
+mod lemmas_pview;
 
 macro_rules! pterm_snapshot {
     ($name:ident, $ty:ty, $($spec:tt)*) => {
@@ -200,10 +201,11 @@ macro_rules! pterm_specs {
 }
 
 macro_rules! pterm_measure {
-    (trait $trait:ident { fn $name:ident(&mut $self:ident, $($arg:ident: $ty:ty),*)
+    (trait $trait:ident { $(view [$($view:tt)*])? fn $name:ident(&mut $self:ident, $($arg:ident: $ty:ty),*)
         -> [$out:ident: $ret:ty] requires [$($pre:tt)*] ensures [$($post:tt)*]; }) => {
         vstd::prelude::verus! {
             pub(crate) trait $trait {
+                $($($view)*)?
                 fn $name(&mut $self, $($arg: $ty),*) -> ($out: $ret)
                     requires $($pre)*
                     ensures $($post)*;
@@ -227,6 +229,8 @@ macro_rules! pterm_sink {
     };
 }
 
+#[path = "../crates/sif-core/src/view_bodies.rs"]
+mod view;
 #[path = "../crates/sif-core/src/screen_bodies.rs"]
 mod screen;
 #[path = "../crates/sif-tui/src/input_bodies.rs"]
@@ -245,6 +249,7 @@ mod matching;
 #[path = "../crates/sif-core/src/kernel_bodies.rs"]
 mod engine;
 mod kernels {
+    pub(crate) use crate::screen::{OscTerminator, ansi_escape, sgr_number};
     pub(crate) use crate::engine::list_viewport;
     pub(crate) use crate::terminal::mouse_sub;
 }

@@ -50,7 +50,7 @@ macro_rules! pterm_specs {
 }
 
 macro_rules! pterm_measure {
-    (trait $trait:ident { fn $name:ident(&mut $self:ident, $($arg:ident: $ty:ty),*)
+    (trait $trait:ident { $(view [$($view:tt)*])? fn $name:ident(&mut $self:ident, $($arg:ident: $ty:ty),*)
         -> [$out:ident: $ret:ty] requires [$($pre:tt)*] ensures [$($post:tt)*]; }) => {
         pub(crate) trait $trait {
             fn $name(&mut $self, $($arg: $ty),*) -> $ret;
@@ -90,7 +90,7 @@ pub(crate) use bodies::*;
 
 macro_rules! order_trait {
     (trait $name:ident $(<$type_arg:ident>)? { spec [$($spec:tt)*] $(fn $method:ident($($args:tt)*) -> [$out:ident: $ret:ty]
-        ensures [$($post:tt)*];)* }) => {
+        $(requires [$($pre:tt)*])? ensures [$($post:tt)*];)* }) => {
         pub(crate) trait $name $(<$type_arg>)? { $(fn $method($($args)*) -> $ret;)* }
     };
 }
@@ -115,6 +115,10 @@ pub(crate) use order::*;
 pub use order::{CHUNK_SIZE, Criterion};
 #[path = "order_bodies.rs"]
 mod order;
+
+#[path = "view_bodies.rs"]
+mod view;
+pub(crate) use view::*;
 
 #[cfg(test)]
 mod order_tests;

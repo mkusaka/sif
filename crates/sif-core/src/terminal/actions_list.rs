@@ -10,6 +10,7 @@ use super::Req;
 use super::event_loop::EventLoop;
 use super::layout::WindowId;
 use super::list::OwnedItemRef;
+use crate::kernels::{list_move, list_page_steps, list_position};
 
 impl EventLoop<'_> {
     pub fn do_list_action(&mut self, action: &Action) -> bool {
@@ -167,15 +168,10 @@ impl EventLoop<'_> {
                         .map(|index| index as i32),
                     Last => Some(total - 1),
                     Position => {
-                        let Ok(mut n) = action.a.parse::<i64>() else {
+                        let Ok(n) = action.a.parse::<i64>() else {
                             return true;
                         };
-                        if n > 0 {
-                            n -= 1;
-                        } else if n < 0 {
-                            n += i64::from(total);
-                        }
-                        Some(n.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32)
+                        Some(list_position(n, total))
                     }
                     _ => Some(0),
                 };
@@ -314,10 +310,10 @@ impl EventLoop<'_> {
 
     fn move_page(&mut self, direction: i32, half: bool) {
         let max = self.locked.max_items();
-        let steps = (if half { max / 2 } else { max - 1 }).max(1);
+        let steps = list_page_steps(max, half);
         if !self.locked.decorations.can_span_multi_lines() {
-            let cy = self.locked.list.cy;
-            self.locked.vset(cy + direction * steps);
+            let list = &mut self.locked.list;
+            list.cy = list_move(list.cy, steps, list.merger.len() as i32, direction < 0, false).0;
         } else {
             self.locked.constrain();
             let measure = self.locked.line_measure();
