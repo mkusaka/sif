@@ -47,7 +47,7 @@ jobs:
           - { name: width, crate: sif-util, glob: 'width.rs' }
           - { name: utilities, crate: sif-util, glob: '{util,lowercase}.rs' }
           - { name: unix, crate: sif-util, glob: 'util_unix.rs' }
-          - { name: state, crate: sif-util, glob: '{atexit,concurrent_set,eventbox,slab}.rs' }
+          - { name: state, crate: sif-util, glob: '{atexit,concurrent_set,eventbox,slab}.rs', features: profiling }
           - { name: fields, crate: sif-core, glob: 'crates/sif-core/src/{tokenizer,ansi}.rs' }
           - { name: engine, crate: sif-core, glob: 'crates/sif-core/src/{cache,merger,result}.rs' }
           - { name: placeholder, crate: sif-core, glob: 'crates/sif-core/src/terminal/placeholder.rs' }
@@ -70,10 +70,14 @@ jobs:
       - run: rustup toolchain install 1.101.0 --profile minimal
       - run: cargo +1.101.0 install -j2 --locked cargo-mutants --version 27.1.0
       # Exit code 3 means that some mutants only timed out: the tests noticed them.
-      - run: cargo +1.101.0 mutants -j2 -p "$CRATE" -f "$MODULE_GLOB" --shard "$SHARD/8" || [ $? -eq 3 ]
+      - run: |
+          features=()
+          if [[ -n "$MODULE_FEATURES" ]]; then features=(--features "$MODULE_FEATURES"); fi
+          cargo +1.101.0 mutants -j2 -p "$CRATE" -f "$MODULE_GLOB" --shard "$SHARD/8" "${features[@]}" || [ $? -eq 3 ]
         env:
           CRATE: ${{ matrix.module.crate }}
           MODULE_GLOB: ${{ matrix.module.glob }}
+          MODULE_FEATURES: ${{ matrix.module.features }}
           SHARD: ${{ matrix.shard }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()

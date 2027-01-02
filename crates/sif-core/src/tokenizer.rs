@@ -271,7 +271,11 @@ pub fn transform(tokens: &[Token], with_nth: &[Range]) -> Vec<Token> {
             };
             let begin = start.max(1) - 1;
             let end = end.min(n);
-            let parts = tokens.get(begin as usize..end as usize).unwrap_or(&[]);
+            let parts = if begin < end {
+                &tokens[begin as usize..end as usize]
+            } else {
+                &[]
+            };
             let text = match parts {
                 [part] if !r.is_full() => Arc::clone(&part.text),
                 _ => Arc::new(to_chars(join_tokens(parts))),

@@ -39,6 +39,8 @@ exclude_re = [
     "chars\\.rs:\\d+:(?:27|35): replace \\| with \\^ in Chars::trim_length",
     # Zero never reaches ordinal: the open ends are handled separately.
     "tokenizer\\.rs:\\d+:28: replace < with <= in transform",
+    # At equality both branches return an empty slice; begin is nonnegative and end <= n.
+    "tokenizer\\.rs:\\d+:34: replace < with <= in transform",
     # Reserve hints only; Vec grows as needed without changing the command or its arguments.
     "util_unix\\.rs:\\d+:54: replace \\+ with \\* in Executor::quote_entry_bytes",
     "util_unix\\.rs:\\d+:59: replace \\+ with \\* in Executor::r#become",
