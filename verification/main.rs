@@ -1,3 +1,5 @@
+#![feature(allocator_ext)]
+
 // The executable block is substituted unchanged by both macro definitions.
 macro_rules! verified_kernel {
     ($(#[$attr:meta])* fn $name:ident($($arg:ident: $ty:ty),*) -> [$out:ident: $ret:ty]
@@ -177,6 +179,8 @@ mod lemmas_pv2;
 #[path = "../crates/sif-algo/src/v2_bodies.rs"]
 mod v2;
 mod lemmas_core;
+#[macro_use]
+mod lemmas_psort;
 mod lemmas_util;
 #[macro_use]
 mod lemmas_pv1;
@@ -244,6 +248,8 @@ mod kernels {
     pub(crate) use crate::engine::list_viewport;
     pub(crate) use crate::terminal::mouse_sub;
 }
+#[path = "../crates/sif-core/src/order_bodies.rs"]
+mod order;
 #[path = "../crates/sif-tui/src/kernel_bodies.rs"]
 mod terminal;
 

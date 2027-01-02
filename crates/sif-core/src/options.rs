@@ -48,16 +48,7 @@ pub enum Case {
     Respect,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum Criterion {
-    #[default]
-    Score,
-    Chunk,
-    Length,
-    Begin,
-    End,
-    Pathname,
-}
+pub use crate::kernels::Criterion;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum WindowPosition {

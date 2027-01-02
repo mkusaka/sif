@@ -134,7 +134,7 @@ impl Scanner {
         }
         pattern.cache.prune();
         let total = chunks.len();
-        let n = self.partitions.min(total);
+        let n = crate::kernels::scanner_workers(self.partitions, total);
         self.workers
             .resize_with(n.max(self.workers.len()), || Worker {
                 slab: make_slab(SLAB16_SIZE, SLAB32_SIZE),
@@ -151,10 +151,10 @@ impl Scanner {
             let span = sif_util::trace::span("scan_worker");
             while !cancelled() {
                 let i = next.fetch_add(1, Relaxed);
-                let Some(chunk) = chunks.get(i) else {
+                let Some((chunk, index)) = crate::kernels::scan_ticket(chunks, i) else {
                     break;
                 };
-                pattern.match_chunk(chunk, i as u32, &mut worker.slab, &mut results, &cancelled);
+                pattern.match_chunk(chunk, index, &mut worker.slab, &mut results, &cancelled);
                 let done = count.fetch_add(1, Relaxed) + 1;
                 if done < total && !cancelled() {
                     progress(started, done, total);

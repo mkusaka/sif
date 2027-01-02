@@ -9,6 +9,7 @@ macro_rules! verified_kernel {
     };
     ($(#[$attr:meta])* fn $name:ident $(<const $n:ident: $nt:ty>)?
         ($($arg:ident: $ty:ty),*) -> [$out:ident: $ret:ty]
+        $(ghost [$($ghost:ident: $ghost_ty:ty),+])?
         $(by $method:ident)? requires [$($pre:tt)*] ensures [$($post:tt)*] $body:block) => {
         $(#[$attr])*
         pub(crate) fn $name $(<const $n: $nt>)? ($($arg: $ty),*) -> $ret $body
@@ -71,9 +72,51 @@ macro_rules! pterm_sink {
 mod screen;
 pub(crate) use screen::*;
 
+macro_rules! order_uses {
+    ($($name:ident),+) => { use crate::kernels::{$($name),+}; };
+}
+
+macro_rules! order_imports {
+    ($($tt:tt)*) => {};
+}
+
+macro_rules! order_ghost {
+    (let $($decl:tt)*) => {};
+}
+
 #[path = "kernel_bodies.rs"]
 mod bodies;
 pub(crate) use bodies::*;
 
+macro_rules! order_trait {
+    (trait $name:ident $(<$type_arg:ident>)? { spec [$($spec:tt)*] $(fn $method:ident($($args:tt)*) -> [$out:ident: $ret:ty]
+        ensures [$($post:tt)*];)* }) => {
+        pub(crate) trait $name $(<$type_arg>)? { $(fn $method($($args)*) -> $ret;)* }
+    };
+}
+
+macro_rules! order_generic {
+    ($(#[$attr:meta])* fn $name:ident<$($tyvar:ident),+ $(; $($gvar:ident),+)?>($($arg:ident: $ty:ty),*) -> [$out:ident: $ret:ty]
+        $(ghost [$($ghost:ident: $gty:ty),+])? requires [$($pre:tt)*] ensures [$($post:tt)*] $body:block) => {
+        $(#[$attr])*
+        pub(crate) fn $name<$($tyvar),+>($($arg: $ty),*) -> $ret $body
+    };
+}
+
+macro_rules! order_call {
+    ($name:ident($($arg:expr),*), $($ghost:expr),+) => { $name($($arg),*) };
+}
+
+macro_rules! order_structs {
+    ($($item:item)*) => { $($item)* };
+}
+
+pub(crate) use order::*;
+pub use order::{CHUNK_SIZE, Criterion};
+#[path = "order_bodies.rs"]
+mod order;
+
+#[cfg(test)]
+mod order_tests;
 #[cfg(test)]
 mod tests;

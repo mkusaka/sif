@@ -4,10 +4,34 @@ Run `verus --crate-type lib verification/main.rs` from the repository root with
 Verus `0.2026.12.27.fb52791` and its Rust toolchain (`1.100.1`). The verification
 workflow pins and checks the release archive. See [testing](../docs/testing.md).
 
-The executable blocks in `crates/sif-{algo,core,tui,util}/src/kernel_bodies.rs`
-are compiled by Cargo and read directly by Verus. The ordinary Rust macros
-strip contracts, ghost arguments, loop invariants, and proof blocks. There is
-no Verus build dependency on these crates.
+The executable blocks in `crates/*/src/*_bodies.rs` and
+`crates/sif-core/src/ranked_item.rs` are compiled by Cargo and read directly by
+Verus. The ordinary Rust macros strip contracts, ghost arguments, loop
+invariants, and proof blocks. There is no Verus build dependency on these
+crates. `lemmas_*.rs` hold specifications and lemmas, never a second
+implementation.
+
+Write a proof the way you would write a test: move the real loop into a shared
+body, state the property its caller relies on, and check that breaking the body
+makes Verus fail. Each area has its contracts, the conditions on callers that
+Verus does not check, and what is still unproved:
+
+| Area | Covers |
+| --- | --- |
+| [V2 matcher](matrix.md) | scope, matrix fill, traceback, one- and two-rune paths |
+| [V1, exact and aligned matching](scans.md) | subsequence scans, scoring, substring, prefix, suffix, equality |
+| [Ordering](ordering.md) | radix sort, merging, snapshots, chunk scan, prefilter, rank points |
+| [Text](text.md) | UTF-8, whitespace, wrapping, width prefixes, versions, Unicode tables |
+| [Terminal](terminal.md) | scrolling, layout, tokens, ANSI, colors, input framing |
+
+No contract is assumed for code in this repository. Five standard library
+functions without a vstd contract are specified with `assume_specification`:
+`slice::as_chunks`, `char::from_u32`, `slice::to_vec`, `String::with_capacity`
+and `vec::IntoIter::as_slice`. Callbacks (byte search, heap, character access)
+are interface requirements that the adapters must meet; they are reviewed and
+tested, not proved.
+
+## Scalar kernels
 
 | Kernel | Checked by Verus |
 | --- | --- |
@@ -36,99 +60,14 @@ no Verus build dependency on these crates.
 | `list_viewport` | The initial offset clamp retains the offset when possible, keeps a nonempty list's cursor in the viewport, and never skips past the last full page. A list fitting in the viewport starts at zero. |
 | `list_scrollbar` | For a track and lines per item up to 65536 and any list length and offset: no arithmetic overflows, there is no bar if everything fits, and otherwise the bar has at least one row and ends within the track. |
 
-### Call-site conditions (reviewed, not proved by Verus)
+Their arithmetic conditions are discharged where the loops above call them.
+Callers outside Verus must still provide: a positive tabstop and representable
+width sums (`tab_width`); a nonzero pattern width (`repeat_division`); a
+representable window origin plus extent (`window_contains`, `clear_columns`);
+and text endpoints within the text (`trim_right_end`, `shared_trim_end`).
 
-- **Scoring:** `Scheme::new` builds the private bonus tables using values from
-  `0` through `MAX_BONUS` (10), including the first-hit bonus in the ASCII
-  single-rune path. For a one-based pattern prefix `k`, the bound is
-  `10 + 26*k` and the consecutive count is at most `k`. The V2 guard excludes
-  `k > 1000`, and the first-row calls start their left score at zero. The
-  two-rune path carries the previous column's first-row cell and bonus; the
-  general row fill starts the left score at zero and reads diagonals from a
-  written region (the first match columns strictly increase). An extended run
-  of `n` in column `j` reads `bonuses[j + 1 - n]`: its diagonal run ends at
-  `j - 1`, so `n <= j + 1`. That element and the two-rune path's saved bonus
-  are the bounded values modeled by the ghost `first_bonus`. The `gap` calls
-  therefore have nonnegative input; `calculate_score` calls it with zero.
-- **Offsets:** V1's forward iterator yields indices below `n`, so its recorded
-  endpoint is at most `n`; the reverse iterator yields starts below that
-  endpoint. Pattern indices come from `0..m`. The exact scan guards `i < n`
-  and resets or exits on reaching `p == m`. For the flat V2 matrix, the offset
-  contract requires a representable allocation length and read coordinates
-  with `row < m` and `f0 <= col <= last`. Those coordinates are an obligation
-  of `backtrace`, not a proved property of it. For a successfully allocated
-  matrix of the intended dimensions, `row * width` is bounded by the `i16`
-  slice's size and adding the text column fits `usize`. The initial `width * m`
-  allocation arithmetic itself is not proved. The two-rune backtrace uses
-  separate row slices, not `matrix_index`.
-- **Chars:** The leading and trailing whitespace scans only count within the
-  text and do not overlap if any non-space exists. `trim_right_end` needs the
-  caller's requested minimum to be at most the text length (the filter caller
-  derives it from ANSI endpoints in that text). Arena slicing checks range
-  order and bounds; `shared_trim_end` needs that order and a requested length
-  within the existing view, which `slice_right` checks for shared ASCII.
-- **Display arithmetic:** `runes_width_with` calls `tab_width` for an interior
-  or final tab cluster and `strings_width_with` calls it for byte tab clusters.
-  Both rely on a positive tabstop and a nonnegative, representable sum of
-  prefix and accumulated width. The generic width APIs do not enforce these
-  conditions. `repeat_to_fill_with` requires a nonzero supplied width (also
-  for the terminal layout caller); the subsequent count conversion and string
-  allocation are separate and not proved.
-- **Tables:** `simple_lowercase` uses the static disjoint range table;
-  `Prop::for_char` takes the `cp < 128` path before the packed, ordered width
-  table whose first run starts at 128. Tests check the actual tables' ordering
-  and edge lookups. The lemmas files contain specification helpers and an
-  arithmetic injectivity lemma, not alternate executable implementations.
-- **Windows:** `LightWindow::new` clamps dimensions nonnegative. `enclose_x`
-  and `enclose_y` need a representable origin plus extent; `move_and_clear`
-  needs a representable width minus cursor column on the space-fill path.
-  These are normal screen-layout conditions, not enforced for arbitrary
-  geometry supplied through the renderer API.
-- `pack_rank` takes any four `u16`s. The rank-order lemma uses the lane recovery
-  contract, not a second executable implementation.
-- `radix_sort_results` calls `radix_pass` only at or above the small-sort cutoff, with
-  shifts in `0..64`. Resizing scratch and swapping equal-length slices preserve
-  the required lengths. The pass forwards that shift unchanged to `radix_count`
-  and `radix_bucket`. `lemmas_core.rs` defines the digit frequencies and the
-  position of an input occurrence by counting smaller digits and earlier equal
-  digits; those are specifications of the actual histogram and scatter, not a
-  second sort. When `radix_pass` returns false the caller retains the source.
-- `transform` gets `n` from a slice of nonzero-sized `Token`s, so the length
-  fits `i64`; `field_bounds` passes it unchanged to `explicit_ordinal`. There
-  are no preconditions on the two parsed bounds. The caller slices only if
-  the signed interval is nonempty and uses checked `get` for the prefix.
-- `Merger::get` checks `index < count` before reflecting the index;
-  `find_index` checks its converted index before reflecting it too. For the pass
-  path, `count = count_items(chunks).saturating_sub(start)`, so a valid result
-  has `index + start < count_items(chunks) <= usize::MAX`. `CHUNK_SIZE` is
-  positive. Resolving these coordinates to an item also relies on the snapshot
-  layout (at most a short first and last chunk) and representable rank coordinates.
-- `match_chunk` enumerates items of a `Chunk`, which is limited to `CHUNK_SIZE`.
-  The ASCII prefilter clears bits only for indices from `Chunk::ascii_runs`,
-  whose runs are contiguous subranges of those items. Both bitmap lengths are
-  `CHUNK_SIZE.div_ceil(64)`, so the selected word is in bounds.
-- `State::constrain` calls `list_viewport` only in a positive-height loop. The
-  wrapped case with a nonempty list counts at least the first item, and the
-  other cases use the loop's positive capacity. It clamps the cursor first.
-  The nonnegative count condition relies on the merger length fitting `i32`;
-  that cast is not checked. `get_scrollbar` explicitly clamps `per_line` and
-  `height` before calling `list_scrollbar`.
-
-The other kernels in the table have no input preconditions.
-
-These are local contracts. Verus does **not** verify the production calls or
-whole matcher loops, including V1's scan and `calculate_score`, V2's matrix
-construction, traceback, or arithmetic outside the scoring and offset
-kernels. In the core crate it does not verify the full radix-sort composition
-(zero-byte elision, buffer swaps and copy-back, the small-sort fallback, or the
-`tac` tie reversal), tokenization or prefix lookup, snapshot layout or rank
-resolution, cache or prefilter policy, or the scroll-margin adjustment after the
-initial clamp. It does not verify allocation, text prepending, whitespace
-classification or caching, native word loads or popcount, the ASCII fast
-path, scalar tails, UTF-8 decoding, Unicode table generation, other table
-lookups, full terminal input parsing (including the standard integer parser),
-or layout. In particular the SWAR result is a mask, not a count of decoded
-runes for invalid UTF-8. Ordinary Rust tests cover integration and kernel
-boundary cases.
-Cargo-mutants does not currently generate mutants inside the kernel macro
-invocations; this is a tool limitation, not an equivalence exclusion.
+Not verified anywhere: threads, locks, processes, terminal and file I/O,
+allocation, regular expressions, and agreement of the Unicode tables with the
+standard. Tests, fuzzing and comparison with fzf cover those. Cargo-mutants
+does not generate mutants inside the kernel macro invocations; this is a tool
+limitation, not an equivalence exclusion.

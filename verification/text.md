@@ -1,6 +1,6 @@
-# Text, Unicode, and display proofs
+# Text, Unicode and display width
 
-These are additions/replacements for the verified-kernel table. The text and
+The text and
 Unicode loops live in `crates/sif-util/src/text_bodies.rs` and
 `crates/sif-algo/src/table_bodies.rs`; the TUI graphic lookup is in the TUI
 kernel file. All are compiled in production and by Verus from the same source.
@@ -191,15 +191,3 @@ counts, not wall-time or universal performance claims. The three dedicated
 LLVM IR checks passed with Rust 1.101.0. Final checks: 235 Verus obligations,
 50 ordinary algo tests, 89 util tests, and 53 TUI tests (including integration
 and doctest targets); Clippy with `-D warnings` passed on all three crates.
-
-## README sentences to supersede
-
-Remove the exclusions for native word loads/popcount, scalar tails, and
-UTF-8 decoding of an individual scalar or offset; keep the limitation about
-malformed SWAR estimates. Replace the reviewed leading/trailing
-non-overlap claim with the proved projection into `trimmed_len`. Replace the
-blanket exclusions for whitespace classification and other table lookups
-with the table entries above, while retaining Unicode table generation,
-`Chars` representation/ownership, allocation, and thread/cache sampling
-as limitations. Update the width text to distinguish the proved generic
-prefix consumers and the unproved Unicode callbacks.

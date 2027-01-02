@@ -16,7 +16,10 @@ use crate::{
     cache::{ChunkBitmap, ChunkCache},
     chunklist::Chunk,
     item::Item,
-    kernels::{bitmap_test, bitmap_write},
+    kernels::{
+        AsciiBatchRun, AsciiHits, AsciiNeedle, ChunkDriver, MatchDecision, ascii_pair, ascii_run,
+        scan_items,
+    },
     merger::Revision,
     options::{Case, Criterion, FuzzyAlgo},
     result::{Bounds, Offset, RankedItem},
@@ -195,20 +198,7 @@ impl Default for PatternOptions {
 
 impl PatternOptions {
     pub fn set_criteria(&mut self, criteria: Vec<Criterion>) {
-        self.forward = true;
-        self.with_pos = false;
-        for c in criteria.iter().skip(1).rev() {
-            match c {
-                Criterion::Chunk => self.with_pos = true,
-                Criterion::End => self.forward = false,
-                Criterion::Begin => self.forward = true,
-                Criterion::Pathname => {
-                    self.with_pos = true;
-                    self.forward = false;
-                }
-                _ => (),
-            }
-        }
+        (self.forward, self.with_pos) = crate::kernels::pattern_criteria(&criteria);
         self.criteria = criteria;
     }
 }
@@ -268,6 +258,13 @@ impl PatternCache {
     }
 }
 
+impl AsciiHits for memchr::Memchr2<'_> {
+    #[inline]
+    fn next_hit(&mut self) -> Option<usize> {
+        self.next()
+    }
+}
+
 // Skip whole runs of records that cannot contain the query's first byte. Searching
 // the arena instead of a single slice at a time avoids restarting memchr for
 // every record. The rest of the query must fit before that record's delimiter.
@@ -280,17 +277,13 @@ fn ascii_batch_candidates(chunk: &Chunk, term: &Term) -> Option<ChunkBitmap> {
     if runs.is_empty() {
         return None;
     }
-    let query = |c: char| {
-        let byte = c as u8;
-        let other = if term.case_sensitive {
-            byte
-        } else {
-            byte.to_ascii_uppercase()
-        };
-        (byte, other)
+    let (a, b) = ascii_pair(head, term.case_sensitive);
+    let needle = AsciiNeedle {
+        head,
+        tail,
+        repeated: tail.iter().all(|&c| c == head),
+        sensitive: term.case_sensitive,
     };
-    let (a, b) = query(head);
-    let repeated = tail.iter().all(|&c| c == head);
     let mut candidates = [u64::MAX; crate::chunklist::CHUNK_SIZE.div_ceil(64)];
     let mut filtered = false;
     for run in runs {
@@ -299,50 +292,51 @@ fn ascii_batch_candidates(chunk: &Chunk, term: &Term) -> Option<ChunkBitmap> {
         let bytes = &arena[run.bounds.clone()];
         // Dense queries would redo most forward scans in the scorer. Check a
         // small prefix only; a run that is skipped still goes through scoring.
-        if !repeated || tail.is_empty() {
+        if !needle.repeated || tail.is_empty() {
             let sample = &bytes[..bytes.len().min(256)];
             if sample.len() < 128 || memchr::memchr2_iter(a, b, sample).nth(3).is_some() {
                 continue;
             }
         }
         filtered = true;
-        let mut hits = memchr::memchr2_iter(a, b, bytes);
-        let mut hit = hits.next();
-        let mut start = 0;
-        for (index, &end) in (run.first_item..).zip(&run.ends) {
-            let end = end as usize - base;
-            while hit.is_some_and(|hit| hit < start) {
-                hit = hits.next();
-            }
-            let passes = if repeated {
-                hit.is_some_and(|hit| hit < end)
-                    && tail.iter().all(|_| {
-                        hit = hits.next();
-                        hit.is_some_and(|hit| hit < end)
-                    })
-            } else {
-                hit.is_some_and(|hit| {
-                    hit < end && {
-                        let mut rest = &bytes[hit + 1..end];
-                        tail.iter().all(|&c| {
-                            let (a, b) = query(c);
-                            if let Some(next) = memchr::memchr2(a, b, rest) {
-                                rest = &rest[next + 1..];
-                                true
-                            } else {
-                                false
-                            }
-                        })
-                    }
-                })
-            };
-            if !passes {
-                bitmap_write(&mut candidates, index, false);
-            }
-            start = end + 1;
-        }
+        ascii_run(
+            &AsciiBatchRun {
+                bytes,
+                ends: &run.ends,
+                base,
+                first: run.first_item,
+            },
+            &needle,
+            &mut memchr::memchr2_iter(a, b, bytes),
+            memchr::memchr2,
+            &mut candidates,
+        );
     }
     filtered.then_some(candidates)
+}
+
+struct MatchCallbacks<E, S, C>(E, S, C);
+
+impl<E, S, C> ChunkDriver<Item> for MatchCallbacks<E, S, C>
+where
+    E: Fn(&Item) -> bool,
+    S: FnMut(&Item, usize) -> MatchDecision,
+    C: Fn() -> bool,
+{
+    #[inline]
+    fn eligible(&self, item: &Item, _: usize) -> bool {
+        self.0(item)
+    }
+
+    #[inline]
+    fn score(&mut self, item: &Item, i: usize) -> MatchDecision {
+        self.1(item, i)
+    }
+
+    #[inline]
+    fn cancelled(&self, _: usize) -> bool {
+        self.2()
+    }
 }
 
 impl Pattern {
@@ -582,7 +576,6 @@ impl Pattern {
         } else {
             slab.scan_counters.chunks_scanned += 1;
         }
-        let mut bitmap = ChunkBitmap::default();
         let start = out.len();
         let tokens =
             (!self.options.nth.is_empty()).then(|| chunk.token_slots(self.options.revision));
@@ -610,19 +603,10 @@ impl Pattern {
             }
             candidates
         });
-        for (i, item) in chunk.items().iter().enumerate() {
-            if i % 64 == 0 && cancelled() {
-                return;
-            }
-            if i64::from(item.index()) < self.options.start_index as i64 {
-                continue;
-            }
-            if cached.as_ref().is_some_and(|b| !bitmap_test(b, i)) {
-                continue;
-            }
+        let eligible = |item: &Item| i64::from(item.index()) >= self.options.start_index as i64;
+        let score = |item: &Item, i: usize| {
             if self.options.denylist.contains(&item.index()) {
-                bitmap_write(&mut bitmap, i, true);
-                continue;
+                return MatchDecision::Denied;
             }
             let (bounds, score) = if let Some(t) = direct {
                 let Some((found, _)) = self.algo(t.typ)(
@@ -635,7 +619,7 @@ impl Pattern {
                     self.options.with_pos,
                     slab,
                 ) else {
-                    continue;
+                    return MatchDecision::Miss;
                 };
                 (Bounds::direct(found.start, found.end), found.score)
             } else {
@@ -649,17 +633,21 @@ impl Pattern {
                     slab,
                     |off, _| bounds.add(off),
                 ) else {
-                    continue;
+                    return MatchDecision::Miss;
                 };
                 (bounds, score)
             };
-            bitmap_write(&mut bitmap, i, true);
-            out.push(RankedItem {
-                chunk: chunk_index,
-                item: i as u32,
-                points: bounds.points(item, score, &self.options.criteria),
-            });
-        }
+            MatchDecision::Matched(bounds.points(item, score, &self.options.criteria))
+        };
+        let Some(bitmap) = scan_items(
+            chunk.items(),
+            cached,
+            chunk_index,
+            out,
+            &mut MatchCallbacks(eligible, score, &cancelled),
+        ) else {
+            return;
+        };
         #[cfg(feature = "profiling")]
         {
             slab.scan_counters.candidates_scored += out.len() - start;

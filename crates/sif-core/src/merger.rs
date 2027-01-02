@@ -5,7 +5,10 @@ use std::{
 };
 
 use crate::chunklist::{CHUNK_SIZE, Chunks, count_items};
-use crate::kernels::{pass_location, reverse_index};
+use crate::kernels::{
+    Priority, PriorityQueue, find_ranked, merge_priority, merge_through, pass_find, pass_location,
+    pass_order, pass_orient,
+};
 use crate::result::{ItemRef, RankedItem};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -46,23 +49,28 @@ pub struct Merger {
     pub max_index: i32,
 }
 
-type Priority = Reverse<(u64, i32, usize)>;
+impl PriorityQueue for BinaryHeap<Reverse<Priority>> {
+    #[inline]
+    fn pop_min(&mut self) -> Option<Priority> {
+        self.pop().map(|Reverse(p)| p)
+    }
+
+    #[inline]
+    fn push_head(&mut self, priority: Priority) {
+        self.push(Reverse(priority));
+    }
+}
 
 #[derive(Debug)]
 struct MergeState {
     lists: Vec<std::vec::IntoIter<RankedItem>>,
     // Heap entries point to the current head of each worker's list.
-    heap: BinaryHeap<Priority>,
+    heap: BinaryHeap<Reverse<Priority>>,
     merged: Vec<RankedItem>,
 }
 
 fn priority(chunks: &Chunks, rank: RankedItem, list: usize, sorted: bool, tac: bool) -> Priority {
-    let index = rank.resolve(chunks).index();
-    Reverse((
-        if sorted { rank.sort_key() } else { 0 },
-        if sorted && tac { !index } else { index },
-        list,
-    ))
+    merge_priority(rank, rank.resolve(chunks).index(), list, sorted, tac)
 }
 
 impl Merger {
@@ -136,7 +144,7 @@ impl Merger {
         let heap = lists
             .iter()
             .enumerate()
-            .map(|(i, r)| priority(&merger.chunks, r.as_slice()[0], i, sorted, tac))
+            .map(|(i, r)| Reverse(priority(&merger.chunks, r.as_slice()[0], i, sorted, tac)))
             .collect();
         merger.merge = Some(Mutex::new(MergeState {
             lists,
@@ -157,28 +165,14 @@ impl Merger {
     /// Ranked results may have gaps or a different order and cannot use a run.
     pub(crate) fn contiguous_pass_order(&self) -> Option<(i32, bool)> {
         self.pass_start?;
-        if self.count == 0
-            || self.max_index.wrapping_sub(self.min_index) as u32 as usize != self.count
-        {
-            return None;
-        }
-        Some((
-            if self.tac {
-                self.max_index.wrapping_sub(1)
-            } else {
-                self.min_index
-            },
-            self.tac,
-        ))
+        pass_order(self.min_index, self.max_index, self.count, self.tac)
     }
 
     pub fn get(&self, mut index: usize) -> Option<ItemRef<'_>> {
         if index >= self.count {
             return None;
         }
-        if self.tac && !self.sorted {
-            index = reverse_index(index, self.count);
-        }
+        index = pass_orient(index, self.count, self.tac && !self.sorted);
         let rank = if let Some(start) = self.pass_start {
             let first = self.chunks[0].items().len();
             let (chunk, item) = pass_location(index, start, first, CHUNK_SIZE);
@@ -189,17 +183,14 @@ impl Merger {
             }
         } else if let Some(state) = &self.merge {
             let mut state = state.lock().unwrap();
-            while state.merged.len() <= index {
-                let Reverse((_, _, list)) = state.heap.pop().expect("valid result index");
-                let rank = state.lists[list].next().expect("nonempty merge list");
-                if let Some(&next) = state.lists[list].as_slice().first() {
-                    state
-                        .heap
-                        .push(priority(&self.chunks, next, list, self.sorted, self.tac));
-                }
-                state.merged.push(rank);
-            }
-            state.merged[index]
+            let MergeState {
+                lists,
+                heap,
+                merged,
+            } = &mut *state;
+            merge_through(lists, heap, merged, index, |rank, list| {
+                priority(&self.chunks, rank, list, self.sorted, self.tac)
+            })
         } else {
             self.ranks[index]
         };
@@ -220,16 +211,11 @@ impl Merger {
 
     pub fn find_index(&self, index: i32) -> Option<usize> {
         if self.pass_start.is_some() {
-            let i = usize::try_from(i64::from(index) - i64::from(self.min_index)).ok()?;
-            (i < self.count).then(|| {
-                if self.tac {
-                    reverse_index(i, self.count)
-                } else {
-                    i
-                }
-            })
+            pass_find(index, self.min_index, self.count, self.tac)
         } else {
-            self.iter().position(|item| item.index() == index)
+            find_ranked(self.count, index, |i| {
+                self.get(i).expect("valid result index").index()
+            })
         }
     }
 

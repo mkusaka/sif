@@ -3,9 +3,16 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use crate::{item::Item, merger::Revision, tokenizer::Token};
+use crate::{
+    item::Item,
+    kernels::{
+        after_trim, count_chunks, push_record, skip_chunks, tail_drop, take_items, trim_chunks,
+    },
+    merger::Revision,
+    tokenizer::Token,
+};
 
-pub const CHUNK_SIZE: usize = 1024;
+pub use crate::kernels::CHUNK_SIZE;
 pub type Chunks = Arc<[Arc<Chunk>]>;
 
 #[derive(Debug, Default)]
@@ -107,27 +114,15 @@ impl Chunk {
 }
 
 pub fn count_items(chunks: &[Arc<Chunk>]) -> usize {
-    chunks.iter().map(|chunk| chunk.items.len()).sum()
+    count_chunks(chunks, |chunk| chunk.items.len())
 }
 
 pub fn get_items(chunks: &[Arc<Chunk>], n: usize) -> Vec<Item> {
-    chunks
-        .iter()
-        .flat_map(|c| c.items())
-        .take(n)
-        .map(Item::uncached_copy)
-        .collect()
+    take_items(chunks, n, |c| c.items(), Item::uncached_copy)
 }
 
-pub fn skip_items(chunks: &[Arc<Chunk>], mut n: usize) -> Chunks {
-    let mut chunks = chunks;
-    while let Some((c, rest)) = chunks.split_first() {
-        if n < c.items.len() {
-            break;
-        }
-        n -= c.items.len();
-        chunks = rest;
-    }
+pub fn skip_items(chunks: &[Arc<Chunk>], n: usize) -> Chunks {
+    let (chunks, n) = skip_chunks(chunks, n, |c| c.items.len());
     if n > 0
         && let Some((first, rest)) = chunks.split_first()
     {
@@ -240,12 +235,14 @@ impl<B> ChunkList<B> {
     }
 
     fn push_item(&mut self, item: Item) {
-        self.count += 1;
-        self.filling.push(item);
-        if self.filling.len() == CHUNK_SIZE {
-            self.chunks
-                .push_back(Arc::new(Chunk::new(std::mem::take(&mut self.filling))));
-        }
+        push_record(
+            &mut self.chunks,
+            &mut self.filling,
+            &mut self.count,
+            CHUNK_SIZE,
+            item,
+            |items| Arc::new(Chunk::new(items)),
+        );
     }
 
     pub fn len(&self) -> usize {
@@ -265,40 +262,36 @@ impl<B> ChunkList<B> {
         self.count = 0;
     }
 
-    fn trim_front(&mut self, mut n: usize) {
-        self.count -= n;
-        let remaining_headers = self.header_lines.saturating_sub(self.pinned.len());
+    fn trim_front(&mut self, n: usize) {
+        let (count, pin) = after_trim(self.count, n, self.header_lines, self.pinned.len());
+        self.count = count;
         self.pinned.extend(
             self.chunks
                 .iter()
                 .flat_map(|c| c.items())
                 .chain(&self.filling)
-                .take(n.min(remaining_headers))
+                .take(pin)
                 .map(Item::detached_copy),
         );
-        while n != 0 {
-            let Some(first) = self.chunks.pop_front() else {
-                self.filling.drain(..n);
-                break;
-            };
-            first.retire();
-            if n < first.items.len() {
-                self.chunks.push_front(Arc::new(Chunk::new(
-                    first.items[n..].iter().map(Item::uncached_copy).collect(),
-                )));
-                break;
-            }
-            n -= first.items.len();
+        let drain = trim_chunks(
+            &mut self.chunks,
+            n,
+            |c| c.items.len(),
+            |c| c.retire(),
+            |c, n| {
+                Arc::new(Chunk::new(
+                    c.items[n..].iter().map(Item::uncached_copy).collect(),
+                ))
+            },
+        );
+        if drain != 0 {
+            self.filling.drain(..drain);
         }
     }
 
     pub fn snapshot(&mut self, tail: usize) -> (ChunkSnapshot, bool) {
         self.pinned.truncate(self.header_lines);
-        let drop = if tail == 0 {
-            0
-        } else {
-            self.count.saturating_sub(tail)
-        };
+        let drop = tail_drop(self.count, tail);
         self.trim_front(drop);
         let partial =
             (!self.filling.is_empty()).then(|| Arc::new(Chunk::new(self.filling.clone())));

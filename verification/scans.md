@@ -1,4 +1,4 @@
-# Matcher scan proofs (pv1)
+# V1, exact and aligned matching
 
 **Existing bug: unguarded `i32` score overflow for extremely long inputs.** For
 example, under the default scheme a text and query of 82,595,525 consecutive
@@ -8,7 +8,7 @@ build retains the existing overflow behavior (panic with overflow checks and
 wrap without them). Go's 64-bit `int` can hold this score. This change does not
 choose a new policy for these inputs.
 
-## Rows for the README
+## Contracts
 
 | Kernel | Checked by Verus |
 | --- | --- |
@@ -153,14 +153,3 @@ lines.
   verified flag composition and uses the external Unicode table routines.
 
 No `fuzzy_match_v2*`, `fill_v2_row`, or `backtrace` body was changed.
-
-## Obsolete README wording
-
-- Expand the shared-file description to include `scan_bodies.rs`.
-- Remove the scoring paragraph's last clause about `calculate_score` calling
-  `gap` with zero at a reviewed call site; that call is now verified.
-- Remove the V1 and exact portions of the **Offsets** paragraph: they are now
-  verified within the actual scan bodies.
-- Remove V1's scan, `calculate_score`, and the just-proved exact/aligned/folded
-  scan loops from the list of unverified matcher logic. Keep the Unicode,
-  finder/dispatch, and public-adapter boundaries described above.

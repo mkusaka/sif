@@ -1,4 +1,4 @@
-# Terminal, ANSI, and token proofs
+# Terminal, ANSI, tokens and input
 
 ## Findings to carry forward
 
@@ -11,11 +11,11 @@
   from the *measured* item count, not an independent physical line count. The viewport
   theorem bounds the cursor's item position; it does not assert that earlier
   wrapped items leave an actual screen row for it.
-- **`--gap=2147483647` is accepted.** A single-line item takes `1 + gap` in
-  `ListCache::num_item_lines`; this overflows in a checked build. This proof does
-  not silently clamp the option. Also, attached negative values such as `--gap=-1`
-  are accepted: the single-row formula retains their existing policy, but the
-  wrapped adapter's positive-height contract does not apply to negative gaps.
+- **A huge `--gap` overflowed row counts.** It misplaced the cursor and the
+  scrollbar, and aborted with `--scroll-off`. `Decorations` now bounds the gap at
+  `MAX_GAP` (16383), the limit assumed by the list contracts. Negative values
+  such as `--gap=-1` are still accepted, as in Go: the single-row formula retains
+  that policy, but the wrapped adapter's contract does not apply to them.
 - **An absolute fit theorem is false for undersized terminals.** Fixed borders
   do not shrink. For a one-row parent and a top and bottom border, `fit_axis`
   returns a content extent of −1. The individual window constructor clamps its
@@ -32,11 +32,11 @@
   treat a backslash inside single quotes like Fish. Environment or command
   expansion can also change a word. An ordinary test exercises this and the POSIX
   default-parser round trip. There is no POSIX-only formal round-trip proof: its
-  encoder is in `sif-util/src/util_unix.rs` (outside this worker's ownership), and
+  encoder is in `sif-util/src/util_unix.rs`, and
   the real decoder combines quote transitions with `String`, environment and
   subprocess operations. No second Rust quote parser was introduced.
 
-## README table rows
+## Contracts
 
 | Kernel | Checked by Verus |
 | --- | --- |
@@ -50,13 +50,8 @@
 | `atoi`, `digits`, `csi_end`, `string_end`, `mouse_frame`, `offset_reply` | Decimal input either equals the mathematical signed `i32` value or produces the original fallback on malformed/out-of-range input. Digit and framing loops terminate and identify the first matching boundary. Successful mouse and cursor-report frames consume positive lengths within the input slice, with checked numeric parsing even for enormous fields. |
 | `word_begin`, `word_end` | Given a match start inside the corresponding query fragment, the returned cursor is in bounds and the associated deletion range is valid, including the cursor after a forward deletion. |
 
-The `list_viewport` contract also exposes bounds on the margin-adjustment interval needed by
-`constrain_list`. Its old call-site bullet can now say that these requirements are
-discharged inside `constrain_list`. Remove the README claims that tokenization
-and prefix accumulation, the list's scroll-margin loops, the standard integer
-input parser, and all layout arithmetic are unverified. Replace them with the
-precise scope above; color state interpretation and complete terminal event
-classification are still outside the proofs.
+Color state interpretation and complete terminal event classification are still
+outside the proofs.
 
 ## Call sites and trust boundaries
 
@@ -64,7 +59,7 @@ classification are still outside the proofs.
   unchecked. Row counts come from the list window and are reduced by embedded
   header/prompt rows; the stated capacity bound is 65536. With wrapped/multiline
   items the proof assumes `0 <= gap <= 16383`, and bounded results from
-  `CachedLineCounts`; that range is **not enforced** on options. The adapter's
+  `CachedLineCounts`; the upper bound is enforced by `Decorations`, the lower one is not. The adapter's
   positive-limit result counts at least one row, and uses the supplied budget
   (or at most one content row for a zero/negative budget), plus the gap. The
   no-wrap `Chars::num_lines` path can return the negative budget as its clipped
