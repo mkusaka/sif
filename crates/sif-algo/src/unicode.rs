@@ -2,7 +2,10 @@
 // Inclusive scalar ranges, with the Go category used by the scorer.
 use crate::{
     algo::CharClass,
-    kernels::class::{self, BLOCK_COUNT, ClassRange, SCALAR_LIMIT, Scheme},
+    kernels::{
+        class::{self, BLOCK_COUNT, ClassRange, SCALAR_LIMIT, Scheme},
+        text::MIN_FOLD_CANDIDATE,
+    },
 };
 use CharClass::{Letter, Lower, Number, Upper};
 
@@ -16,6 +19,19 @@ static BLOCK_HAS_CASE: [bool; BLOCK_COUNT] = class::build_block_has_case(CASES);
 const _: () = {
     assert!(size_of::<Option<CharClass>>() == 1);
     assert!(size_of::<Option<Option<CharClass>>>() == 1);
+};
+
+// The folded candidate scan treats U+0080 through the cutoff as unchanged.
+// For ASCII, to_lower uses to_ascii_lowercase rather than this table.
+const _: () = {
+    let mut i = 0;
+    while i < CASES.len() {
+        let (lo, hi, _, lower) = CASES[i];
+        if hi >= 128 && lo < MIN_FOLD_CANDIDATE as u32 {
+            assert!(lower == 0);
+        }
+        i += 1;
+    }
 };
 
 #[inline]

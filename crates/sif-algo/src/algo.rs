@@ -17,10 +17,12 @@ use crate::{
         class::{new_scheme, rune_fuzzy_index},
         fill_v2_matrix, scan_v2, scan_v2_two,
         scans::{
-            aligned_score, equal_scored, exact_scored, fold_char, folded_subsequence, fuzzy_index,
-            prefilterable, v1_scored,
+            aligned_score, equal_scored, exact_scored, first_folded, fold_char, folded_subsequence,
+            folded_subsequence_scalar, fuzzy_index, prefilterable, v1_scored,
         },
-        score_split, v2_allowed,
+        score_split,
+        text::{MIN_FOLD_CANDIDATE, ascii_pair, next_folded_candidate, rune_chunk_hits},
+        v2_allowed,
     },
     normalize::normalize_rune,
     runeindex::{index_ascii_rune, index_rune, last_index_ascii_rune, last_index_rune},
@@ -150,30 +152,45 @@ fn ascii_fuzzy_index(
     rune_fuzzy_index(input.runes().unwrap(), pattern, case_sensitive)
 }
 
-// Reject a foldable rune line without filling the DP's first row. Keep the
-// original full-line scoring scope on success; this is only a feasibility test.
-fn folded_ascii_subsequence(runes: &[char], query: Query<'_>) -> bool {
-    folded_subsequence(
-        runes,
-        query.pattern,
-        query.case_sensitive,
-        |c, needle, upper| {
-            c == needle
-                || c == upper
-                || may_fold_to_ascii(c) && {
-                    let c = if !query.case_sensitive && category(c) == Some(Upper) {
-                        to_lower(c)
-                    } else {
-                        c
-                    };
-                    (if query.normalize {
-                        normalize_rune(c)
-                    } else {
-                        c
-                    }) == needle
-                }
-        },
-    )
+#[inline]
+fn sparse_fold_candidates(runes: &[char]) -> bool {
+    let n = runes.len();
+    // A short ASCII prefix or suffix alone is not evidence of sparse text.
+    n >= 64
+        && runes[n / 4] < MIN_FOLD_CANDIDATE
+        && runes[n / 2] < MIN_FOLD_CANDIDATE
+        && runes[n / 2 + 1] < MIN_FOLD_CANDIDATE
+        && runes[n - n / 4] < MIN_FOLD_CANDIDATE
+}
+
+// Reject a foldable rune line without filling the DP's first row. Leave one
+// predecessor before the first possible match to seed its character bonus.
+fn folded_ascii_start(runes: &[char], query: Query<'_>) -> Option<usize> {
+    let accept = |c, needle, upper| folded_ascii_hit(query, c, needle, upper);
+    if sparse_fold_candidates(runes) {
+        folded_subsequence(runes, query.pattern, query.case_sensitive, accept)
+            .map(|i| i.saturating_sub(1))
+    } else {
+        folded_subsequence_scalar(runes, query.pattern, query.case_sensitive, accept).then_some(0)
+    }
+}
+
+#[inline]
+fn folded_ascii_hit(query: Query<'_>, c: char, needle: char, upper: char) -> bool {
+    c == needle
+        || c == upper
+        || may_fold_to_ascii(c) && {
+            let c = if !query.case_sensitive && category(c) == Some(Upper) {
+                to_lower(c)
+            } else {
+                c
+            };
+            (if query.normalize {
+                normalize_rune(c)
+            } else {
+                c
+            }) == needle
+        }
 }
 
 // A short-lived bump slice over the reusable score array. If a request does
@@ -361,14 +378,14 @@ fn fuzzy_match_v2_inner(
         && input.may_fold_to_ascii()
         && query.pattern.iter().all(char::is_ascii)
     {
-        if !folded_ascii_subsequence(input.runes().unwrap(), query) {
+        let Some(start) = folded_ascii_start(input.runes().unwrap(), query) else {
             #[cfg(feature = "profiling")]
             {
                 slab.scan_counters.prefilter_rejected += 1;
             }
             return None;
-        }
-        0..n
+        };
+        start..n
     } else {
         let scope = ascii_fuzzy_index(
             input,
@@ -595,9 +612,40 @@ fn exact_match(
         let runes = text.runes().unwrap();
         let get = |i| runes[i];
         let fold = |i| query.fold(get(i));
-        // A bypassed rune prefilter returns a full-width scope, so we never
-        // jump when folding could hide a raw hit.
+        // The fold-safe raw prefilter returns a full scope on bypass. With
+        // an ASCII head, a separate conservative search can still jump.
         let head = || query.pattern[if query.forward { 0 } else { m - 1 }];
+        if n >= 64
+            && offset == 0
+            && !disable_rune_prefilter
+            && text.may_fold_to_ascii()
+            && head().is_ascii()
+            && sparse_fold_candidates(runes)
+        {
+            let (a, b) = ascii_pair(query.case_sensitive, head() as u8);
+            let sample = if query.forward {
+                &runes[..8]
+            } else {
+                &runes[n - 8..]
+            };
+            let mask = rune_chunk_hits::<true>(sample.first_chunk().unwrap(), a, b);
+            if mask & mask.wrapping_sub(1) == 0 {
+                let (start, end, score) =
+                    exact_match_by(scheme, query, n, boundary, get, fold, |i| {
+                        next_folded_candidate(runes, a, b, i, query.forward)
+                    })?;
+                return matched(start, end, score, None);
+            }
+            // A repeated head defeats jumps (e.g. aaab in a run of a's).
+            // Check the other end before attempting each such prefix.
+            if mask == 255 && (sample[0] == a || sample[0] == b) {
+                let tail = query.pattern[if query.forward { m - 1 } else { 0 }];
+                if tail != a && tail != b && tail.is_ascii() {
+                    let (x, y) = ascii_pair(query.case_sensitive, tail as u8);
+                    first_folded(runes, 0, x, y, &|c, p, _| query.fold(c) == p)?;
+                }
+            }
+        }
         let find = |runes: &[char], head: char, from| {
             if head.is_ascii() {
                 index_ascii_rune(runes, query.case_sensitive, head as u8, from)

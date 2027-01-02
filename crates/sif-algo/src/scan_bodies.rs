@@ -859,7 +859,108 @@ verified_kernel! {
 
 verified_kernel! {
     #[inline]
+    fn first_folded(
+        runes: &[char], from: usize, p: char, upper: char,
+        accept: &impl Fn(char, char, char) -> bool
+    ) -> [result: Option<usize>]
+    ghost [hit: spec_fn(char, char, char) -> bool]
+    requires [
+        from <= runes.len(),
+        forall |c: char| accept.requires((c,p,upper)),
+        forall |c: char, b: bool| #[trigger] accept.ensures((c,p,upper), b) ==> b == hit(c,p,upper),
+        forall |c: char| #[trigger] hit(c,p,upper) ==> crate::lemmas_ptext::rune_candidate(c,p,upper,true),
+    ]
+    ensures [
+        result.is_some() ==> from <= result.unwrap() < runes.len() && hit(runes@[result.unwrap() as int],p,upper),
+        forall |j: int| from <= j < runes.len() && #[trigger] hit(runes@[j],p,upper)
+            ==> result.is_some() && result.unwrap() <= j,
+    ] {
+        let mut at = from;
+        scan_while!([at < runes.len()] invariant [
+            from <= at <= runes.len(),
+            forall |j: int| from <= j < at ==> !#[trigger] hit(runes@[j],p,upper),
+            forall |c: char| accept.requires((c,p,upper)),
+            forall |c: char, b: bool| #[trigger] accept.ensures((c,p,upper), b) ==> b == hit(c,p,upper),
+            forall |c: char| #[trigger] hit(c,p,upper) ==> crate::lemmas_ptext::rune_candidate(c,p,upper,true),
+        ] ensures [at == runes.len(), forall |j: int| from <= j < at ==> !#[trigger] hit(runes@[j],p,upper)]
+        decreases [runes.len() - at] {
+            let candidate = super::text_search::first_rune_pair::<true>(runes, p, upper, at);
+            kernel_proof! {
+                assert forall |j: int| at <= j < runes.len() && #[trigger] hit(runes@[j],p,upper)
+                    implies candidate.is_some() && candidate.unwrap() <= j by {
+                    assert(crate::lemmas_ptext::rune_candidate(runes@[j],p,upper,true));
+                }
+            }
+            let i = candidate?;
+            if accept(runes[i], p, upper) {
+                return Some(i);
+            }
+            at = i + 1;
+        });
+        None
+    }
+}
+
+verified_kernel! {
+    #[inline]
     fn folded_subsequence(
+        runes: &[char], pattern: &[char], case_sensitive: bool,
+        accept: impl Fn(char, char, char) -> bool
+    ) -> [start: Option<usize>]
+    ghost [hit: spec_fn(char, char, char) -> bool, r: spec_fn(int, int) -> bool]
+    requires [
+        r =~= (|t: int, p: int| hit(runes@[t], pattern@[p], ascii_upper(pattern@[p], case_sensitive))),
+        forall |c: char, p: char, u: char| accept.requires((c,p,u)),
+        forall |c: char, p: char, u: char, b: bool| #[trigger] accept.ensures((c,p,u), b) ==> b == hit(c,p,u),
+        forall |c: char, p: char, u: char| #[trigger] hit(c,p,u) ==> crate::lemmas_ptext::rune_candidate(c,p,u,true),
+    ]
+    ensures [
+        start.is_some() == feasible(r, 0, runes.len() as int, pattern.len() as int),
+        start.is_some() && pattern.len() == 0 ==> start.unwrap() == 0,
+        start.is_some() && pattern.len() > 0 ==> start.unwrap() < runes.len()
+            && r(start.unwrap() as int, 0)
+            && (forall |j: int| 0 <= j < start.unwrap() ==> !#[trigger] r(j, 0)),
+    ] {
+        let mut at = 0;
+        let mut first = 0;
+        kernel_proof! { empty_frontier(r, 0, runes.len() as int); }
+        verified_for!(&p in pattern.iter(), seen, invariant [
+            r =~= (|t: int, p: int| hit(runes@[t], pattern@[p], ascii_upper(pattern@[p], case_sensitive))),
+            forall |c: char, p: char, u: char| accept.requires((c,p,u)),
+            forall |c: char, p: char, u: char, b: bool| #[trigger] accept.ensures((c,p,u), b) ==> b == hit(c,p,u),
+            forall |c: char, p: char, u: char| #[trigger] hit(c,p,u) ==> crate::lemmas_ptext::rune_candidate(c,p,u,true),
+            seen.seq().len() == pattern.len(),
+            at <= runes.len(),
+            if seen.index@ == 0 { at == 0 && first == 0 }
+            else { first < at && r(first as int, 0) && (forall |j: int| 0 <= j < first ==> !#[trigger] r(j, 0)) },
+            frontier(r, 0, runes.len() as int, seen.index@, at as int),
+        ] {
+            let u = if case_sensitive { p } else { p.to_ascii_uppercase() };
+            let found = scan_call!(first_folded(runes, at, p, u, &accept) ghost [Ghost(hit)]);
+            kernel_proof! {
+                let j = seen.index@;
+                assert(p == pattern@[j]);
+                assert forall |k: int| at <= k < runes.len() && #[trigger] r(k, j)
+                    implies found.is_some() && found.unwrap() <= k by {};
+                if let Some(i) = found {
+                    assert(r(i as int, j));
+                    next_frontier(r, 0, runes.len() as int, j, at as int, i as int);
+                } else {
+                    not_complete(r, 0, runes.len() as int, j, at as int, pattern.len() as int);
+                }
+            }
+            let i = found?;
+            if at == 0 { first = i; }
+            at = i + 1;
+        });
+        kernel_proof! { feasible_widen(r, 0, at as int, pattern.len() as int, 0, runes.len() as int); }
+        Some(first)
+    }
+}
+
+verified_kernel! {
+    #[inline]
+    fn folded_subsequence_scalar(
         runes: &[char], pattern: &[char], case_sensitive: bool,
         accept: impl Fn(char, char, char) -> bool
     ) -> [found: bool]

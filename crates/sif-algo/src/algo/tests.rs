@@ -1262,7 +1262,7 @@ fn exact_rune_jump_gate_covers_non_ascii_fold_preimages() {
     use sif_util::chars::to_chars;
 
     let clean = to_chars("漢字");
-    for raw in (128..=0x10ffff).filter_map(char::from_u32) {
+    for raw in (0..=0x10ffff).filter_map(char::from_u32) {
         for case_sensitive in [true, false] {
             for normalize in [true, false] {
                 let q = Query {
@@ -1274,7 +1274,14 @@ fn exact_rune_jump_gate_covers_non_ascii_fold_preimages() {
                 };
                 let folded = q.fold(raw);
                 if folded.is_ascii() {
-                    assert!(may_fold_to_ascii(raw), "{raw:?} folds to {folded:?}");
+                    let (a, b) = ascii_pair(case_sensitive, folded as u8);
+                    assert!(
+                        crate::kernels::text::rune_candidate::<true>(raw, a, b),
+                        "{raw:?} folds to {folded:?} but would be skipped"
+                    );
+                    if !raw.is_ascii() {
+                        assert!(may_fold_to_ascii(raw), "{raw:?} folds to {folded:?}");
+                    }
                 } else if folded != raw {
                     assert!(
                         !rune_prefilterable(&clean, &[folded], case_sensitive),
@@ -1346,7 +1353,7 @@ fn exact_candidate_search_matches_the_scalar_loop() {
     // every alignment of the forward and backward rune chunks.
     let inputs = words(&['a', 'b', 'é', 'カ'], 3);
     for offset in 0..8 {
-        for prefix in ["x", "漢", "K", "á"] {
+        for prefix in ["x", "漢", "K", "á", "a"] {
             let before = prefix.repeat(128 + offset);
             let after = prefix.repeat(128);
             for middle in ["xaAa/ab_", "カé_カÉ/a", "aaba_aaab", "aAba_aa"] {
@@ -1357,6 +1364,35 @@ fn exact_candidate_search_matches_the_scalar_loop() {
                     );
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn dense_exact_head_checks_the_other_end_using_real_folds() {
+    let scheme = Scheme::default();
+    let sources = [
+        format!("{}é", "a".repeat(80)),
+        format!("é{}", "a".repeat(80)),
+    ];
+    for (text, forward) in sources.into_iter().zip([true, false]) {
+        let text = sif_util::chars::to_chars(text);
+        let pattern = if forward {
+            ['a', 'a', 'a', 'e']
+        } else {
+            ['e', 'a', 'a', 'a']
+        };
+        for normalize in [false, true] {
+            let query = Query {
+                case_sensitive: false,
+                normalize,
+                forward,
+                pattern: &pattern,
+                with_pos: false,
+            };
+            let expect = scalar_exact(&scheme, query, &text, false);
+            assert_eq!(expect.is_some(), normalize);
+            assert_eq!(exact_match(&scheme, query, &text, false, false), expect);
         }
     }
 }
@@ -1400,15 +1436,13 @@ fn folded_subsequence_and_prefilter_use_the_declared_predicates() {
     use crate::kernels::scans::{fold_char, folded_subsequence, prefilterable};
     let eq_ascii_pair = |c, p, upper| c == p || c == upper;
     let text = ['A', 'x', 'B'];
-    assert!(folded_subsequence(&text, &['a', 'b'], false, eq_ascii_pair));
-    assert!(!folded_subsequence(&text, &['a', 'b'], true, eq_ascii_pair));
-    assert!(!folded_subsequence(
-        &text,
-        &['b', 'a'],
-        false,
-        eq_ascii_pair
-    ));
-    assert!(folded_subsequence(&[], &[], true, eq_ascii_pair));
+    assert_eq!(
+        folded_subsequence(&text, &['a', 'b'], false, eq_ascii_pair),
+        Some(0)
+    );
+    assert!(folded_subsequence(&text, &['a', 'b'], true, eq_ascii_pair).is_none());
+    assert!(folded_subsequence(&text, &['b', 'a'], false, eq_ascii_pair).is_none());
+    assert_eq!(folded_subsequence(&[], &[], true, eq_ascii_pair), Some(0));
     assert!(!prefilterable(&['é', 'a'], true, true, |_| unreachable!()));
     assert!(prefilterable(&['é'], true, true, |_| unreachable!()));
     assert!(prefilterable(&['x', 'é'], false, false, |c| c == 'é'));

@@ -163,7 +163,7 @@ fn folded_prefilter_rejects_missing_and_out_of_order_runes() {
     };
     for (text, expected) in [("ÅxÉ", true), ("Åxï", false), ("ÉxÅ", false)] {
         assert_eq!(
-            folded_ascii_subsequence(to_chars(text).runes().unwrap(), query),
+            folded_ascii_start(to_chars(text).runes().unwrap(), query).is_some(),
             expected,
             "{text:?}"
         );
@@ -402,6 +402,10 @@ fn folded_ascii_subsequence_admits_every_v2_fold() {
             for normalize in [false, true] {
                 let c = if normalize { normalize_rune(c) } else { c };
                 if c.is_ascii() {
+                    assert!(
+                        raw >= MIN_FOLD_CANDIDATE,
+                        "{raw:?} folds to {c:?} below the SIMD cutoff"
+                    );
                     let pattern = [c, c];
                     let query = Query {
                         case_sensitive,
@@ -411,13 +415,108 @@ fn folded_ascii_subsequence_admits_every_v2_fold() {
                         with_pos: false,
                     };
                     assert!(
-                        folded_ascii_subsequence(&[raw, '漢', raw], query),
+                        folded_ascii_start(&[raw, '漢', raw], query).is_some(),
                         "{raw:?} -> {c:?}"
                     );
-                    assert!(!folded_ascii_subsequence(&[raw, '漢'], query));
+                    assert!(folded_ascii_start(&[raw, '漢'], query).is_none());
                 }
             }
         }
+    }
+}
+
+#[test]
+fn folded_candidate_search_matches_scalar_subsequence() {
+    let alphabet = ['a', 'A', 'e', 'é', 'É', '漢', 'カ', '\u{bf}', '\u{c0}', 'K'];
+    let patterns: &[&[char]] = &[
+        &[],
+        &['a'],
+        &['a', 'a'],
+        &['a', 'e'],
+        &['e', 'a'],
+        &['e', 'k'],
+        &['k', 'a'],
+        &['e', 'e'],
+        &['a', 'a', 'a'],
+        &['x', 'e', 'z'],
+    ];
+    let mut runes = ['x'; 97];
+    for offset in 0..8 {
+        for &first in &alphabet {
+            for &middle in &alphabet {
+                for &last in &alphabet {
+                    runes[8 + offset] = first;
+                    runes[40 + offset] = middle;
+                    runes[89 + offset] = last;
+                    for &pattern in patterns {
+                        for case_sensitive in [false, true] {
+                            for normalize in [false, true] {
+                                let query = Query {
+                                    case_sensitive,
+                                    normalize,
+                                    pattern,
+                                    forward: true,
+                                    with_pos: false,
+                                };
+                                let accept = |c, p, u| folded_ascii_hit(query, c, p, u);
+                                let expected = folded_subsequence_scalar(
+                                    &runes,
+                                    pattern,
+                                    case_sensitive,
+                                    accept,
+                                )
+                                .then(|| {
+                                    pattern.first().map_or(0, |&p| {
+                                        let u = if case_sensitive {
+                                            p
+                                        } else {
+                                            p.to_ascii_uppercase()
+                                        };
+                                        runes.iter().position(|&c| accept(c, p, u)).unwrap()
+                                    })
+                                });
+                                assert_eq!(
+                                    folded_subsequence(&runes, pattern, case_sensitive, accept),
+                                    expected,
+                                    "{first:?} {middle:?} {last:?} / {pattern:?} at {offset} cs={case_sensitive} norm={normalize}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn folded_candidate_search_preserves_v2_spans_scores_and_positions() {
+    let mut rng = random(7);
+    let parts = ['a', 'A', 'e', 'é', 'É', '漢', 'カ', '/', 'x', 'K'];
+    let patterns = ["a", "aa", "ae", "ee", "ka", "aeae", "xe", "zqx"];
+    let scheme = Scheme::default();
+    let mut slab = Slab::default();
+    for trial in 0..4000 {
+        let mut runes = vec!['x'; 64 + rng(96)];
+        for part in runes.chunks_mut(6) {
+            let i = rng(part.len());
+            part[i] = parts[rng(parts.len())];
+        }
+        runes[1] = 'é';
+        let text = runes_to_chars(runes);
+        let pattern: Vec<_> = patterns[trial % patterns.len()].chars().collect();
+        compare_v2(
+            &scheme,
+            Query {
+                pattern: &pattern,
+                case_sensitive: rng(2) == 0,
+                normalize: rng(2) == 0,
+                forward: rng(2) == 0,
+                with_pos: rng(2) == 0,
+            },
+            &text,
+            &mut slab,
+        );
     }
 }
 

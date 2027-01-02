@@ -185,6 +185,14 @@ pub proof fn unpack_rune_hit_mask(lanes: Seq<bool>, mask: u16)
     }
 }
 
+pub open spec fn rune_scan_index(j: int, n: int, forward: bool) -> int {
+    if forward { j } else { n - 1 - j }
+}
+
+pub(crate) open spec fn rune_candidate(c: char, a: char, b: char, fold: bool) -> bool {
+    c == a || c == b || (fold && c >= crate::text_search::MIN_FOLD_CANDIDATE)
+}
+
 pub open spec fn ascii_match(c: char, case_sensitive: bool, b: u8) -> bool {
     c as int == b as int || !case_sensitive && b'a' <= b <= b'z' && c as int == b as int - 32
 }

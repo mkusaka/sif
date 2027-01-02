@@ -75,7 +75,15 @@ fn rune_chunk_compares_all_lanes_together() {
             & allocas.len().eq(0)
             & branches.len().eq(0)
             & instructions.len().le(22),
-        kernels::text::rune_chunk_hits,
+        kernels::text::rune_chunk_hits::<false>,
+    );
+    assert_ir!(
+        no_panic
+            & calls.len().eq(0)
+            & allocas.len().eq(0)
+            & branches.len().eq(0)
+            & instructions.len().le(24),
+        kernels::text::rune_chunk_hits::<true>,
     );
 }
 

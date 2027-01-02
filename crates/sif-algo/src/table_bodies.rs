@@ -15,25 +15,40 @@ verified_kernel! {
     }
 }
 
+verified_constants! {
+    // Below this cutoff, the case and normalization tables cannot turn a
+    // non-ASCII rune into an ASCII needle. See the checks on both tables.
+    pub(crate) const MIN_FOLD_CANDIDATE: char = '\u{c0}';
+}
+
+verified_kernel! {
+    #[inline(always)]
+    fn rune_candidate<const FOLD: bool>(c: char, a: char, b: char) -> [hit: bool]
+    requires []
+    ensures [hit == crate::lemmas_ptext::rune_candidate(c, a, b, FOLD)] {
+        (c == a) | (c == b) | (FOLD & (c >= MIN_FOLD_CANDIDATE))
+    }
+}
+
 verified_kernel! {
     #[inline]
-    fn first_rune_pair_scalar(s: &[char], a: char, b: char, from: usize) -> [hit: Option<usize>]
+    fn first_rune_pair_scalar<const FOLD: bool>(s: &[char], a: char, b: char, from: usize) -> [hit: Option<usize>]
     requires []
     ensures [
         hit.is_some() ==> from <= hit.unwrap() < s.len()
-            && (s[hit.unwrap() as int] == a || s[hit.unwrap() as int] == b),
-        forall|j: int| from <= j < s.len() && (#[trigger] s[j] == a || s[j] == b)
+            && crate::lemmas_ptext::rune_candidate(s[hit.unwrap() as int], a, b, FOLD),
+        forall|j: int| from <= j < s.len() && crate::lemmas_ptext::rune_candidate(#[trigger] s[j], a, b, FOLD)
             ==> hit.is_some() && hit.unwrap() <= j,
     ] {
         let tail = s.get(from..)?;
         verified_for!(item in tail.iter().enumerate(), seen, invariant [
             from <= s.len(),
             tail@ == s@.subrange(from as int, s.len() as int),
-            forall|j: int| from <= j < from as int + seen.index@ ==> #[trigger] s[j] != a && s[j] != b,
+            forall|j: int| from <= j < from as int + seen.index@ ==> !crate::lemmas_ptext::rune_candidate(#[trigger] s[j], a, b, FOLD),
         ] {
             let (i, c) = item;
             kernel_proof! { assert(i == seen.index@ && *c == s@[from as int + i]); }
-            if *c == a || *c == b {
+            if rune_candidate::<FOLD>(*c, a, b) {
                 return Some(from + i);
             }
         });
@@ -43,12 +58,12 @@ verified_kernel! {
 
 verified_kernel! {
     #[inline]
-    fn last_rune_pair_scalar(s: &[char], a: char, b: char, from: usize) -> [hit: Option<usize>]
+    fn last_rune_pair_scalar<const FOLD: bool>(s: &[char], a: char, b: char, from: usize) -> [hit: Option<usize>]
     requires []
     ensures [
         hit.is_some() ==> from <= hit.unwrap() < s.len()
-            && (s[hit.unwrap() as int] == a || s[hit.unwrap() as int] == b),
-        forall|j: int| from <= j < s.len() && (#[trigger] s[j] == a || s[j] == b)
+            && crate::lemmas_ptext::rune_candidate(s[hit.unwrap() as int], a, b, FOLD),
+        forall|j: int| from <= j < s.len() && crate::lemmas_ptext::rune_candidate(#[trigger] s[j], a, b, FOLD)
             ==> hit.is_some() && j <= hit.unwrap(),
     ] {
         let tail = s.get(from..)?;
@@ -58,11 +73,11 @@ verified_kernel! {
             tail@ == s@.subrange(from as int, s.len() as int),
             from <= i <= s.len(),
             s.len() as int - i == seen.index@,
-            forall|j: int| i <= j < s.len() ==> #[trigger] s[j] != a && s[j] != b,
+            forall|j: int| i <= j < s.len() ==> !crate::lemmas_ptext::rune_candidate(#[trigger] s[j], a, b, FOLD),
         ] {
             i -= 1;
             kernel_proof! { assert(*c == s@[i as int]); }
-            if *c == a || *c == b {
+            if rune_candidate::<FOLD>(*c, a, b) {
                 return Some(i);
             }
         });
@@ -72,26 +87,26 @@ verified_kernel! {
 
 verified_kernel! {
     #[inline(always)]
-    fn rune_chunk_hits(chunk: &[char; 8], a: char, b: char) -> [mask: u16]
+    fn rune_chunk_hits<const FOLD: bool>(chunk: &[char; 8], a: char, b: char) -> [mask: u16]
     requires []
     ensures [
         mask < 256,
         forall|i: u16| i < 8 ==> (#[trigger] (mask >> i) & 1 == 1) ==
-            (chunk@[i as int] == a || chunk@[i as int] == b),
+            crate::lemmas_ptext::rune_candidate(chunk@[i as int], a, b, FOLD),
     ] {
         // An eight-bit lane mask in a widened integer lets LLVM compare two
         // four-rune vectors and defer the bit packing until one of them hits.
-        let mask = (((chunk[0] == a) | (chunk[0] == b)) as u16)
-            | (((chunk[1] == a) | (chunk[1] == b)) as u16) << 1
-            | (((chunk[2] == a) | (chunk[2] == b)) as u16) << 2
-            | (((chunk[3] == a) | (chunk[3] == b)) as u16) << 3
-            | (((chunk[4] == a) | (chunk[4] == b)) as u16) << 4
-            | (((chunk[5] == a) | (chunk[5] == b)) as u16) << 5
-            | (((chunk[6] == a) | (chunk[6] == b)) as u16) << 6
-            | (((chunk[7] == a) | (chunk[7] == b)) as u16) << 7;
+        let mask = (rune_candidate::<FOLD>(chunk[0], a, b) as u16)
+            | (rune_candidate::<FOLD>(chunk[1], a, b) as u16) << 1
+            | (rune_candidate::<FOLD>(chunk[2], a, b) as u16) << 2
+            | (rune_candidate::<FOLD>(chunk[3], a, b) as u16) << 3
+            | (rune_candidate::<FOLD>(chunk[4], a, b) as u16) << 4
+            | (rune_candidate::<FOLD>(chunk[5], a, b) as u16) << 5
+            | (rune_candidate::<FOLD>(chunk[6], a, b) as u16) << 6
+            | (rune_candidate::<FOLD>(chunk[7], a, b) as u16) << 7;
         kernel_proof! {
             use crate::lemmas_ptext::{rune_hit_mask, unpack_rune_hit_mask};
-            let lanes = Seq::new(8, |i: int| chunk@[i] == a || chunk@[i] == b);
+            let lanes = Seq::new(8, |i: int| crate::lemmas_ptext::rune_candidate(chunk@[i], a, b, FOLD));
             assert(mask == rune_hit_mask(lanes));
             unpack_rune_hit_mask(lanes, mask);
         }
@@ -101,12 +116,12 @@ verified_kernel! {
 
 verified_kernel! {
     #[inline]
-    fn first_rune_pair(s: &[char], a: char, b: char, from: usize) -> [hit: Option<usize>]
+    fn first_rune_pair<const FOLD: bool>(s: &[char], a: char, b: char, from: usize) -> [hit: Option<usize>]
     requires []
     ensures [
         hit.is_some() ==> from <= hit.unwrap() < s.len()
-            && (s[hit.unwrap() as int] == a || s[hit.unwrap() as int] == b),
-        forall|j: int| from <= j < s.len() && (#[trigger] s[j] == a || s[j] == b)
+            && crate::lemmas_ptext::rune_candidate(s[hit.unwrap() as int], a, b, FOLD),
+        forall|j: int| from <= j < s.len() && crate::lemmas_ptext::rune_candidate(#[trigger] s[j], a, b, FOLD)
             ==> hit.is_some() && hit.unwrap() <= j,
     ] {
         let tail = s.get(from..)?;
@@ -117,9 +132,9 @@ verified_kernel! {
             from as int + 8 * chunks.len() + rest.len() == s.len(),
             forall|k: int| 0 <= k < chunks.len() ==> (#[trigger] chunks@[k])@ ==
                 s@.subrange(from as int + 8*k, from as int + 8*k + 8),
-            forall|j: int| from <= j < base ==> #[trigger] s[j] != a && s[j] != b,
+            forall|j: int| from <= j < base ==> !crate::lemmas_ptext::rune_candidate(#[trigger] s[j], a, b, FOLD),
         ] {
-            let mask = rune_chunk_hits(chunk, a, b);
+            let mask = rune_chunk_hits::<FOLD>(chunk, a, b);
             let end = base + 8;
             kernel_proof! { assert(chunk@ == s@.subrange(base as int, end as int)); }
             if mask != 0 {
@@ -131,7 +146,7 @@ verified_kernel! {
                         requires lane < 16, (mask >> lane) & 1 == 1, mask < 256;
                     assert((mask >> lane as u16) & 1 == 1);
                     assert forall|j: int| base <= j < base as int + lane
-                        implies #[trigger] s[j] != a && s[j] != b by {
+                        implies !crate::lemmas_ptext::rune_candidate(#[trigger] s[j], a, b, FOLD) by {
                         let k = (j - base) as u16;
                         assert(chunk@[k as int] == s@[j] && (mask >> k) & 1 == 0);
                     }
@@ -139,17 +154,17 @@ verified_kernel! {
                 return Some(base + lane);
             }
             kernel_proof! {
-                assert forall|j: int| base <= j < end implies #[trigger] s[j] != a && s[j] != b by {
+                assert forall|j: int| base <= j < end implies !crate::lemmas_ptext::rune_candidate(#[trigger] s[j], a, b, FOLD) by {
                     let k = (j - base) as u16;
                     assert(chunk@[k as int] == s@[j] && (mask >> k) & 1 == 0);
                 }
             }
             base = end;
         });
-        let hit = first_rune_pair_scalar(rest, a, b, 0);
+        let hit = first_rune_pair_scalar::<FOLD>(rest, a, b, 0);
         kernel_proof! {
             assert(rest@ == s@.subrange(base as int, s.len() as int));
-            assert forall|j: int| from <= j < s.len() && (#[trigger] s[j] == a || s[j] == b)
+            assert forall|j: int| from <= j < s.len() && crate::lemmas_ptext::rune_candidate(#[trigger] s[j], a, b, FOLD)
                 implies hit.is_some() && base as int + hit.unwrap() <= j by {
                 assert(rest@[j - base] == s@[j]);
             }
@@ -160,22 +175,22 @@ verified_kernel! {
 
 verified_kernel! {
     #[inline]
-    fn last_rune_pair(s: &[char], a: char, b: char, from: usize) -> [hit: Option<usize>]
+    fn last_rune_pair<const FOLD: bool>(s: &[char], a: char, b: char, from: usize) -> [hit: Option<usize>]
     requires []
     ensures [
         hit.is_some() ==> from <= hit.unwrap() < s.len()
-            && (s[hit.unwrap() as int] == a || s[hit.unwrap() as int] == b),
-        forall|j: int| from <= j < s.len() && (#[trigger] s[j] == a || s[j] == b)
+            && crate::lemmas_ptext::rune_candidate(s[hit.unwrap() as int], a, b, FOLD),
+        forall|j: int| from <= j < s.len() && crate::lemmas_ptext::rune_candidate(#[trigger] s[j], a, b, FOLD)
             ==> hit.is_some() && j <= hit.unwrap(),
     ] {
         let tail = s.get(from..)?;
         let (chunks, rest) = tail.as_chunks::<8>();
         // A hit in the right-edge remainder beats one in any full chunk.
         let mut base = s.len() - rest.len();
-        let hit = last_rune_pair_scalar(rest, a, b, 0);
+        let hit = last_rune_pair_scalar::<FOLD>(rest, a, b, 0);
         kernel_proof! {
             assert(rest@ == s@.subrange(base as int, s.len() as int));
-            assert forall|j: int| base <= j < s.len() && (#[trigger] s[j] == a || s[j] == b)
+            assert forall|j: int| base <= j < s.len() && crate::lemmas_ptext::rune_candidate(#[trigger] s[j], a, b, FOLD)
                 implies hit.is_some() && j <= base as int + hit.unwrap() by {
                 assert(rest@[j - base] == s@[j]);
             }
@@ -189,10 +204,10 @@ verified_kernel! {
             from as int + 8 * chunks.len() <= s.len(),
             forall|k: int| 0 <= k < chunks.len() ==> (#[trigger] chunks@[k])@ ==
                 s@.subrange(from as int + 8*k, from as int + 8*k + 8),
-            forall|j: int| base <= j < s.len() ==> #[trigger] s[j] != a && s[j] != b,
+            forall|j: int| base <= j < s.len() ==> !crate::lemmas_ptext::rune_candidate(#[trigger] s[j], a, b, FOLD),
         ] {
             let start = base - 8;
-            let mask = rune_chunk_hits(chunk, a, b);
+            let mask = rune_chunk_hits::<FOLD>(chunk, a, b);
             kernel_proof! { assert(chunk@ == s@.subrange(start as int, base as int)); }
             if mask != 0 {
                 let zeros = mask.leading_zeros();
@@ -205,7 +220,7 @@ verified_kernel! {
                     assert(lane < 8) by (bit_vector)
                         requires lane < 16, (mask >> lane as u16) & 1 == 1, mask < 256;
                     assert forall|j: int| start as int + lane < j < base
-                        implies #[trigger] s[j] != a && s[j] != b by {
+                        implies !crate::lemmas_ptext::rune_candidate(#[trigger] s[j], a, b, FOLD) by {
                         let k = (j - start) as u16;
                         assert(chunk@[k as int] == s@[j] && (mask >> k) & 1 == 0);
                     }
@@ -213,7 +228,7 @@ verified_kernel! {
                 return Some(start + lane);
             }
             kernel_proof! {
-                assert forall|j: int| start <= j < base implies #[trigger] s[j] != a && s[j] != b by {
+                assert forall|j: int| start <= j < base implies !crate::lemmas_ptext::rune_candidate(#[trigger] s[j], a, b, FOLD) by {
                     let k = (j - start) as u16;
                     assert(chunk@[k as int] == s@[j] && (mask >> k) & 1 == 0);
                 }
@@ -221,6 +236,38 @@ verified_kernel! {
             base = start;
         });
         None
+    }
+}
+
+verified_kernel! {
+    // Exact matching uses logical positions in reversed scan order.
+    #[inline]
+    fn next_folded_candidate(s: &[char], a: char, b: char, from: usize, forward: bool)
+        -> [hit: Option<usize>]
+    requires [from <= s.len()]
+    ensures [
+        hit.is_some() ==> from <= hit.unwrap() < s.len() && crate::lemmas_ptext::rune_candidate(
+            s[crate::lemmas_ptext::rune_scan_index(hit.unwrap() as int, s.len() as int, forward)], a, b, true),
+        forall |j: int| from <= j < s.len() && crate::lemmas_ptext::rune_candidate(
+            #[trigger] s[crate::lemmas_ptext::rune_scan_index(j, s.len() as int, forward)], a, b, true)
+            ==> hit.is_some() && hit.unwrap() <= j,
+    ] {
+        if forward {
+            first_rune_pair::<true>(s, a, b, from)
+        } else {
+            let n = s.len();
+            let prefix = &s[..n - from];
+            let last = last_rune_pair::<true>(prefix, a, b, 0);
+            kernel_proof! {
+                assert forall |j: int| from <= j < n && crate::lemmas_ptext::rune_candidate(
+                    #[trigger] s[n - 1 - j], a, b, true)
+                    implies last.is_some() && n - 1 - last.unwrap() <= j by {
+                    assert(prefix@[n - 1 - j] == s@[n - 1 - j]);
+                }
+            }
+            let last = last?;
+            Some(n - 1 - last)
+        }
     }
 }
 
@@ -238,7 +285,7 @@ macro_rules! ascii_scan {
                     ==> hit.is_some() && hit.unwrap() $order j,
             ] {
                 let (a, alternate) = ascii_pair(case_sensitive, b);
-                $find(s, a, alternate, from)
+                $find::<false>(s, a, alternate, from)
             }
         }
     };
@@ -257,7 +304,7 @@ macro_rules! scalar_scan {
                 forall|j: int| from <= j < s.len() && #[trigger] s[j] == needle
                     ==> hit.is_some() && hit.unwrap() $order j,
             ] {
-                $find(s, needle, needle, from)
+                $find::<false>(s, needle, needle, from)
             }
         }
     };
@@ -368,8 +415,8 @@ mod tests {
         assert_eq!(ascii_pair(false, b'A'), ('A', 'A'));
         assert_eq!(ascii_pair(true, b'a'), ('a', 'a'));
         assert_eq!(ascii_pair(false, 0xff), ('ÿ', 'ÿ'));
-        assert_eq!(first_rune_pair(&s, 'a', 'A', 1), Some(2));
-        assert_eq!(last_rune_pair(&s, 'a', 'A', 1), Some(3));
+        assert_eq!(first_rune_pair::<false>(&s, 'a', 'A', 1), Some(2));
+        assert_eq!(last_rune_pair::<false>(&s, 'a', 'A', 1), Some(3));
         assert_eq!(index_ascii_rune(&s, false, b'a', 0), Some(0));
         assert_eq!(last_index_ascii_rune(&s, true, b'a', 0), Some(2));
         assert_eq!(index_rune(&s, 'A', 1), Some(3));
@@ -397,16 +444,38 @@ mod tests {
             ] {
                 for from in (0..=runes.len() + 1).chain([usize::MAX]) {
                     assert_eq!(
-                        first_rune_pair(&runes, a, b, from),
-                        first_rune_pair_scalar(&runes, a, b, from),
+                        first_rune_pair::<false>(&runes, a, b, from),
+                        first_rune_pair_scalar::<false>(&runes, a, b, from),
                         "first: {runes:?}, ({a}, {b}), {from}"
                     );
                     assert_eq!(
-                        last_rune_pair(&runes, a, b, from),
-                        last_rune_pair_scalar(&runes, a, b, from),
+                        last_rune_pair::<false>(&runes, a, b, from),
+                        last_rune_pair_scalar::<false>(&runes, a, b, from),
                         "last: {runes:?}, ({a}, {b}), {from}"
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn chunked_fold_candidates_match_scalar_extrema() {
+        let alphabet = ['\u{bf}', '\u{c0}', 'A'];
+        let mut runes = ['x'; 25];
+        for mut word in 0..3_u32.pow(8) {
+            for rune in &mut runes[8..16] {
+                *rune = alphabet[(word % 3) as usize];
+                word /= 3;
+            }
+            for from in 0..=runes.len() {
+                let hit = |&c: &char| matches!(c, 'a' | 'A') || c >= '\u{c0}';
+                let first = runes[from..].iter().position(hit).map(|i| from + i);
+                let last = runes[..runes.len() - from].iter().rposition(hit);
+                assert_eq!(next_folded_candidate(&runes, 'a', 'A', from, true), first);
+                assert_eq!(
+                    next_folded_candidate(&runes, 'a', 'A', from, false),
+                    last.map(|i| runes.len() - 1 - i)
+                );
             }
         }
     }

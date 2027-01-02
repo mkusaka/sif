@@ -2,7 +2,10 @@
 
 use sif_util::chars::may_fold_to_ascii;
 
-use crate::kernels::{class::normalize_all, text::normalize_at};
+use crate::kernels::{
+    class::normalize_all,
+    text::{MIN_FOLD_CANDIDATE, normalize_at},
+};
 
 pub fn normalize_rune(r: char) -> char {
     // Every key maps to ASCII and is marked by the inexpensive fold bitmap.
@@ -605,6 +608,12 @@ const _: () = {
     let mut index = 0;
     while index < DATA[0].len() {
         assert!(DATA[0][index] == 0);
+        index += 1;
+    }
+    // The candidate scan uses plain ASCII comparisons below this cutoff.
+    index = 0;
+    while index < MIN_FOLD_CANDIDATE as usize {
+        assert!(DATA[PAGES[0] as usize][index] == 0);
         index += 1;
     }
 };
