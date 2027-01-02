@@ -618,6 +618,103 @@ verified_kernel! {
 
 verified_kernel! {
     #[inline]
+    fn ansi_candidate_byte(b: u8) -> [hit: bool]
+    requires []
+    ensures [hit == ansi_candidate(b)] {
+        matches!(b, b'\n' | 14 | 15 | 8 | 27)
+    }
+}
+
+verified_kernel! {
+    #[inline]
+    fn ansi_block_has_controls(block: &[u8; 16]) -> [hit: bool]
+    requires []
+    ensures [hit == (exists|i: int| 0 <= i < 16 && #[trigger] block@[i] <= 27)] {
+        // A minimum reduction vectorizes even when the caller branches on the result.
+        // The exact scanner handles false positives (e.g. tabs).
+        let mut lowest = u8::MAX;
+        verified_for!(b in block.iter(), seen, invariant [
+            seen.seq().len() == 16,
+            forall|i: int| 0 <= i < 16 ==> *(#[trigger] seen.seq()[i]) == block@[i],
+            (lowest <= 27) == (exists|i: int| 0 <= i < seen.index@ && #[trigger] block@[i] <= 27),
+        ] {
+            lowest = lowest.min(*b);
+            kernel_proof! { assert(*b == block@[seen.index@]); }
+        });
+        lowest <= 27
+    }
+}
+
+verified_kernel! {
+    #[inline]
+    fn ansi_candidate_scalar(bytes: &[u8]) -> [at: usize]
+    requires []
+    ensures [
+        at <= bytes.len(),
+        at < bytes.len() ==> ansi_candidate(bytes@[at as int]),
+        forall|j: int| 0 <= j < at ==> !ansi_candidate(#[trigger] bytes@[j]),
+    ] {
+        let mut i = 0;
+        verified_for!(b in bytes.iter(), seen, invariant [
+            i == seen.index@,
+            forall|j: int| 0 <= j < i ==> !ansi_candidate(#[trigger] bytes@[j]),
+        ] {
+            kernel_proof! { assert(*b == bytes@[i as int]); }
+            if ansi_candidate_byte(*b) { return i; }
+            i += 1;
+        });
+        i
+    }
+}
+
+verified_kernel! {
+    #[inline]
+    fn ansi_candidate_prefix(bytes: &[u8]) -> [at: usize]
+    requires []
+    ensures [
+        at <= bytes.len(),
+        at < bytes.len() ==> ansi_candidate(bytes@[at as int]),
+        forall|j: int| 0 <= j < at ==> !ansi_candidate(#[trigger] bytes@[j]),
+    ] {
+        let (blocks, tail) = bytes.as_chunks::<16>();
+        verified_for!((i, block) in blocks.iter().enumerate(), seen, invariant [
+            seen.seq().len() == blocks.len(),
+            16 * blocks.len() + tail.len() == bytes.len(),
+            forall|j: int| 0 <= j < blocks.len() ==> (#[trigger] blocks@[j])@ == bytes@.subrange(16*j, 16*j + 16),
+            forall|j: int| 0 <= j < blocks.len() ==> (#[trigger] seen.seq()[j]).0 == j && *seen.seq()[j].1 == blocks@[j],
+            forall|j: int| 0 <= j < 16 * seen.index@ ==> !ansi_candidate(#[trigger] bytes@[j]),
+        ] {
+            kernel_proof! { assert(i == seen.index@ && *block == blocks@[i as int]); }
+            let lane = if ansi_block_has_controls(block) { ansi_candidate_scalar(block) } else { 16 };
+            if lane < 16 {
+                kernel_proof! {
+                    assert(bytes@[16*i + lane] == block@[lane as int]);
+                    assert forall|j: int| 0 <= j < 16*i + lane implies !ansi_candidate(#[trigger] bytes@[j]) by {
+                        if j >= 16*i { assert(bytes@[j] == block@[j - 16*i]); }
+                    }
+                }
+                return 16 * i + lane;
+            }
+            kernel_proof! {
+                assert forall|j: int| 16*i <= j < 16*i+16 implies !ansi_candidate(#[trigger] bytes@[j]) by {
+                    assert(bytes@[j] == block@[j - 16*i]);
+                }
+            }
+        });
+        let base = blocks.len() * 16;
+        let lane = ansi_candidate_scalar(tail);
+        kernel_proof! {
+            if lane < tail.len() { assert(bytes@[base + lane] == tail@[lane as int]); }
+            assert forall|j: int| base <= j < base + lane implies !ansi_candidate(#[trigger] bytes@[j]) by {
+                assert(bytes@[j] == tail@[j - base]);
+            }
+        }
+        base + lane
+    }
+}
+
+verified_kernel! {
+    #[inline]
     fn ansi_escape<M: OscTerminator>(search: &mut M, s: &[u8]) -> [span: Option<(usize, usize)>]
     requires []
     ensures [match span {
@@ -676,7 +773,22 @@ verified_kernel! {
                             return Some((i, i + 1 + len));
                         }
                     }
-                    _ => (),
+                    8 | 27 => (), // Ignore non-actionable backspace and ESC.
+                    _ => {
+                        // The dispatch already rejected this byte. Scan subsequent bytes in blocks.
+                        let start = i + 1;
+                        kernel_proof! { assert(before_ansi_action(s@, start as int)); }
+                        if start == s.len() { return None; }
+                        let rest = &s[start..];
+                        let n = ansi_candidate_prefix(rest);
+                        kernel_proof! {
+                            assert forall|j: int| 0 <= j < start + n implies !#[trigger] ansi_action(s@, j) by {
+                                if j >= start { assert(s@[j] == rest@[j - start]); }
+                            }
+                        }
+                        i = start + n;
+                        continue;
+                    }
                 }
                 kernel_proof! { assert(!ansi_action(s@, i as int)); }
                 i += 1;

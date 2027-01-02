@@ -942,13 +942,13 @@ pub(crate) open spec fn ansi_extracted<S>(input: Seq<u8>, output: Seq<u8>, spans
     }
 }
 
-pub(crate) proof fn extracted_witness<S>(input: Seq<u8>, output: Option<Vec<u8>>, spans: Seq<ColoredSpan<S>>, steps: Seq<(int,int)>)
+pub(crate) proof fn extracted_witness<S>(input: Seq<u8>, output: Option<Seq<u8>>, spans: Seq<ColoredSpan<S>>, steps: Seq<(int,int)>)
     requires ansi_trace(input, steps),
         before_ansi_action(input.skip(trace_end(steps)), input.len() - trace_end(steps)),
-        output.is_some() ==> output.unwrap()@ == trace_bytes(input, steps) + input.skip(trace_end(steps)),
+        output.is_some() ==> output.unwrap() == trace_bytes(input, steps) + input.skip(trace_end(steps)),
         output.is_none() ==> steps.len() == 0,
         ordered_spans(spans, trace_runes(input, steps) + decoded_count(input.skip(trace_end(steps)))),
-    ensures ansi_extracted(input, if output.is_some() { output.unwrap()@ } else { input }, spans),
+    ensures ansi_extracted(input, if output.is_some() { output.unwrap() } else { input }, spans),
 {
     if output.is_none() {
         reveal_with_fuel(trace_bytes, 1);

@@ -268,20 +268,51 @@ pub fn extract_color<'a>(
     state: Option<&AnsiState>,
     proc: Option<&mut AnsiCallback<'_>>,
 ) -> (Cow<'a, [u8]>, Vec<AnsiOffset>, Option<AnsiState>) {
+    let mut bytes = Vec::new();
+    let mut offsets = Vec::new();
     match ansi_take(
         &mut OscSearch,
         &mut ColorObserver(proc),
         text,
         state.cloned(),
+        &mut bytes,
+        &mut offsets,
     ) {
         None => (Cow::Borrowed(b""), Vec::new(), None),
-        Some((bytes, offsets, state)) => (
-            bytes.map_or(Cow::Borrowed(text), Cow::Owned),
+        Some((owned, state)) => (
+            if owned {
+                Cow::Owned(bytes)
+            } else {
+                Cow::Borrowed(text)
+            },
             offsets,
             state,
         ),
     }
 }
+
+/// The record builder retains the allocations, not the previous record's content.
+pub(crate) fn extract_record_color<'a>(
+    text: &'a [u8],
+    state: Option<&AnsiState>,
+    bytes: &'a mut Vec<u8>,
+    offsets: &mut Vec<AnsiOffset>,
+) -> (&'a [u8], bool, Option<AnsiState>) {
+    let (owned, state) = ansi_take(
+        &mut OscSearch,
+        &mut ColorObserver(None),
+        text,
+        state.cloned(),
+        bytes,
+        offsets,
+    )
+    .expect("the record observer never cancels");
+    (if owned { bytes } else { text }, owned, state)
+}
+
+#[cfg(test)]
+#[path = "ansi_record_tests.rs"]
+mod record_tests;
 
 #[cfg(test)]
 mod view_tests {
