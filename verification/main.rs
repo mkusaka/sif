@@ -118,7 +118,7 @@ mod lemmas_ptext;
 
 #[path = "../crates/sif-util/src/kernel_bodies.rs"]
 mod text;
-use text::continuation_bits;
+use text::{continuation_bits, trimmed_len};
 #[path = "../crates/sif-util/src/text_bodies.rs"]
 mod text_loops;
 #[path = "../crates/sif-algo/src/table_bodies.rs"]

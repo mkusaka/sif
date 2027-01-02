@@ -53,22 +53,25 @@ pub fn runes_width_with(
         return (0, None);
     };
     let initial = Cluster::new(first, ambiguous);
-    let (end, width, overflow) = width_prefix(runes, limit, initial, |text, start, width, mut cluster| {
-        let mut end = start + 1;
+    let (end, width, overflow) = width_prefix(runes, limit, initial, |text, width, mut cluster| {
+        let mut end = 1;
         let cells = loop {
-            let Some(&ch) = text.get(end) else { break cluster.width };
+            let Some(&ch) = text.get(end) else {
+                break cluster.width;
+            };
             if let Some(completed) = cluster.push(ch, ambiguous) {
                 break completed;
             }
             end += 1;
         };
-        let w = match &text[start..end] {
+        let (current, rest) = text.split_at(end);
+        let w = match current {
             ['\t'] => tab_width(width, prefix_width, tabstop),
             ['\r', '\n'] => 2,
             ['\r' | '\n'] => 1,
             _ => cells,
         };
-        (end - start, w, cluster)
+        Some((rest, w, cluster))
     });
     (overflow.unwrap_or(width), overflow.map(|_| end))
 }
@@ -92,17 +95,17 @@ pub fn strings_width_with(
     ambiguous: AmbiguousWidth,
 ) -> (i32, Option<usize>) {
     let input = input.as_ref();
-    let (end, width, overflow) = width_prefix(input, limit, (), |text, start, width, ()| {
-        let (cluster, _, w) = step(&text[start..], ambiguous).expect("nonempty suffix");
+    let (end, width, overflow) = width_prefix(input, limit, (), |text, width, ()| {
+        let (cluster, rest, w) = step(text, ambiguous)?;
         let w = if cluster == b"\t" {
             tab_width(width, prefix_width, tabstop)
         } else {
             newline_width(cluster, w)
         };
-        (cluster.len(), w, ())
+        Some((rest, w, ()))
     });
     if let Some(w) = overflow {
-        (w, Some(scalars(&input[..end]).count()))
+        (w, Some(kernels::decoded_count(&input[..end])))
     } else {
         (width, None)
     }
@@ -130,9 +133,9 @@ pub fn truncate_with(
     ambiguous: AmbiguousWidth,
 ) -> (Vec<char>, i32) {
     let input = input.as_ref();
-    let (end, width, _) = width_prefix(input, limit, (), |text, start, _, ()| {
-        let (cluster, _, w) = step(&text[start..], ambiguous).expect("nonempty suffix");
-        (cluster.len(), newline_width(cluster, w), ())
+    let (end, width, _) = width_prefix(input, limit, (), |text, _, ()| {
+        let (cluster, rest, w) = step(text, ambiguous)?;
+        Some((rest, newline_width(cluster, w), ()))
     });
     (scalars(&input[..end]).collect(), width)
 }

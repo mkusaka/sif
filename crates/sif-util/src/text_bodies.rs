@@ -1,4 +1,34 @@
-use super::continuation_bits;
+use super::{continuation_bits, trimmed_len};
+
+verified_constants! {
+    pub(crate) const FOLD: u32 = 1 << 31;
+    pub(crate) const KNOWN: u32 = 1 << 16;
+}
+
+verified_kernel! {
+    #[inline]
+    fn cache_trim(metadata: u32, trim: u16) -> [updated: u32]
+    by bit_vector
+    requires []
+    ensures [
+        updated & FOLD == metadata & FOLD,
+        updated & KNOWN == KNOWN,
+        updated as u16 == metadata as u16 | trim,
+        metadata as u16 != 0 || updated as u16 == trim,
+    ] {
+        metadata | KNOWN | trim as u32
+    }
+}
+
+verified_kernel! {
+    #[inline]
+    fn discard_trim(metadata: u32) -> [updated: u32]
+    by bit_vector
+    requires []
+    ensures [updated & FOLD == metadata & FOLD, updated & !FOLD == 0,] {
+        metadata & FOLD
+    }
+}
 
 verified_kernel! {
     #[inline]
@@ -110,6 +140,40 @@ macro_rules! space_scans {
 space_scans!(leading_bytes, trailing_bytes, u8, as, char);
 space_scans!(leading_runes, trailing_runes, char);
 
+macro_rules! trim_scan {
+    ($name:ident, $leading:ident, $trailing:ident, $ty:ty) => {
+        verified_kernel! {
+            #[inline]
+            fn $name(text: &[$ty]) -> [trim: u16]
+            requires []
+            ensures [
+                trim == 0 <==> forall|i: int| 0 <= i < text.len() ==>
+                    vstd::std_specs::char::is_white_space((#[trigger] text[i]) as char),
+                trim > 0 ==> exists|lo: int, hi: int| 0 <= lo <= hi < text.len()
+                    && !vstd::std_specs::char::is_white_space((#[trigger] text[lo]) as char)
+                    && !vstd::std_specs::char::is_white_space((#[trigger] text[hi]) as char)
+                    && (forall|j: int| 0 <= j < lo || hi < j < text.len() ==>
+                        vstd::std_specs::char::is_white_space((#[trigger] text[j]) as char))
+                    && trim == vstd::math::min(hi - lo + 1, u16::MAX as int),
+            ] {
+                let trailing = $trailing(text);
+                let len = text.len();
+                if len == trailing { return 0; }
+                let leading = $leading(text);
+                kernel_proof! {
+                    let end = len as int - trailing;
+                    assert(!vstd::std_specs::char::is_white_space(text@[end - 1] as char));
+                    assert(leading < end);
+                    assert(!vstd::std_specs::char::is_white_space(text@[leading as int] as char));
+                }
+                trimmed_len(len, leading, trailing).min(u16::MAX as usize) as u16
+            }
+        }
+    };
+}
+trim_scan!(trimmed_bytes, leading_bytes, trailing_bytes, u8);
+trim_scan!(trimmed_runes, leading_runes, trailing_runes, char);
+
 macro_rules! suffix_scan {
     ($name:ident, $ty:ty $(, $cast:tt)*) => {
         verified_kernel! {
@@ -215,18 +279,17 @@ verified_kernel! {
     ] {
         let mut lines = Vec::new();
         let mut start = 0;
-        let mut i = 0;
-        verified_for!(c in text.iter(), seen, invariant [
-            i == seen.index@,
-            start <= i <= text.len(),
-            lines.len() == crate::lemmas_ptext::lf_count(text@, i as int, '\n'),
+        verified_for!(pair in text.iter().enumerate(), seen, invariant [
+            start <= seen.index@ <= text.len(),
+            lines.len() == crate::lemmas_ptext::lf_count(text@, seen.index@, '\n'),
             max_lines > 0 ==> lines.len() < max_lines,
             max_lines == 0 ==> lines.len() == 0,
             crate::lemmas_ptext::flatten_lines(lines@, lines.len() as int) =~= text@.take(start as int),
             forall|j: int| 0 <= j < lines.len() ==> crate::lemmas_ptext::logical_line(#[trigger] lines@[j], true),
-            forall|j: int| start <= j < i ==> #[trigger] text@[j] != '\n',
+            forall|j: int| start <= j < seen.index@ ==> #[trigger] text@[j] != '\n',
         ] {
-            kernel_proof! { assert(*c == text@[i as int]); }
+            let (i, c) = pair;
+            kernel_proof! { assert(i == seen.index@ && *c == text@[i as int]); }
             if *c == '\n' {
                 let end = i + 1;
                 let line = &text[start..end];
@@ -251,7 +314,6 @@ verified_kernel! {
                     return (lines, true);
                 }
             }
-            i += 1;
         });
         if lines.len() >= max_lines {
             (lines, true)
@@ -341,12 +403,11 @@ verified_kernel! {
         out.1.len() <= s.len(),
         s.len() > 0 ==> out.1.len() < s.len(),
     ] {
-        let mut i = 0;
-        verified_for!(b in s.iter(), seen, invariant [
-            i == seen.index@,
-            forall|j: int| 0 <= j < i ==> #[trigger] s@[j] != b'.',
+        verified_for!(pair in s.iter().enumerate(), seen, invariant [
+            forall|j: int| 0 <= j < seen.index@ ==> #[trigger] s@[j] != b'.',
         ] {
-            kernel_proof! { assert(*b == s@[i as int]); }
+            let (i, b) = pair;
+            kernel_proof! { assert(i == seen.index@ && *b == s@[i as int]); }
             if *b == b'.' {
                 kernel_proof! {
                     use crate::lemmas_ptext::{dot, dot_exists, dot_unique};
@@ -355,14 +416,13 @@ verified_kernel! {
                 }
                 return (decimal_field(&s[..i]), &s[i + 1..]);
             }
-            i += 1;
         });
         kernel_proof! {
             use crate::lemmas_ptext::{dot, dot_exists, dot_unique};
             dot_exists(s@);
-            dot_unique(s@, dot(s@), i as int);
-            assert(s@.take(i as int) =~= s@);
-            assert(s@.skip(i as int) =~= Seq::<u8>::empty());
+            dot_unique(s@, dot(s@), s.len() as int);
+            assert(s@.take(s.len() as int) =~= s@);
+            assert(s@.skip(s.len() as int) =~= Seq::<u8>::empty());
         }
         (decimal_field(s), &[])
     }
@@ -432,50 +492,62 @@ verified_kernel! {
 }
 
 verified_kernel! {
-    #[inline]
-    fn scalar_step(input: &[u8]) -> [n: usize]
+    #[inline(always)]
+    fn scalar_prefix(input: &[u8]) -> [out: (u32, usize)]
     requires []
     ensures [
-        n == crate::lemmas_ptext::scalar_step(input@),
-        n <= input.len(),
-        input.len() > 0 ==> n > 0,
+        out.1 == crate::lemmas_ptext::scalar_step(input@),
+        out.1 <= input.len(), input.len() > 0 ==> out.1 > 0,
+        vstd::utf8::is_scalar(out.0),
+        vstd::utf8::valid_first_scalar(input@) ==> out.0 == vstd::utf8::decode_first_scalar(input@),
+        !vstd::utf8::valid_first_scalar(input@) ==> out.0 == 0xfffd,
     ] {
         if input.is_empty() {
-            return 0;
+            return (0xfffd, 0);
         }
         let a = input[0];
         kernel_proof! { crate::lemmas_ptext::utf8_prefix(input@); }
-        let len = match a {
-            0..=0x7f => return 1,
-            0xc2..=0xdf => 2,
-            0xe0..=0xef => 3,
-            0xf0..=0xf4 => 4,
-            _ => return 1,
-        };
-        if input.len() < len {
-            return 1;
+        if a < 0x80 {
+            kernel_proof! { assert(a & 0x7f == a) by (bit_vector) requires a < 0x80; }
+            return (u32::from(a), 1);
         }
-        let b = input[1];
-        let lower = match a {
-            0xe0 => 0xa0,
-            0xf0 => 0x90,
-            _ => 0x80,
-        };
-        let upper = match a {
-            0xed => 0x9f,
-            0xf4 => 0x8f,
-            _ => 0xbf,
-        };
-        if b < lower || b > upper {
-            return 1;
+        if matches!(a, 0xc2..=0xdf) {
+            if input.len() >= 2 {
+                let b = input[1];
+                if matches!(b, 0x80..=0xbf) {
+                    let cp = (u32::from(a & 0x1f) << 6) | u32::from(b & 0x3f);
+                    kernel_proof! {
+                        assert(cp <= 0x7ff) by (bit_vector)
+                            requires cp == (((a & 31) as u32) << 6) | (b & 63) as u32;
+                    }
+                    return (cp, 2);
+                }
+            }
+        } else if matches!(a, 0xe0..=0xef) {
+            if input.len() >= 3 {
+                let (b, c) = (input[1], input[2]);
+                if matches!(b, 0x80..=0xbf) && matches!(c, 0x80..=0xbf)
+                    && (a != 0xe0 || b >= 0xa0) && (a != 0xed || b < 0xa0)
+                {
+                    let cp = (u32::from(a & 0xf) << 12) | (u32::from(b & 0x3f) << 6) | u32::from(c & 0x3f);
+                    kernel_proof! {
+                        assert(cp <= 0xffff) by (bit_vector)
+                            requires cp == (((a & 15) as u32) << 12) | (((b & 63) as u32) << 6) | (c & 63) as u32;
+                    }
+                    return (cp, 3);
+                }
+            }
+        } else if matches!(a, 0xf0..=0xf4) && input.len() >= 4 {
+            let (b, c, d) = (input[1], input[2], input[3]);
+            if matches!(b, 0x80..=0xbf) && matches!(c, 0x80..=0xbf) && matches!(d, 0x80..=0xbf)
+                && (a != 0xf0 || b >= 0x90) && (a != 0xf4 || b < 0x90)
+            {
+                let cp = (u32::from(a & 7) << 18) | (u32::from(b & 0x3f) << 12)
+                    | (u32::from(c & 0x3f) << 6) | u32::from(d & 0x3f);
+                return (cp, 4);
+            }
         }
-        if len >= 3 && (input[2] < 0x80 || input[2] >= 0xc0) {
-            return 1;
-        }
-        if len == 4 && (input[3] < 0x80 || input[3] >= 0xc0) {
-            return 1;
-        }
-        len
+        (0xfffd, 1)
     }
 }
 
@@ -489,46 +561,16 @@ verified_kernel! {
         vstd::utf8::valid_first_scalar(input@) ==> out.0 as u32 == vstd::utf8::decode_first_scalar(input@),
         !vstd::utf8::valid_first_scalar(input@) ==> out.0 == '\u{fffd}',
     ] {
-        let size = scalar_step(input);
-        if size == 0 {
-            return ('\u{fffd}', 0);
-        }
-        let leading = input[0];
-        let cp = match size {
-            1 if leading < 0x80 => {
-                kernel_proof! { assert(leading & 0x7fu8 == leading) by (bit_vector) requires leading < 0x80; }
-                return (leading as char, 1);
+        let Some(&first) = input.first() else { return ('\u{fffd}', 0); };
+        if first.is_ascii() {
+            kernel_proof! {
+                assert(first & 0x7fu8 == first) by (bit_vector) requires first < 0x80;
+                crate::lemmas_ptext::utf8_prefix(input@);
             }
-            1 => return ('\u{fffd}', 1),
-            2 => (u32::from(leading & 0x1f) << 6) | u32::from(input[1] & 0x3f),
-            3 => (u32::from(leading & 0xf) << 12) | (u32::from(input[1] & 0x3f) << 6)
-                | u32::from(input[2] & 0x3f),
-            _ => (u32::from(leading & 7) << 18) | (u32::from(input[1] & 0x3f) << 12)
-                | (u32::from(input[2] & 0x3f) << 6) | u32::from(input[3] & 0x3f),
-        };
-        kernel_proof! {
-            use vstd::utf8::*;
-            assert(valid_first_scalar(input@));
-            assert(cp == decode_first_scalar(input@));
-            assert(is_scalar(cp)) by {
-                let n = length_of_first_scalar(input@);
-                assert(n == size);
-                if n == 2 {
-                    let a = input@[0];
-                    let b = input@[1];
-                    assert(cp <= 0x7ff) by (bit_vector)
-                        requires cp == (((a & 31) as u32) << 6) | (b & 63) as u32;
-                }
-                if n == 3 {
-                    let a = input@[0];
-                    let b = input@[1];
-                    let c = input@[2];
-                    assert(cp <= 0xffff) by (bit_vector)
-                        requires cp == (((a & 15) as u32) << 12) | (((b & 63) as u32) << 6) | (c & 63) as u32;
-                }
-            }
+            return (first as char, 1);
         }
-        (char::from_u32(cp).expect("validated UTF-8 scalar"), size)
+        let (cp, n) = scalar_prefix(input);
+        (char::from_u32(cp).unwrap_or('\u{fffd}'), n)
     }
 }
 
@@ -550,7 +592,7 @@ verified_kernel! {
                 crate::lemmas_ptext::go_prefix_offset(bytes@.skip(offset as int), left as int),
         ] decreases [left] {
             let rest = &bytes[offset..];
-            let step = scalar_step(rest);
+            let step = scalar_prefix(rest).1;
             kernel_proof! { assert(rest@.skip(step as int) =~= bytes@.skip(offset as int + step)); }
             offset += step;
             left -= 1;
@@ -566,20 +608,41 @@ verified_kernel! {
 
 verified_kernel! {
     #[inline]
+    fn decoded_count(input: &[u8]) -> [count: usize]
+    requires []
+    ensures [count == crate::lemmas_ptext::decoded_count(input@), count <= input.len()] {
+        let mut rest = input;
+        let mut n = 0;
+        kernel_while!([!rest.is_empty()] invariant [
+            n as int + rest.len() <= input.len(),
+            crate::lemmas_ptext::decoded_count(input@) == n + crate::lemmas_ptext::decoded_count(rest@),
+        ] decreases [rest.len()] {
+            rest = &rest[scalar_prefix(rest).1..];
+            n += 1;
+        });
+        n
+    }
+}
+
+verified_kernel! {
+    #[inline]
     fn width_prefix<T, S>(text: &[T], limit: i32, initial: S,
-        step: impl Fn(&[T], usize, i32, S) -> (usize, i32, S)) -> [out: (usize, i32, Option<i32>)]
+        step: impl Fn(&[T], i32, S) -> Option<(&[T], i32, S)>) -> [out: (usize, i32, Option<i32>)]
     ghost [cuts: Seq<int>, widths: Seq<int>, states: Seq<S>]
     requires [
         states.len() == cuts.len(), states[0] == initial,
         crate::lemmas_ptext::cluster_partition(cuts, widths, text.len() as int),
         forall|j: int| 0 <= j <= widths.len() ==> 0 <=
             #[trigger] crate::lemmas_ptext::prefix_width(widths, j) <= i32::MAX,
-        forall|j: int| 0 <= j < widths.len() && (j == 0 || crate::lemmas_ptext::prefix_width(widths, j) <= limit)
-            ==> step.requires((text, (#[trigger] cuts[j]) as usize,
-                crate::lemmas_ptext::prefix_width(widths, j) as i32, states[j])),
-        forall|j: int, r: (usize, i32, S)| 0 <= j < widths.len() && #[trigger] step.ensures((
-            text, cuts[j] as usize, crate::lemmas_ptext::prefix_width(widths, j) as i32, states[j]), r)
-            ==> r.0 as int == cuts[j + 1] - cuts[j] && r.1 == widths[j] && r.2 == states[j + 1],
+        forall|j: int, suffix: &[T]| 0 <= j < widths.len()
+            && suffix@ == text@.skip(cuts[j])
+            && (j == 0 || crate::lemmas_ptext::prefix_width(widths, j) <= limit)
+            ==> #[trigger] step.requires((suffix, crate::lemmas_ptext::prefix_width(widths, j) as i32, states[j])),
+        forall|j: int, suffix: &[T], r: Option<(&[T], i32, S)>| 0 <= j < widths.len()
+            && suffix@ == text@.skip(cuts[j]) && #[trigger] step.ensures((
+                suffix, crate::lemmas_ptext::prefix_width(widths, j) as i32, states[j]), r)
+            ==> r.is_some() && r.unwrap().0@ == text@.skip(cuts[j + 1])
+                && r.unwrap().1 == widths[j] && r.unwrap().2 == states[j + 1],
     ]
     ensures [
         out.0 <= text.len(),
@@ -589,49 +652,55 @@ verified_kernel! {
             && (out.2.is_none() <==> j == widths.len())
             && (out.2.is_some() ==> out.2.unwrap() == crate::lemmas_ptext::prefix_width(widths, j + 1) > limit),
     ] {
-        let (mut end, mut width) = (0, 0);
-        let mut state = initial;
+        let (mut remaining, mut width, mut state) = (text, 0, initial);
         kernel_with_snapshot!([cluster] = [0int] {
-            kernel_while!([end < text.len()] invariant [
+            kernel_proof! { assert(text@.skip(0) =~= text@); }
+            kernel_while!([!remaining.is_empty()] invariant [
                 0 <= cluster <= widths.len(),
-                end <= text.len(),
-                end == cuts[cluster],
+                0 <= cuts[cluster] <= text.len(),
+                remaining@ == text@.skip(cuts[cluster]),
                 states.len() == cuts.len(), state == states[cluster],
                 crate::lemmas_ptext::cluster_partition(cuts, widths, text.len() as int),
                 width == crate::lemmas_ptext::prefix_width(widths, cluster),
                 forall|j: int| 0 <= j <= widths.len() ==> 0 <=
                     #[trigger] crate::lemmas_ptext::prefix_width(widths, j) <= i32::MAX,
-                forall|j: int| 0 <= j < widths.len() && (j == 0 || crate::lemmas_ptext::prefix_width(widths, j) <= limit)
-                    ==> step.requires((text, (#[trigger] cuts[j]) as usize,
-                        crate::lemmas_ptext::prefix_width(widths, j) as i32, states[j])),
-                forall|j: int, r: (usize, i32, S)| 0 <= j < widths.len() && #[trigger] step.ensures((
-                    text, cuts[j] as usize, crate::lemmas_ptext::prefix_width(widths, j) as i32, states[j]), r)
-                    ==> r.0 as int == cuts[j + 1] - cuts[j] && r.1 == widths[j] && r.2 == states[j + 1],
+                forall|j: int, suffix: &[T]| 0 <= j < widths.len()
+                    && suffix@ == text@.skip(cuts[j])
+                    && (j == 0 || crate::lemmas_ptext::prefix_width(widths, j) <= limit)
+                    ==> #[trigger] step.requires((suffix, crate::lemmas_ptext::prefix_width(widths, j) as i32, states[j])),
+                forall|j: int, suffix: &[T], r: Option<(&[T], i32, S)>| 0 <= j < widths.len()
+                    && suffix@ == text@.skip(cuts[j]) && #[trigger] step.ensures((
+                        suffix, crate::lemmas_ptext::prefix_width(widths, j) as i32, states[j]), r)
+                    ==> r.is_some() && r.unwrap().0@ == text@.skip(cuts[j + 1])
+                        && r.unwrap().1 == widths[j] && r.unwrap().2 == states[j + 1],
                 forall|k: int| 1 <= k <= cluster ==> #[trigger] crate::lemmas_ptext::prefix_width(widths, k) <= limit,
-            ] decreases [text.len() - end] {
-                kernel_proof! {
-                    assert(cluster < widths.len());
-                    assert(cluster == 0 || crate::lemmas_ptext::prefix_width(widths, cluster) <= limit);
-                    let modeled = crate::lemmas_ptext::prefix_width(widths, cluster) as i32;
-                    assert(modeled == width);
-                    assert(step.requires((text, cuts[cluster] as usize, modeled, states[cluster])));
-                }
-                let (len, w, next_state) = step(text, end, width, state);
+            ] decreases [remaining.len()] {
                 kernel_proof! {
                     use crate::lemmas_ptext::prefix_width;
-                    let modeled = prefix_width(widths, cluster) as i32;
-                    assert(step.ensures((text, cuts[cluster] as usize, modeled, states[cluster]), (len, w, next_state)));
-                    assert(len as int == cuts[cluster + 1] - cuts[cluster] && w == widths[cluster]);
-                    assert(next_state == states[cluster + 1]);
+                    assert(cluster < widths.len());
+                    assert(cluster == 0 || prefix_width(widths, cluster) <= limit);
+                    assert(step.requires((remaining, prefix_width(widths, cluster) as i32, states[cluster])));
+                }
+                let r = step(remaining, width, state);
+                kernel_proof! {
+                    use crate::lemmas_ptext::prefix_width;
+                    assert(step.ensures((remaining, prefix_width(widths, cluster) as i32, states[cluster]), r));
+                    assert(r.is_some());
+                }
+                let Some((rest, w, next_state)) = r else {
+                    return (text.len() - remaining.len(), width, None);
+                };
+                kernel_proof! {
+                    use crate::lemmas_ptext::prefix_width;
                     assert(width as int + w == prefix_width(widths, cluster + 1));
                     assert(0 <= width as int + w <= i32::MAX);
                 }
                 let next_width = width + w;
                 if next_width > limit {
-                    return (end, width, Some(next_width));
+                    return (text.len() - remaining.len(), width, Some(next_width));
                 }
                 width = next_width;
-                end += len;
+                remaining = rest;
                 state = next_state;
                 kernel_proof! { cluster = cluster + 1; }
             });
@@ -639,12 +708,12 @@ verified_kernel! {
                 use crate::lemmas_ptext::prefix_width;
                 if cluster < widths.len() { assert(cuts[cluster] < cuts[cluster + 1] <= text.len()); }
                 assert(cluster == widths.len());
-                assert(exists|j: int| 0 <= j <= widths.len() && #[trigger] cuts[j] == end
+                assert(exists|j: int| 0 <= j <= widths.len() && #[trigger] cuts[j] == text.len()
                     && prefix_width(widths, j) == width && j == widths.len()
                     && forall|k: int| 1 <= k <= j ==> #[trigger] prefix_width(widths, k) <= limit);
             }
         });
-        (end, width, None)
+        (text.len(), width, None)
     }
 }
 
@@ -677,7 +746,7 @@ verified_kernel! {
     #[inline]
     fn wrap_logical_line(line: &[char], wrapped: &mut Vec<Vec<char>>, max_lines: usize,
         wrap_cols: i32, wrap_sign_width: i32, wrap_word: bool,
-        first_overflow: impl Fn(&[char], i32) -> Option<usize>) -> [clipped: bool]
+        first_overflow: &impl Fn(&[char], i32) -> Option<usize>) -> [clipped: bool]
     requires [
         i32::MIN <= wrap_cols as int - wrap_sign_width <= i32::MAX,
         forall|s: &[char], cols: i32| cols == wrap_cols || cols == wrap_cols as int - wrap_sign_width
@@ -687,6 +756,7 @@ verified_kernel! {
     ]
     ensures [
         old(wrapped).len() <= final(wrapped).len(),
+        old(wrapped).len() <= max_lines ==> final(wrapped).len() <= max_lines,
         final(wrapped)@.take(old(wrapped).len() as int) =~= old(wrapped)@,
         clipped ==> final(wrapped).len() >= max_lines,
         !clipped ==> final(wrapped).len() <= max_lines,
@@ -708,6 +778,7 @@ verified_kernel! {
                 cols == wrap_cols || cols == wrap_cols as int - wrap_sign_width,
                 before == old(wrapped)@,
                 before.len() <= wrapped.len(),
+                before.len() <= max_lines ==> wrapped.len() <= max_lines,
                 wrapped@.take(before.len() as int) =~= before,
                 crate::lemmas_ptext::flatten_wrapped(wrapped@, before.len() as int, wrapped.len() as int)
                     =~= line@.take(line.len() - tail.len()),
@@ -752,6 +823,61 @@ verified_kernel! {
                 cols = wrap_cols - wrap_sign_width;
             })
         })
+    }
+}
+
+verified_kernel! {
+    #[inline]
+    fn wrap_lines(lines: &[&[char]], max_lines: usize, wrap_cols: i32, wrap_sign_width: i32,
+        wrap_word: bool, first_overflow: impl Fn(&[char], i32) -> Option<usize>) -> [out: (Vec<Vec<char>>, bool)]
+    requires [
+        i32::MIN <= wrap_cols as int - wrap_sign_width <= i32::MAX,
+        forall|s: &[char], cols: i32| cols == wrap_cols || cols == wrap_cols as int - wrap_sign_width
+            ==> #[trigger] first_overflow.requires((s, cols)),
+        forall|s: &[char], cols: i32, i: usize| #[trigger] first_overflow.ensures((s, cols), Some(i))
+            ==> i < s.len(),
+    ]
+    ensures [
+        out.0.len() <= max_lines,
+        !out.1 ==> crate::lemmas_ptext::flatten_wrapped(out.0@, 0, out.0.len() as int)
+            =~= crate::lemmas_ptext::flatten_lines(lines@, lines.len() as int),
+        out.1 ==> out.0.len() == max_lines &&
+            crate::lemmas_ptext::flatten_wrapped(out.0@, 0, out.0.len() as int)
+                .is_prefix_of(crate::lemmas_ptext::flatten_lines(lines@, lines.len() as int)),
+    ] {
+        let mut wrapped = Vec::new();
+        verified_for!(line in lines.iter(), seen, invariant [
+            wrapped.len() <= max_lines,
+            i32::MIN <= wrap_cols as int - wrap_sign_width <= i32::MAX,
+            crate::lemmas_ptext::flatten_wrapped(wrapped@, 0, wrapped.len() as int)
+                =~= crate::lemmas_ptext::flatten_lines(lines@, seen.index@),
+            forall|s: &[char], cols: i32| cols == wrap_cols || cols == wrap_cols as int - wrap_sign_width
+                ==> #[trigger] first_overflow.requires((s, cols)),
+            forall|s: &[char], cols: i32, i: usize| #[trigger] first_overflow.ensures((s, cols), Some(i))
+                ==> i < s.len(),
+        ] {
+            kernel_with_snapshot!(before = [wrapped@] {
+                let clipped = wrap_logical_line(line, &mut wrapped, max_lines, wrap_cols, wrap_sign_width, wrap_word, &first_overflow);
+                kernel_proof! {
+                    use crate::lemmas_ptext::{flatten_lines, flatten_lines_prefix, flatten_wrapped, flatten_wrapped_split};
+                    let k = seen.index@;
+                    let after = wrapped@;
+                    let suffix = flatten_wrapped(after, before.len() as int, after.len() as int);
+                    assert(*line == lines@[k]);
+                    assert(after.take(before.len() as int) =~= before);
+                    flatten_wrapped_split(after, before.len() as int, after.len() as int);
+                    if clipped {
+                        assert(wrapped.len() == max_lines);
+                        assert((flatten_lines(lines@, k) + suffix).is_prefix_of(flatten_lines(lines@, k + 1)));
+                        flatten_lines_prefix(lines@, k + 1, lines.len() as int);
+                    } else {
+                        assert(flatten_wrapped(after, 0, after.len() as int) =~= flatten_lines(lines@, k + 1));
+                    }
+                }
+                if clipped { return (wrapped, true); }
+            });
+        });
+        (wrapped, false)
     }
 }
 
@@ -848,5 +974,187 @@ verified_kernel! {
         let source = &src[from..];
         let n = source.len().min(dest.len());
         dest[..n].copy_from_slice(&source[..n]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn utf8_steps(bytes: &[u8]) -> Vec<(char, usize)> {
+        let mut expected = Vec::new();
+        for chunk in bytes.utf8_chunks() {
+            expected.extend(chunk.valid().chars().map(|c| (c, c.len_utf8())));
+            expected.extend(chunk.invalid().iter().map(|_| ('\u{fffd}', 1)));
+        }
+        expected
+    }
+
+    #[test]
+    fn decoded_prefixes_match_utf8_chunks() {
+        for cp in 0..=0x10ffff {
+            if let Some(c) = char::from_u32(cp) {
+                let mut bytes = [0; 4];
+                let encoded = c.encode_utf8(&mut bytes).as_bytes();
+                assert_eq!(scalar_prefix(encoded), (cp, encoded.len()));
+                assert_eq!(decode_scalar(encoded), (c, encoded.len()));
+            }
+        }
+        for a in 0..=255u8 {
+            for b in 0..=255u8 {
+                let bytes = [a, b, 0x80, 0x90, b'X', 0xf4, 0x90, 0x80, 0x80, 0xe2, 0x80];
+                let expected = utf8_steps(&bytes);
+                let mut at = 0;
+                assert_eq!(byte_offset(&bytes, 0), 0);
+                for (i, (c, width)) in expected.iter().copied().enumerate() {
+                    assert_eq!(decode_scalar(&bytes[at..]), (c, width), "{bytes:?} at {at}");
+                    at += width;
+                    assert_eq!(byte_offset(&bytes, i + 1), at, "{bytes:?}");
+                }
+                assert_eq!(decoded_count(&bytes), expected.len());
+                assert_eq!(byte_offset(&bytes, usize::MAX), bytes.len());
+                assert_eq!(decode_scalar(&bytes[at..]), ('\u{fffd}', 0));
+                // The SWAR sizing pass is deliberately not the malformed decoder.
+                assert_eq!(
+                    count_runes(&bytes),
+                    bytes.iter().filter(|&&x| x & 0xc0 != 0x80).count()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn text_scans_handle_empty_text_caps_and_whitespace_boundaries() {
+        assert_eq!(leading_bytes(b" \tX "), 2);
+        assert_eq!(trailing_bytes(b" \tX "), 1);
+        assert_eq!(leading_runes(&['\u{3000}', 'X', '\u{a0}', '\t']), 1);
+        assert_eq!(trailing_runes(&['\u{3000}', 'X', '\u{a0}', '\t']), 2);
+        assert_eq!(trailing_runes(&['\u{a0}', '\r']), 2);
+        assert_eq!(suffix_bytes(b"end!", &['d', '!']), Some(2));
+        assert_eq!(suffix_bytes(b"end!", &['!', 'd']), None);
+        assert_eq!(suffix_runes(&['é', 'a'], &[]), Some(2));
+        assert_eq!(suffix_runes(&['a'], &['é', 'a']), None);
+        assert_eq!(suffix_runes(&['é', 'a'], &['é', 'a']), Some(0));
+        assert_eq!(num_byte_lines(b"X", 0), (1, false));
+        assert_eq!(num_rune_lines(&['X'], 0), (0, true));
+        assert_eq!(num_rune_lines(&[], 0), (1, false));
+        assert_eq!(num_byte_lines(b"X\n", 1), (1, true));
+        assert_eq!(num_rune_lines(&['X', '\n'], 2), (2, false));
+        let chars = ['x', '\n', '\n', 'z', '\n'];
+        assert_eq!(split_lines(&chars, 0), (vec![&chars[..2]], true));
+        assert_eq!(
+            split_lines(&chars, 2),
+            (vec![&chars[..2], &chars[2..3]], true)
+        );
+        assert_eq!(
+            split_lines(&chars, 4),
+            (vec![&chars[..2], &chars[2..3], &chars[3..], &[]], false)
+        );
+    }
+
+    #[test]
+    fn trim_width_saturates_and_the_metadata_masks_do_not_overlap() {
+        assert_eq!(trimmed_bytes(b" \tA B\n"), 3);
+        assert_eq!(trimmed_runes(&['\u{3000}', 'A', '\u{a0}']), 1);
+        assert_eq!(trimmed_runes(&['\u{3000}', '\u{a0}']), 0);
+        assert_eq!(trimmed_bytes(&vec![b'x'; u16::MAX as usize + 1]), u16::MAX);
+        let known = cache_trim(FOLD, u16::MAX);
+        assert_eq!(known, FOLD | KNOWN | 0xffff);
+        assert_eq!(discard_trim(known), FOLD);
+        assert_eq!(discard_trim(cache_trim(0, 7)), 0);
+    }
+
+    #[test]
+    fn width_walk_and_wrap_keep_prefixes() {
+        fn step(text: &[u8], _: i32, w: i32) -> Option<(&[u8], i32, i32)> {
+            Some((text.get(1..)?, w, w + 1))
+        }
+        assert_eq!(width_prefix(b"abc", 2, 1, step), (1, 1, Some(3)));
+        assert_eq!(width_prefix(b"abc", 6, 1, step), (3, 6, None));
+        assert_eq!(width_prefix(b"abc", -1, 1, step), (0, 0, Some(1)));
+        assert_eq!(width_prefix(b"", -1, 1, step), (0, 0, None));
+        let chars = ['a', ' ', 'b', 'c', 'd', '\n'];
+        let by_count = |s: &[char], cols: i32| (s.len() > cols as usize).then_some(cols as usize);
+        assert_eq!(word_break(&[' ', 'x', '\t', 'x']), Some(2));
+        assert_eq!(word_break(&['x']), None);
+        let mut out = vec![vec!['!']];
+        assert!(wrap_logical_line(
+            &chars, &mut out, 2, 3, 0, true, &by_count
+        ));
+        assert_eq!(out, [vec!['!'], vec!['a', ' ']]);
+        let mut out = Vec::new();
+        assert!(!wrap_logical_line(
+            &chars, &mut out, 2, 3, 0, true, &by_count
+        ));
+        assert_eq!(out.concat(), chars);
+        assert_eq!(out, [vec!['a', ' '], vec!['b', 'c', 'd', '\n']]);
+        let lines: [&[char]; 2] = [&chars, &['x']];
+        assert_eq!(
+            wrap_lines(&lines, 2, 3, 0, true, by_count),
+            (out.clone(), true)
+        );
+        out.push(vec!['x']);
+        assert_eq!(wrap_lines(&lines, 3, 3, 0, true, by_count), (out, false));
+    }
+
+    #[test]
+    fn version_fields_match_standard_parsing_and_zero_padding() {
+        let max = isize::MAX.to_string();
+        let min = isize::MIN.to_string();
+        let over = format!("{}", isize::MAX as u128 + 1);
+        let under = format!("-{}", isize::MIN.unsigned_abs() as u128 + 1);
+        let values = [
+            "", ".", "-", "+", &max, &min, &over, &under, "+03", "-00", "-7", "ñ", "1_7", " 1",
+            "123",
+        ];
+        for a in values {
+            assert_eq!(decimal_field(a.as_bytes()), a.parse::<isize>().unwrap_or(0));
+            for b in values {
+                let a = format!("{a}.7..");
+                let b = format!("{b}.+7");
+                let key = |s: &str| {
+                    s.split('.')
+                        .map(|t| t.parse::<isize>().unwrap_or(0))
+                        .collect::<Vec<_>>()
+                };
+                let (mut a_key, mut b_key) = (key(&a), key(&b));
+                let n = a_key.len().max(b_key.len());
+                a_key.resize(n, 0);
+                b_key.resize(n, 0);
+                let want = a_key.cmp(&b_key);
+                let (first, rest) = next_version_field(a.as_bytes());
+                let (token, tail) = a.split_once('.').unwrap();
+                assert_eq!(
+                    (first, rest),
+                    (token.parse::<isize>().unwrap_or(0), tail.as_bytes())
+                );
+                assert_eq!(
+                    compare_version_fields(a.as_bytes(), b.as_bytes()).cmp(&0),
+                    want
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn case_emission_sparse_bitmap_and_scalar_copy() {
+        assert_eq!(
+            kebab_case("ÄBÖDefE", |c| c.to_lowercase().next().unwrap()),
+            "ä-bö-def-e"
+        );
+        assert!(!bitmap_contains(&[0b1000_0101], 128, 127));
+        for i in 0..8 {
+            assert_eq!(
+                bitmap_contains(&[0b1000_0101], 128, 128 + i),
+                [0, 2, 7].contains(&i)
+            );
+        }
+        assert!(!bitmap_contains(&[255], u32::MAX - 7, u32::MAX - 8));
+        assert!(bitmap_contains(&[255], u32::MAX - 7, u32::MAX));
+        let mut dest = ['?'; 4];
+        copy_byte_runes(&[0x20, 0xe9, b'A'], &mut dest[..2], 1);
+        assert_eq!(dest, ['é', 'A', '?', '?']);
+        copy_char_runes(&['x', 'é', '界'], &mut dest, 1);
+        assert_eq!(dest, ['é', '界', '?', '?']);
     }
 }

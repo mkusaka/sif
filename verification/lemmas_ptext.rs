@@ -201,6 +201,23 @@ pub proof fn flatten_push(s: Seq<&[char]>, line: &[char], n: int)
     if n > 0 { flatten_push(s, line, n - 1); }
 }
 
+/// CTFE checks every adjacent pair in production. This lemma lifts that
+/// linear check to the pairwise range ordering used by binary search. A
+/// table of run starts is the special case with singleton ranges.
+pub proof fn adjacent_ranges_ordered(ranges: Seq<(u32, u32)>, i: int, j: int)
+    requires
+        forall|k: int| 0 <= k < ranges.len() ==> (#[trigger] ranges[k]).0 <= ranges[k].1,
+        forall|k: int| 0 < k < ranges.len() ==> ranges[k - 1].1 < (#[trigger] ranges[k]).0,
+        0 <= i < j < ranges.len(),
+    ensures ranges[i].1 < ranges[j].0,
+    decreases j - i,
+{
+    if i + 1 < j {
+        adjacent_ranges_ordered(ranges, i, j - 1);
+        assert(ranges[j - 1].0 <= ranges[j - 1].1);
+    }
+}
+
 pub open spec fn graphic_ranges(s: Seq<(u32, u32)>) -> bool {
     (forall|i: int| 0 <= i < s.len() ==> (#[trigger] s[i]).0 <= s[i].1)
         && (forall|i: int, j: int| 0 <= i < j < s.len() ==> (#[trigger] s[i]).1 < (#[trigger] s[j]).0)
@@ -326,6 +343,37 @@ pub proof fn version_order_transitive(a: Seq<u8>, b: Seq<u8>, c: Seq<u8>)
     assert(version_less(a, c));
 }
 
+pub open spec fn version_keys_equal(a: Seq<u8>, b: Seq<u8>) -> bool {
+    forall|j: int| 0 <= j ==> version_key(a, j) == version_key(b, j)
+}
+
+pub open spec fn version_le(a: Seq<u8>, b: Seq<u8>) -> bool {
+    version_less(a, b) || version_keys_equal(a, b)
+}
+
+pub proof fn version_preorder(a: Seq<u8>, b: Seq<u8>, c: Seq<u8>)
+    requires version_le(a, b), version_le(b, c),
+    ensures version_le(a, c), version_le(a, a),
+{
+    if version_less(a, b) && version_less(b, c) {
+        version_order_transitive(a, b, c);
+    } else if version_less(a, b) {
+        let i = choose|i: int| i >= 0 && version_key(a, i) < version_key(b, i)
+            && forall|j: int| 0 <= j < i ==> version_key(a, j) == version_key(b, j);
+        assert(version_key(a, i) < version_key(c, i));
+        assert forall|j: int| 0 <= j < i implies version_key(a, j) == version_key(c, j) by {}
+        assert(version_less(a, c));
+    } else if version_less(b, c) {
+        let i = choose|i: int| i >= 0 && version_key(b, i) < version_key(c, i)
+            && forall|j: int| 0 <= j < i ==> version_key(b, j) == version_key(c, j);
+        assert(version_key(a, i) < version_key(c, i));
+        assert forall|j: int| 0 <= j < i implies version_key(a, j) == version_key(c, j) by {}
+        assert(version_less(a, c));
+    } else {
+        assert(version_keys_equal(a, c));
+    }
+}
+
 pub proof fn version_order_antisymmetric(a: Seq<u8>, b: Seq<u8>)
     requires version_less(a, b),
     ensures !version_less(b, a),
@@ -440,6 +488,16 @@ pub open spec fn go_prefix_offset(s: Seq<u8>, count: int) -> int
     else { scalar_step(s) + go_prefix_offset(s.skip(scalar_step(s)), count - 1) }
 }
 
+pub open spec fn decoded_count(s: Seq<u8>) -> int
+    decreases s.len(),
+{
+    if s.len() == 0 {
+        0
+    } else {
+        1 + decoded_count(s.skip(scalar_step(s)))
+    }
+}
+
 pub proof fn valid_prefix_boundary(s: Seq<u8>, n: int)
     requires vstd::utf8::valid_utf8(s), n >= 0,
     ensures vstd::utf8::is_char_boundary(s, go_prefix_offset(s, n)),
@@ -490,6 +548,39 @@ pub proof fn flatten_wrapped_push(s: Seq<Vec<char>>, line: Vec<char>, from: int,
     if to > from { flatten_wrapped_push(s, line, from, to - 1); }
 }
 
+
+pub proof fn flatten_wrapped_split(s: Seq<Vec<char>>, mid: int, end: int)
+    requires 0 <= mid <= end <= s.len(),
+    ensures
+        flatten_wrapped(s, 0, end) =~=
+            flatten_wrapped(s.take(mid), 0, mid) + flatten_wrapped(s, mid, end),
+    decreases end - mid,
+{
+    if mid < end {
+        flatten_wrapped_split(s, mid, end - 1);
+    } else {
+        take_preserves_flatten_wrapped(s, mid, mid);
+    }
+}
+
+proof fn take_preserves_flatten_wrapped(s: Seq<Vec<char>>, n: int, k: int)
+    requires 0 <= k <= n <= s.len(),
+    ensures flatten_wrapped(s.take(n), 0, k) =~= flatten_wrapped(s, 0, k),
+    decreases k,
+{
+    if k > 0 { take_preserves_flatten_wrapped(s, n, k - 1); }
+}
+
+pub proof fn flatten_lines_prefix(s: Seq<&[char]>, from: int, to: int)
+    requires 0 <= from <= to <= s.len(),
+    ensures flatten_lines(s, from).is_prefix_of(flatten_lines(s, to)),
+    decreases to - from,
+{
+    if from < to {
+        flatten_lines_prefix(s, from, to - 1);
+        assert(flatten_lines(s, to - 1).is_prefix_of(flatten_lines(s, to)));
+    }
+}
 
 pub assume_specification[ String::with_capacity ](capacity: usize) -> (s: String)
     ensures s@ == Seq::<char>::empty(),

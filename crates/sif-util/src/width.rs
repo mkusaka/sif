@@ -261,13 +261,13 @@ pub fn graphemes(input: &[u8], ambiguous: AmbiguousWidth) -> impl Iterator<Item 
 /// occupies one column, including both bytes in a CRLF cluster.
 #[inline]
 pub fn truncate_bytes(input: &[u8], limit: i32, ambiguous: AmbiguousWidth) -> (&[u8], i32) {
-    let (end, width, _) = width_prefix(input, limit, (), |text, start, _, ()| {
-        let (cluster, _, w) = step(&text[start..], ambiguous).expect("nonempty suffix");
+    let (end, width, _) = width_prefix(input, limit, (), |text, _, ()| {
+        let (cluster, rest, w) = step(text, ambiguous)?;
         let width = w + cluster
             .iter()
             .filter(|&&b| matches!(b, b'\r' | b'\n'))
             .count() as i32;
-        (cluster.len(), width, ())
+        Some((rest, width, ()))
     });
     (&input[..end], width)
 }

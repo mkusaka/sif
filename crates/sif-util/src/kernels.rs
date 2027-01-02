@@ -16,6 +16,10 @@ macro_rules! verified_kernel {
     };
 }
 
+macro_rules! verified_constants {
+    ($($item:item)*) => { $($item)* };
+}
+
 macro_rules! kernel_while {
     ([loop] invariant [$($invariant:tt)*] decreases [$($decreases:tt)*] $body:block) => {
         loop $body

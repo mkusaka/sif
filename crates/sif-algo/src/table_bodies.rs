@@ -6,7 +6,7 @@ verified_kernel! {
         pair.0 as u32 == b as u32,
         pair.1 as int == if !case_sensitive && b'a' <= b <= b'z' { b as int - 32 } else { b as int },
     ] {
-        let upper = if !case_sensitive && b >= b'a' && b <= b'z' {
+        let upper = if !case_sensitive && b.is_ascii_lowercase() {
             b - 32
         } else {
             b
@@ -25,19 +25,17 @@ verified_kernel! {
         forall|j: int| from <= j < s.len() && (#[trigger] s[j] == a || s[j] == b)
             ==> hit.is_some() && hit.unwrap() <= j,
     ] {
-        let Some(tail) = s.get(from..) else { return None; };
-        let mut i = 0;
-        verified_for!(c in tail.iter(), seen, invariant [
+        let tail = s.get(from..)?;
+        verified_for!(item in tail.iter().enumerate(), seen, invariant [
             from <= s.len(),
             tail@ == s@.subrange(from as int, s.len() as int),
-            i == seen.index@,
-            forall|j: int| from <= j < from as int + i ==> #[trigger] s[j] != a && s[j] != b,
+            forall|j: int| from <= j < from as int + seen.index@ ==> #[trigger] s[j] != a && s[j] != b,
         ] {
-            kernel_proof! { assert(*c == s@[from as int + i]); }
+            let (i, c) = item;
+            kernel_proof! { assert(i == seen.index@ && *c == s@[from as int + i]); }
             if *c == a || *c == b {
                 return Some(from + i);
             }
-            i += 1;
         });
         None
     }
@@ -53,7 +51,7 @@ verified_kernel! {
         forall|j: int| from <= j < s.len() && (#[trigger] s[j] == a || s[j] == b)
             ==> hit.is_some() && j <= hit.unwrap(),
     ] {
-        let Some(tail) = s.get(from..) else { return None; };
+        let tail = s.get(from..)?;
         let mut i = s.len();
         verified_for!(c in tail.iter().rev(), seen, invariant [
             from <= s.len(),
@@ -202,5 +200,59 @@ verified_kernel! {
     ] {
         let b = paged_byte(pages, data, r as u32);
         if b == 0 { r } else { b as char }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_hits_are_directional_and_bound_to_the_suffix() {
+        let s = ['A', 'q', 'a', 'A'];
+        assert_eq!(ascii_pair(false, b'a'), ('a', 'A'));
+        assert_eq!(ascii_pair(false, b'A'), ('A', 'A'));
+        assert_eq!(ascii_pair(true, b'a'), ('a', 'a'));
+        assert_eq!(ascii_pair(false, 0xff), ('ÿ', 'ÿ'));
+        assert_eq!(first_rune_pair(&s, 'a', 'A', 1), Some(2));
+        assert_eq!(last_rune_pair(&s, 'a', 'A', 1), Some(3));
+        assert_eq!(index_ascii_rune(&s, false, b'a', 0), Some(0));
+        assert_eq!(last_index_ascii_rune(&s, true, b'a', 0), Some(2));
+        assert_eq!(index_rune(&s, 'A', 1), Some(3));
+        assert_eq!(last_index_rune(&s, 'q', 2), None);
+        assert_eq!(last_index_rune(&s, 'A', usize::MAX), None);
+    }
+
+    #[test]
+    fn tables_handle_endpoints_holes_and_the_sentinel_page() {
+        let table = [(2, 4, (), ()), (7, 9, (), ())];
+        for (cp, hit) in [
+            None,
+            None,
+            Some(0),
+            Some(0),
+            Some(0),
+            None,
+            None,
+            Some(1),
+            Some(1),
+            Some(1),
+            None,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(interval_entry(&table, cp as u32), hit);
+        }
+        assert_eq!(interval_entry::<(), ()>(&[], 0), None);
+        let mut pages = [0; 257];
+        let mut data = [[0; 256]; 10];
+        pages[0xff] = 9;
+        data[9][0x21] = b'A';
+        assert_eq!(paged_byte(&pages, &data, 0xff21), b'A');
+        assert_eq!(paged_byte(&pages, &data, 0x1ff21), 0);
+        assert_eq!(paged_byte(&pages, &data, u32::MAX), 0);
+        assert_eq!(normalize_at(&pages, &data, 'Ａ'), 'A');
+        assert_eq!(normalize_at(&pages, &data, 'Ｚ'), 'Ｚ');
     }
 }

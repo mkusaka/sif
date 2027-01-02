@@ -10,10 +10,10 @@ use std::sync::{
 };
 
 use crate::kernels::{
-    bitmap_contains, byte_offset, copy_byte_runes, copy_char_runes, count_runes, leading_bytes,
-    leading_runes, num_byte_lines, num_rune_lines, raw_span_end,
-    shared_trim_end, split_lines, suffix_bytes, suffix_runes, trailing_bytes, trailing_runes,
-    trim_right_end, trimmed_len, width_prefix, wrap_logical_line,
+    FOLD, KNOWN, bitmap_contains, byte_offset, cache_trim, copy_byte_runes, copy_char_runes,
+    count_runes, discard_trim, leading_bytes, leading_runes, num_byte_lines, num_rune_lines,
+    raw_span_end, shared_trim_end, split_lines, suffix_bytes, suffix_runes, trailing_bytes,
+    trailing_runes, trim_right_end, trimmed_bytes, trimmed_runes, width_prefix, wrap_lines,
 };
 
 #[derive(Clone, Debug)]
@@ -157,9 +157,6 @@ pub struct Chars {
     pub index: i32,
 }
 
-const FOLD: u32 = 1 << 31;
-const KNOWN: u32 = 1 << 16;
-
 impl Default for Chars {
     fn default() -> Self {
         to_chars([])
@@ -277,7 +274,7 @@ impl Chars {
     pub fn uncached_copy(&self) -> Self {
         Self {
             text: self.text.clone(),
-            metadata: AtomicU32::new(self.metadata.load(Relaxed) & FOLD),
+            metadata: AtomicU32::new(discard_trim(self.metadata.load(Relaxed))),
             index: self.index,
         }
     }
@@ -370,18 +367,13 @@ impl Chars {
         if cached & KNOWN != 0 {
             return cached as u16;
         }
-        let len = self.len();
-        let trailing = self.trailing_whitespaces();
-        // If a non-space exists, the two whitespace runs cannot overlap.
-        let leading = if len == trailing {
-            0
+        let trim = if let Some(bytes) = self.bytes() {
+            trimmed_bytes(bytes)
         } else {
-            self.leading_whitespaces()
+            trimmed_runes(self.runes().unwrap())
         };
-        let trim = trimmed_len(len, leading, trailing).min(u16::MAX.into()) as u16;
         // Readers can race to compute the same value from the immutable text.
-        self.metadata
-            .store(cached | KNOWN | u32::from(trim), Relaxed);
+        self.metadata.store(cache_trim(cached, trim), Relaxed);
         trim
     }
 
@@ -435,7 +427,8 @@ impl Chars {
                 invalid.bytes = invalid.bytes[..byte_offset(&invalid.bytes, end)].into();
             }
         }
-        *self.metadata.get_mut() &= FOLD;
+        let metadata = self.metadata.get_mut();
+        *metadata = discard_trim(*metadata);
     }
 
     /// Borrow ASCII, otherwise encode the displayed runes as UTF-8.
@@ -543,21 +536,15 @@ impl Chars {
             return (lines.into_iter().map(<[char]>::to_vec).collect(), overflow);
         }
 
-        let mut wrapped = Vec::new();
-        for line in lines {
-            if wrap_logical_line(
-                line,
-                &mut wrapped,
-                max_lines,
-                wrap_cols,
-                wrap_sign_width,
-                wrap_word,
-                |content, cols| width_overflow(content, tabstop, cols),
-            ) {
-                return (wrapped, true);
-            }
-        }
-        (wrapped, overflow)
+        let (wrapped, clipped) = wrap_lines(
+            &lines,
+            max_lines,
+            wrap_cols,
+            wrap_sign_width,
+            wrap_word,
+            |content, cols| width_overflow(content, tabstop, cols),
+        );
+        (wrapped, overflow || clipped)
     }
 }
 
@@ -577,37 +564,42 @@ impl fmt::Display for Chars {
 fn width_overflow(text: &[char], tabstop: i32, limit: i32) -> Option<usize> {
     let (prop, cells) = grapheme_info(*text.first()?);
     let initial = (TRANSITIONS[0][prop] & 15, prop, cells);
-    let (end, _, overflow) = width_prefix(text, limit, initial, |text, start, width, (mut state, first_prop, mut cell)| {
-        let mut i = start + 1;
-        let mut next = (first_prop, cell);
-        while let Some(&c) = text.get(i) {
-            let (prop, w) = grapheme_info(c);
-            let step = TRANSITIONS[state as usize][prop];
-            state = step & 15;
-            if step & 16 != 0 {
-                next = (prop, w);
-                break;
-            }
-            if first_prop == PICTOGRAPHIC {
-                match c {
-                    '\u{fe0e}' => cell = 1,
-                    '\u{fe0f}' => cell = 2,
-                    _ => {}
+    let (end, _, overflow) = width_prefix(
+        text,
+        limit,
+        initial,
+        |text, width, (mut state, first_prop, mut cell)| {
+            let mut i = 1;
+            let mut next = (first_prop, cell);
+            while let Some(&c) = text.get(i) {
+                let (prop, w) = grapheme_info(c);
+                let step = TRANSITIONS[state as usize][prop];
+                state = step & 15;
+                if step & 16 != 0 {
+                    next = (prop, w);
+                    break;
                 }
-            } else if first_prop != REGIONAL && first_prop != HANGUL_L {
-                cell += w;
+                if first_prop == PICTOGRAPHIC {
+                    match c {
+                        '\u{fe0e}' => cell = 1,
+                        '\u{fe0f}' => cell = 2,
+                        _ => {}
+                    }
+                } else if first_prop != REGIONAL && first_prop != HANGUL_L {
+                    cell += w;
+                }
+                cell += i32::from(c == '\r' || c == '\n');
+                i += 1;
             }
-            cell += i32::from(c == '\r' || c == '\n');
-            i += 1;
-        }
-        let first = text[start];
-        let advance = if first == '\t' {
-            tabstop - width % tabstop
-        } else {
-            cell + i32::from(first == '\r' || first == '\n')
-        };
-        (i - start, advance, (state, next.0, next.1))
-    });
+            let first = text[0];
+            let advance = if first == '\t' {
+                tabstop - width % tabstop
+            } else {
+                cell + i32::from(first == '\r' || first == '\n')
+            };
+            Some((&text[i..], advance, (state, next.0, next.1)))
+        },
+    );
     overflow.map(|_| end)
 }
 
@@ -1846,6 +1838,15 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn overwide_cluster_wraps_one_scalar_at_a_time_without_losing_any() {
+        let text = "👩\u{200d}🔬";
+        let (lines, clipped) = to_chars(text).lines(false, 10, 1, 0, 8, false);
+        assert!(!clipped);
+        assert_eq!(lines[0], ['👩']);
+        assert_eq!(lines.concat().into_iter().collect::<String>(), text);
     }
 
     #[test]
