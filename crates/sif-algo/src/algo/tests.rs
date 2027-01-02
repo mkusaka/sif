@@ -1,5 +1,8 @@
 use super::*;
-use crate::kernels::{SCORE_GAP_EXTENSION, SCORE_GAP_START};
+use crate::kernels::{
+    BONUS_CAMEL_123, BONUS_CONSECUTIVE, BONUS_FIRST_CHAR_MULTIPLIER, BONUS_NON_WORD,
+    SCORE_GAP_EXTENSION, SCORE_GAP_START, SCORE_MATCH, gap,
+};
 use sif_util::chars::to_chars;
 
 const WHITE: i16 = BONUS_BOUNDARY + 2;
@@ -1038,4 +1041,190 @@ fn prefilter_counts_each_rejected_item() {
             assert_eq!(slab.scan_counters.prefilter_rejected, count, "{input}");
         }
     }
+}
+
+#[test]
+fn v1_scan_and_fuzzy_scope_cover_all_small_alignments() {
+    use crate::kernels::scans::{fuzzy_index, v1_scan};
+
+    fn letters(len: usize, mask: usize) -> Vec<char> {
+        (0..len)
+            .map(|i| if mask & (1 << i) == 0 { 'a' } else { 'b' })
+            .collect()
+    }
+
+    for n in 0..=6 {
+        for text_mask in 0..(1 << n) {
+            let text = letters(n, text_mask);
+            for m in 1..=4 {
+                for pattern_mask in 0..(1 << m) {
+                    let pattern = letters(m, pattern_mask);
+                    let spans = (1..(1usize << n))
+                        .filter(|mask| mask.count_ones() as usize == m)
+                        .filter_map(|mask| {
+                            let mut picks = (0..n).filter(|i| mask & (1 << i) != 0);
+                            picks
+                                .clone()
+                                .map(|i| text[i])
+                                .eq(pattern.iter().copied())
+                                .then(|| {
+                                    (
+                                        picks.clone().next().unwrap(),
+                                        picks.next_back().unwrap() + 1,
+                                    )
+                                })
+                        })
+                        .collect::<Vec<_>>();
+                    for forward in [true, false] {
+                        let expected = spans
+                            .iter()
+                            .copied()
+                            .min_by_key(|&(s, e)| if forward { (e, n - s) } else { (n - s, e) });
+                        assert_eq!(
+                            v1_scan(n, m, forward, |p| pattern[p], |i, c| text[i] == c),
+                            expected
+                        );
+                    }
+                    let scope = fuzzy_index(
+                        n,
+                        &pattern,
+                        |c, from| (from..n).find(|&i| text[i] == c),
+                        |c, from| (from..n).rfind(|&i| text[i] == c),
+                    );
+                    if let Some(scope) = scope {
+                        assert!(!spans.is_empty());
+                        assert!(
+                            spans
+                                .iter()
+                                .all(|&(s, e)| scope.start <= s && e <= scope.end)
+                        );
+                        assert_eq!(
+                            scope.start,
+                            text.iter()
+                                .position(|c| *c == pattern[0])
+                                .unwrap()
+                                .saturating_sub(1)
+                        );
+                        assert_eq!(
+                            scope.end,
+                            text.iter().rposition(|c| *c == pattern[m - 1]).unwrap() + 1
+                        );
+                    } else {
+                        assert!(spans.is_empty());
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn scoring_window_carries_and_resets_the_chunk_bonus() {
+    use crate::kernels::scans::calculate_score;
+    let runes: Vec<char> = "xAB..CD".chars().collect();
+    let pattern = ['a', 'b', 'c', 'd'];
+    let raw = [0, 6, 9, 0, 0, 2, 0];
+    let score = |with_pos| {
+        calculate_score(
+            1,
+            runes.len(),
+            &pattern,
+            with_pos,
+            0,
+            |i| (runes[i].to_ascii_lowercase(), i),
+            |i| i,
+            |_, i| raw[i],
+        )
+    };
+    assert_eq!(score(true), (87, Some(vec![1, 2, 5, 6])));
+    assert_eq!(score(false), (87, None));
+}
+
+#[test]
+fn exact_restart_keeps_improving_overlaps_but_stops_at_the_boundary_threshold() {
+    use crate::kernels::scans::exact_scan;
+    let scheme = Scheme::default();
+    let text = sif_util::chars::to_chars("xaAa");
+    for forward in [true, false] {
+        let (m, pos) = exact_match_naive(
+            &scheme,
+            false,
+            false,
+            forward,
+            &text,
+            &['a', 'a'],
+            true,
+            &mut Slab::default(),
+        )
+        .unwrap();
+        assert_eq!((m.start, m.end, m.score, pos), (2, 4, 53, None));
+    }
+    assert_eq!(
+        exact_scan(5, 2, true, |_, _| true, |i| [0, 8, 10, 10, 0][i]),
+        Some((1, 3, 8))
+    );
+    assert_eq!(
+        exact_scan(5, 2, false, |_, _| true, |i| [10, 8, 7, 0, 0][i]),
+        Some((1, 3, 8))
+    );
+    assert_eq!(exact_scan(5, 2, true, |i, p| i == 4 && p == 0, |_| 0), None);
+}
+
+#[test]
+fn aligned_windows_choose_the_requested_trim_and_fold_both_sides_for_equal() {
+    use crate::kernels::scans::{equal_span, prefix_span, suffix_span};
+    assert_eq!(prefix_span(9, 4, 2), Some((2, 6)));
+    assert_eq!(prefix_span(4, 4, 1), None);
+    assert_eq!(suffix_span(9, 4, 2), Some((3, 7)));
+    assert_eq!(suffix_span(4, 4, 1), None);
+    assert_eq!(equal_span(9, 4, 2, 3), Some((2, 6)));
+    assert_eq!(equal_span(4, 0, 4, 4), None);
+
+    let text = sif_util::chars::to_chars(" É \t");
+    let scheme = Scheme::default();
+    let mut slab = Slab::default();
+    let (m, pos) = equal_match(&scheme, false, true, true, &text, &['é'], true, &mut slab).unwrap();
+    assert_eq!((m.start, m.end, m.score, pos), (1, 2, 36, None));
+    assert!(equal_match(&scheme, true, true, true, &text, &['é'], false, &mut slab).is_none());
+}
+
+#[test]
+fn boundary_and_class_kernels_distinguish_separator_and_chunk_kinds() {
+    use crate::kernels::scans::{boundary_ok, boundary_score, class_bonus, equal_score};
+    assert!(boundary_ok(1, 1, 0, 0, |_| unreachable!()));
+    assert!(boundary_ok(4, 1, 1, 0, |i| i != 1));
+    assert!(!boundary_ok(4, 1, 1, 0, |i| i == 0));
+    assert_eq!(boundary_score(2, 10, 10, true, true), 67);
+    assert_eq!(boundary_score(2, 10, 10, false, false), 72);
+    assert_eq!(equal_score(2, 8), 56);
+    assert_eq!(class_bonus(White, Number, 10, 9), 10);
+    assert_eq!(class_bonus(Delimiter, Upper, 10, 9), 9);
+    assert_eq!(class_bonus(Delimiter, White, 10, 9), 10);
+    assert_eq!(class_bonus(Lower, Upper, 10, 9), 7);
+    assert_eq!(class_bonus(Number, Number, 10, 9), 0);
+}
+
+#[test]
+fn folded_subsequence_and_prefilter_use_the_declared_predicates() {
+    use crate::kernels::scans::{fold_char, folded_subsequence, prefilterable};
+    let eq_ascii_pair = |c, p, upper| c == p || c == upper;
+    let text = ['A', 'x', 'B'];
+    assert!(folded_subsequence(&text, &['a', 'b'], false, eq_ascii_pair));
+    assert!(!folded_subsequence(&text, &['a', 'b'], true, eq_ascii_pair));
+    assert!(!folded_subsequence(
+        &text,
+        &['b', 'a'],
+        false,
+        eq_ascii_pair
+    ));
+    assert!(folded_subsequence(&[], &[], true, eq_ascii_pair));
+    assert!(!prefilterable(&['é', 'a'], true, true, |_| unreachable!()));
+    assert!(prefilterable(&['é'], true, true, |_| unreachable!()));
+    assert!(prefilterable(&['x', 'é'], false, false, |c| c == 'é'));
+    assert!(!prefilterable(&['É'], false, false, |_| false));
+    assert_eq!(fold_char('É', false, true, to_lower, normalize_rune), 'e');
+    assert_eq!(
+        fold_char('É', true, false, |_| unreachable!(), |_| unreachable!()),
+        'É'
+    );
 }

@@ -15,6 +15,18 @@ macro_rules! verified_kernel {
             }
         }
     };
+    ($(#[$attr:meta])* fn $name:ident generics [$($params:tt)*]
+        ($($arg:ident: $ty:ty),*) -> [$out:ident: $ret:ty]
+        ghost [$($witness:ident: $witness_ty:ty),+] requires [$($pre:tt)*] ensures [$($post:tt)*] $body:block) => {
+        use vstd::prelude::*;
+        vstd::prelude::verus! {
+            $(#[$attr])*
+            pub(crate) fn $name<$($params)*>($($arg: $ty),*, $(Ghost($witness): Ghost<$witness_ty>),+) -> ($out: $ret)
+                requires $($pre)*
+                ensures $($post)*
+            $body
+        }
+    };
     ($(#[$attr:meta])* fn $name:ident $(<const $n:ident: $nt:ty>)?
         ($($arg:ident: $ty:ty),*) -> [$out:ident: $ret:ty]
         $(ghost [$($witness:ident: $witness_ty:ty),+])?
@@ -78,6 +90,11 @@ macro_rules! kernel_proof {
 mod lemmas_algo;
 mod lemmas_core;
 mod lemmas_util;
+#[macro_use]
+mod lemmas_pv1;
+
+#[path = "../crates/sif-algo/src/scan_bodies.rs"]
+mod scans;
 
 #[path = "../crates/sif-util/src/kernel_bodies.rs"]
 mod text;
