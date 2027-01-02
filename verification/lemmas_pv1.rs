@@ -354,6 +354,27 @@ pub open spec fn exact_log(r: spec_fn(int, int) -> bool, n: int, m: int, up_to: 
     }
 }
 
+/// A conservative candidate: it may itself miss (including for boundary checks).
+pub open spec fn skip_head(r: spec_fn(int, int) -> bool, n: usize, from: usize, at: Option<usize>) -> bool {
+    &&& (at.is_some() ==> from <= at.unwrap() < n)
+    &&& forall |j: int| from <= j < at.unwrap_or(n) ==> !(#[trigger] r(j, 0))
+}
+
+pub proof fn log_without_head(r: spec_fn(int, int) -> bool, n: int, m: int, from: int, to: int)
+    requires 0 < m, 0 <= from <= to <= n, forall |j: int| from <= j < to ==> !(#[trigger] r(j, 0)),
+    ensures exact_log(r, n, m, from) == exact_log(r, n, m, to),
+    decreases to - from,
+{
+    if from < to {
+        let at = to - 1;
+        assert(!r(at, 0));
+        assert(!occurrence(r, n, m, at)) by {
+            if occurrence(r, n, m, at) { assert(r(at + 0, 0)); }
+        }
+        log_without_head(r, n, m, from, to - 1);
+    }
+}
+
 pub proof fn no_log_no_occurrence(r: spec_fn(int, int) -> bool, n: int, m: int, upto: int)
     requires 0 <= upto, exact_log(r, n, m, upto).len() == 0,
     ensures forall |at: int| 0 <= at < upto ==> !#[trigger] occurrence(r,n,m,at),

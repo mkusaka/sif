@@ -23,6 +23,7 @@ use crate::{
         score_split, v2_allowed,
     },
     normalize::normalize_rune,
+    runeindex::{index_ascii_rune, index_rune, last_index_ascii_rune, last_index_rune},
     unicode::{category, scorer_class, to_lower, to_upper},
 };
 
@@ -572,21 +573,60 @@ fn exact_match(
     if m > n {
         return None;
     }
-    ascii_fuzzy_index(
+    let scope = ascii_fuzzy_index(
         text,
         query.pattern,
         query.case_sensitive,
         disable_rune_prefilter,
     )?;
+    // A distant first candidate pays for the search setup. On short and dense
+    // lines prefer the scalar loop; when the rune prefilter is bypassed the
+    // full-width scope also prevents jumping over a folded/normalized hit.
+    let jump = n >= 64 && (if query.forward { scope.start } else { n - scope.end }) >= 16;
+    let head = query.pattern[if query.forward { 0 } else { m - 1 }];
     // Choose the representation once, outside the scan. ASCII needs no normalization.
-    let (start, end, score) = match (text.bytes(), text.runes()) {
-        (Some(bytes), _) => {
-            let mut query = query;
-            query.normalize = false;
-            exact_match_by(scheme, query, n, boundary, |i| char::from(bytes[i]))
+    let (start, end, score) = if let Some(bytes) = text.bytes() {
+        let query = Query {
+            normalize: false,
+            ..query
+        };
+        let get = |i| char::from(bytes[i]);
+        if jump {
+            exact_match_by(scheme, query, n, boundary, get, |i| {
+                if query.forward {
+                    try_skip(&bytes[i..], query.case_sensitive, head as u8).map(|at| i + at)
+                } else {
+                    try_skip_backwards(&bytes[..n - i], query.case_sensitive, head as u8)
+                        .map(|at| n - 1 - at)
+                }
+            })
+        } else {
+            exact_match_by(scheme, query, n, boundary, get, Some)
         }
-        (_, Some(runes)) => exact_match_by(scheme, query, n, boundary, |i| runes[i]),
-        _ => unreachable!("text is bytes or runes"),
+    } else {
+        let runes = text.runes().unwrap();
+        let get = |i| runes[i];
+        if jump {
+            exact_match_by(scheme, query, n, boundary, get, |i| {
+                if query.forward {
+                    if head.is_ascii() {
+                        index_ascii_rune(runes, query.case_sensitive, head as u8, i)
+                    } else {
+                        index_rune(runes, head, i)
+                    }
+                } else {
+                    let prefix = &runes[..n - i];
+                    let last = if head.is_ascii() {
+                        last_index_ascii_rune(prefix, query.case_sensitive, head as u8, 0)
+                    } else {
+                        last_index_rune(prefix, head, 0)
+                    };
+                    last.map(|at| n - 1 - at)
+                }
+            })
+        } else {
+            exact_match_by(scheme, query, n, boundary, get, Some)
+        }
     }?;
     matched(start, end, score, None)
 }
@@ -598,6 +638,7 @@ fn exact_match_by(
     len: usize,
     boundary: bool,
     get: impl Fn(usize) -> char,
+    next: impl Fn(usize) -> Option<usize>,
 ) -> Option<(usize, usize, i32)> {
     exact_scored(
         len,
@@ -607,6 +648,7 @@ fn exact_match_by(
         scheme.initial,
         scheme.white,
         |i| query.fold(get(i)),
+        next,
         |i| {
             let c = get(i);
             (query.fold(c), scheme.class(c))
