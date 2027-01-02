@@ -1168,10 +1168,9 @@ fn exact_restart_keeps_improving_overlaps_but_stops_at_the_boundary_threshold() 
         exact_scan(5, 2, false, |_, _| true, Some, |i| [10, 8, 7, 0, 0][i]),
         Some((1, 3, 8))
     );
-    assert_eq!(
-        exact_scan(5, 2, true, |i, p| i == 4 && p == 0, |_| Some(4), |_| 0),
-        None
-    );
+    let hit = |i, p| i == 4 && p == 0;
+    assert_eq!(exact_scan(5, 2, true, hit, Some, |_| 0), None);
+    assert_eq!(exact_scan(5, 2, true, hit, |_| Some(4), |_| 0), None);
 }
 
 // Exact matching before the skip callback: check every position when no prefix
