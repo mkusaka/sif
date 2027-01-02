@@ -160,6 +160,35 @@ They need an optimized build with line tables:
 cargo +1.101.0 test --profile bench -p sif-core --locked --test profiles -- --ignored
 ```
 
+## Comparisons with fzf and instruction budgets
+
+The `compare` job of the CI workflow builds the pinned fzf revision and compares
+filter output, the screens of `scripts/tmux-compare.sh`, and the commands that
+start a popup:
+
+```sh
+python3 scripts/popup-compare.py /path/to/fzf "$PWD/target/release/sif"
+```
+
+`popup-compare.py` puts fake `tmux` and `zellij` commands on the path. They record
+their arguments and the generated script, then act as the finder in the popup.
+
+`scripts/instructions.py` counts the instructions of filter commands with
+callgrind (Linux) and fails if a case takes 3% more than
+`benches/instructions.json`. After an intended change, run it with `--write` on
+x86-64 with the compiler of the CI job, or copy the counts that the job prints.
+
+## Coverage
+
+```sh
+cargo +1.101.0 llvm-cov --workspace --exclude profile-assert --summary-only
+```
+
+To include the integration suite, build and run everything in the environment
+printed by `cargo llvm-cov show-env --sh`, then use `cargo llvm-cov report`. Look at
+uncovered code, not at the percentage: unused code and features without any test
+both show up there.
+
 ## Mutation testing
 
 Install `cargo-mutants` 27.1.0. Use two workers, limit the compiler build jobs,

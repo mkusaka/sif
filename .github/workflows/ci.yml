@@ -73,6 +73,35 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo +1.101.0 test --profile bench -p sif-core --locked --test profiles -- --ignored
 
+  # Output, popup commands and screens of this build and of fzf, and the instructions it takes.
+  compare:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.101.0 --profile minimal && rustup default 1.101.0
+      - uses: Swatinem/rust-cache@v2
+      - run: |
+          sudo apt-get update
+          sudo apt-get install --yes tmux valgrind
+      - run: cargo build --release --locked
+      - name: Build fzf
+        run: |
+          commit=$(sed -n 's/^FZF_COMMIT=//p' scripts/integration.sh)
+          git init -q "$RUNNER_TEMP/original"
+          git -C "$RUNNER_TEMP/original" fetch -q --depth 1 https://github.com/junegunn/fzf "$commit"
+          git -C "$RUNNER_TEMP/original" checkout -q FETCH_HEAD
+          cd "$RUNNER_TEMP/original" && go build -o "$RUNNER_TEMP/fzf" .
+      - run: python3 scripts/diff-filter.py target/release/sif "$RUNNER_TEMP/fzf"
+      - run: python3 scripts/popup-compare.py "$RUNNER_TEMP/fzf" "$PWD/target/release/sif"
+      - run: scripts/tmux-compare.sh "$RUNNER_TEMP/fzf" target/release/sif
+        env:
+          LC_ALL: C.UTF-8
+      - name: Instruction budgets
+        if: success() || failure()
+        run: python3 scripts/instructions.py target/release/sif
+
   msrv:
     runs-on: ubuntu-24.04
     steps:
