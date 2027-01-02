@@ -30,11 +30,10 @@
 - **General shell quoting/splitting is not an identity.** The production Fish
   quoting of a single quote fails in the shellwords parser: that parser does not
   treat a backslash inside single quotes like Fish. Environment or command
-  expansion can also change a word. An ordinary test exercises this and the POSIX
-  default-parser round trip. There is no POSIX-only formal round-trip proof: its
-  encoder is in `sif-util/src/util_unix.rs`, and
-  the real decoder combines quote transitions with `String`, environment and
-  subprocess operations. No second Rust quote parser was introduced.
+  expansion can also change a word. The canonical POSIX single-word fast path
+  in the production scanner now has a [formal round-trip proof](popts.md).
+  The existing ordinary test exercises both the Fish counterexample and
+  the default POSIX parser.
 
 ## Contracts
 
@@ -337,15 +336,17 @@ ANSI style transitions, stripping and offset construction, link serialization an
 
 ### `crates/sif-core/src/tokenizer.rs`
 
-Regex/Unicode origin mapping, empty-literal decode, string parsing/formatting, join and transform are outside the byte partition theorem. `push_field` and `next_end` are reviewed adapters. Field selection already calls `field_bounds`.
+Regex/Unicode origin mapping, empty-literal decode, join and transform are outside the byte partition theorem. Range parsing and printing are covered by [the options proofs](popts.md). `push_field` and `next_end` are reviewed adapters. Field selection already calls `field_bounds`.
 
-- `new`, `is_full`, `ranges_to_string`, `parse_range`, `is_awk`, `regex_matches`, `tokenize`
+- `is_full`, `is_awk`, `regex_matches`, `tokenize`
 - `tokenize_decoded_fields`, `push_field`, `next_end`, `tokenize_impl`, `get_last_delimiter`, `strip_last_delimiter`, `join_tokens`
 - `transform`
 
 ### `crates/sif-core/src/shellwords.rs`
 
-See the shell-dialect counterexample. The scanner combines quote state with String, environment lookups and optional subprocess substitution.
+See the shell-dialect counterexample. The [canonical POSIX case](popts.md)
+is verified; the general scanner combines quote state with String,
+environment lookups and optional subprocess substitution.
 
 - `fmt`, `source`, `getenv`, `substitute`, `finish_word`, `parse`, `parse_with_envs`
 - `replace_env`, `shell_run`

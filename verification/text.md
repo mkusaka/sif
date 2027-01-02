@@ -162,11 +162,11 @@ proof:
   syscall_message,command_env,dedup_env,look_path,clean_path,executable,
   executable_fallback,shell_words,kill_command,kill_process_group,
   child_group_id,observe_exit,wait_readable,set_nonblock,read,set_stdin}`:
-  process/I/O and host errors are not modeled. Shell parsing/quoting and
-  environment/path normalization also contain unproved pure logic: they
-  work through unsupported `OsStr`/`Path` representations, callbacks or
-  iterators, and have not been recast to byte-slice specifications. The
-  child group and executable fallbacks still use OS error/`Pid` APIs.
+  process/I/O and host errors are not modeled. Byte quoting, the canonical
+  POSIX shell word path, and environment de-duplication are now covered by
+  [the options and quoting proofs](popts.md). General shell scanning and path
+  normalization still depend on the `OsStr`/`Path` adapters. The child group
+  and executable fallbacks still use OS error/`Pid` APIs.
 - `trace::{Recorder::flush,timestamp,record,checkpoint,now,complete,span,
   count,instant,Session::from_env,Session::finish}` and its `Drop` impls:
   timing, thread-local buffers, atomics and I/O are not modeled.
