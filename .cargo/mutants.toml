@@ -84,6 +84,9 @@ exclude_re = [
     # Page actions pass either +1 or -1; neither comparison can see zero.
     "terminal/actions_list\\.rs:\\d+:27: replace < with <= in EventLoop<'_>::move_page$",
     "terminal/actions_list\\.rs:\\d+:58: replace > with >= in EventLoop<'_>::move_page$",
+    # In single-select mode select_item rejects every insertion at capacity zero,
+    # even if reload tracking previously restored a pending selection.
+    "terminal/actions_list\\.rs:104:23: replace match guard multi with true in EventLoop<'_>::do_list_action$",
     # Follow is updated only after a move, when offset and previous are already unequal.
     "terminal/actions_preview\\.rs:\\d+:29: replace > with >= in EventLoop<'_>::scroll_preview_by$",
     # The cutoff only selects the sorting algorithm; both give the same order.

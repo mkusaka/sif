@@ -151,6 +151,21 @@ fn selections_follow_match_scope_and_selection_order() {
             );
         }
         if multi > 0 {
+            run(&mut loop_, "last");
+            for (binding, current, selection) in [
+                ("toggle-down", 2, &[4][..]),
+                ("toggle-up", 4, &[4, 2][..]),
+                ("toggle-up", 4, &[2][..]),
+                ("clear-selection", 4, &[][..]),
+            ] {
+                assert!(run(&mut loop_, binding), "{binding}");
+                assert_eq!(
+                    loop_.locked.list.current_index(),
+                    Some(current),
+                    "{binding}"
+                );
+                assert_eq!(selected(&loop_), selection, "{binding}");
+            }
             for (binding, expected, event) in [
                 ("enable-raw+pos(2)+select", &[1][..], true),
                 ("deselect-all", &[1][..], true), // The nonmatch survives.
@@ -171,8 +186,12 @@ fn bulk_selections_keep_order_after_an_individual_reselection() {
     let term = terminal(100, LayoutType::Default);
     publish(&term, Revision::default(), true, &[b"row".as_slice(); 70]);
     let mut loop_ = attach(&term, 5);
+    assert!(!run(&mut loop_, "deselect-all"));
+    assert!(selected(&loop_).is_empty());
     let before = loop_.locked.selection.version;
     assert!(run(&mut loop_, "select-all"));
+    assert_eq!(selected(&loop_), (0..70).collect::<Vec<_>>());
+    assert!(!run(&mut loop_, "select-all"));
     assert_eq!(selected(&loop_), (0..70).collect::<Vec<_>>());
     // Reload tracking saves these order keys independently of the run. Like
     // individual selections, every new key follows the previous high-water mark.
@@ -354,7 +373,7 @@ fn offsets_scroll_the_viewport_then_move_the_cursor_at_its_edge() {
 fn raw_actions_keep_focus_and_screen_row_across_result_orders() {
     let term = terminal(3, LayoutType::Default);
     let rows = [b"row".as_slice(); 11];
-    results(&term, &rows, &[9, 2, 6]);
+    results(&term, &rows, &[9, 2, 6, 0, 10]);
     let mut loop_ = attach(&term, 5);
     for (binding, current, raw, screen_row) in [
         ("up-match", 2, false, 1),
@@ -363,7 +382,9 @@ fn raw_actions_keep_focus_and_screen_row_across_result_orders() {
         ("up", 3, true, 2),
         ("up-match", 6, true, 5),
         ("down-match", 2, true, 1),
-        ("down-match", 2, true, 1), // No match in that direction.
+        ("offset-down", 2, true, 2),
+        ("down-match", 0, true, 0),
+        ("down-match", 0, true, 0), // No match in that direction.
         ("best", 9, true, 4),
         ("up", 10, true, 5),
         ("down", 9, true, 4),
@@ -416,6 +437,57 @@ fn raw_actions_keep_focus_and_screen_row_across_result_orders() {
     );
     run(&mut loop_, "enable-raw+pos(5)+disable-raw");
     assert_eq!(loop_.locked.list.current_index(), Some(6));
+}
+
+#[test]
+fn list_actions_during_a_held_update_handle_missing_focus() {
+    for (prepare, matches, binding, cursor) in [
+        ("last+reload(printf not-run)+wait", &[][..], "best", 0),
+        (
+            "enable-raw+last+reload(printf not-run)+wait",
+            &[3][..],
+            "disable-raw",
+            4,
+        ),
+    ] {
+        let term = terminal(0, LayoutType::Default);
+        publish(&term, Revision::default(), true, &[b"old".as_slice(); 5]);
+        let mut loop_ = attach(&term, 5);
+        run(&mut loop_, prepare);
+        loop_.finish_iteration();
+
+        // ReadFin can precede an older partial scan. Wait keeps the old cursor
+        // while a callback may still run its actions, including with no list rows
+        // visible (e.g. a short terminal). The reported position is not clamped
+        // by a redraw until the list is shown again.
+        term.update_count(4, true, None);
+        publish_ranked(
+            &term,
+            &[b"new".as_slice(); 4],
+            matches,
+            Revision::default(),
+            false,
+        );
+        loop_.locked.relock();
+        assert!(loop_.locked.wait.blocked);
+        assert_eq!(loop_.locked.list.cy, 4);
+        assert_eq!(loop_.locked.list.current_index(), None);
+        loop_.locked.windows.list = None;
+        assert!(loop_.prepare_batch(LoopEvent::Callback(VersionedCallback {
+            version: 0,
+            callback: Box::new(move |loop_| {
+                let invocations = actions(binding)
+                    .into_iter()
+                    .map(Invocation::from)
+                    .collect::<Vec<_>>();
+                assert!(loop_.do_actions(&invocations));
+            }),
+        })));
+        assert!(loop_.process_iteration());
+        assert!(!loop_.locked.list.raw);
+        assert_eq!(loop_.locked.list.cy, cursor, "{binding}");
+        loop_.locked.cancel_wait();
+    }
 }
 
 #[test]
