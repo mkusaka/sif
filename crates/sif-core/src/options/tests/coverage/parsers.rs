@@ -438,6 +438,34 @@ fn delimiter_and_nth_effects_match_filter_mode() {
         (r"(?P:name>a)", "x(?P:name>a)y", "x/y/"),
         (r"a{1001}", "xa{1001}y", "x/y/"),
         (r"[[:digit:]]", "a1٣b", "a/٣b/"),
+        (r"[\w]+", "a!b٣c", "/!/٣"),
+        (r"[\s]+", "a \tb\u{a0}c", "a/b\u{a0}c/"),
+        (r"[\D]+", "1ab2٣3", "1/2/3"),
+        (r"[\W]+", "a!٣b!c", "a/b/c"),
+        (r"[\S]+", " ab c ", " / / "),
+        (r"\s+", "a \tb\u{a0}c", "a/b\u{a0}c/"),
+        (r"\S+", " ab ٣ ", " / / "),
+        (r"\D+", "1ab2٣3", "1/2/3"),
+        (r"\w+", "!ab!٣!c", "!/!٣!/"),
+        (r"\W+", "a!٣b!c", "a/b/c"),
+        (r"\Qa\b\E+", r"xa\bby", "x/y/"),
+        (r"[\Qa\E]", r"x[\Qa\E]y", "x/y/"),
+        (r"\pL\d", "xa٣b4c", "xa٣/c/"),
+        (r"\p{L}", "1a2", "1/2/"),
+        ("[]a]+", "x]ay", "x/y/"),
+        (r"[ab]\d", "xa1y٣b2z", "x/y٣/z"),
+        ("[[a:]+", "x[a:y", "x/y/"),
+        ("[][]+", "x[]y", "x/y/"),
+        // Unlike a POSIX or Unicode space class, Go's does not include the vertical tab.
+        (r"\s+", "a\x0bb c", "a\x0bb/c/"),
+        // Negated classes take a whole character.
+        (r"x\S", "xαbxc", "/b/"),
+        (r"x\D", "xαbxc", "/b/"),
+        (r"x\W", "xαbxc", "/bxc/"),
+        ("[+--]", "a,b", "a/b/"),
+        ("a{2}", "xaaay", "x/ay/"),
+        ("a{2,3}", "xaaaay", "x/ay/"),
+        ("a{1000}", "xa{1000}y", "xa{1000}y//"),
     ] {
         for spelling in ["-d", "--delimiter"] {
             let opts = parsed(&[spelling, expression, "--accept-nth={1}/{2}/{3}"]);
@@ -446,6 +474,10 @@ fn delimiter_and_nth_effects_match_filter_mode() {
             assert_eq!(transform(&tokens, 0), expected.as_bytes(), "{expression}");
         }
     }
+    let opts = parsed(&["-d:", "--accept-nth=<{1}>"]);
+    let transform = opts.accept_nth.unwrap()(&opts.delimiter);
+    assert_eq!(transform(&tokenize(b"a:b", &opts.delimiter), 0), b"<a>");
+
     let opts = parsed(&["-d:", "-n2..", "--id-nth=-1", "--with-nth=<{-1}>{n}"]);
     assert_eq!(opts.nth, [Range { begin: 2, end: 0 }]);
     assert_eq!(opts.id_nth, [Range { begin: -1, end: 0 }]);
@@ -467,6 +499,8 @@ fn go_number_syntax_rounding_and_boundaries() {
         ("1_2.5_0e+1", 125.0),
         ("0x1.00000000000008p0", 1.0),
         ("0x1.00000000000008001p0", 1.0000000000000002),
+        ("0x1.000000000000080p0", 1.0),
+        ("0x1.000000000000081p0", 1.0000000000000002),
         ("0x1.00000000000018p0", 1.0000000000000004),
         ("0x1000000000000000p-60", 1.0),
         ("0x1p-1022", f64::MIN_POSITIVE),
@@ -490,6 +524,7 @@ fn go_number_syntax_rounding_and_boundaries() {
     }
     for input in [
         "0x1p1024",
+        "0x1p1025",
         "0x1.fffffffffffff8p1023",
         "1e999",
         "1__0",
@@ -513,6 +548,7 @@ fn go_number_syntax_rounding_and_boundaries() {
         ("1h2m3s4ms5us6ns", 3_723_004_005_006),
         ("-.25s32ms", -282_000_000),
         (".123456789123456789123456789s", 123_456_789),
+        ("0.90000000000000000000s", 900_000_000),
         ("1.s", 1_000_000_000),
         ("9223372036854775807ns", i64::MAX),
         ("-9223372036854775808ns", i64::MIN),

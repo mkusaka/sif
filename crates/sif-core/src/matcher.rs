@@ -367,7 +367,8 @@ fn run<S: Send + 'static>(
         };
         control.queue.lock().unwrap().running = false;
         control.change.notify_all();
-        if result.cancelled || cancelled() {
+        // A cancelled scan implies this, because the generation never goes back.
+        if cancelled() {
             continue;
         }
         if result.cacheable() {
@@ -524,11 +525,21 @@ mod tests {
             [SECOND_CHUNK, 0]
         );
         request.sort = false;
-        let unsorted = run(request).merger.unwrap();
+        let unsorted = run(request.clone()).merger.unwrap();
         assert_eq!(
             unsorted.iter().map(|r| r.index()).collect::<Vec<_>>(),
             [0, SECOND_CHUNK]
         );
+
+        // Cached chunk matches survive a minor revision, but not a major one.
+        let (cache, chunk) = (&request.pattern.cache, &request.chunks[0]);
+        cache.add(chunk, "marker", Default::default(), 0);
+        request.revision.bump_minor();
+        run(request.clone());
+        assert!(cache.lookup(chunk, "marker").is_some());
+        request.revision.bump_major();
+        run(request.clone());
+        assert!(cache.lookup(chunk, "marker").is_none());
     }
 
     #[test]

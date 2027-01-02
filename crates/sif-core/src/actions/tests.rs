@@ -386,6 +386,9 @@ fn named_key_chords_and_aliases() {
     for (name, error) in [
         ("", "missing"),
         ("Alt-ab", "unsupported key: Alt-ab"),
+        // The Kelvin sign becomes an ASCII k in lower case, but is not a letter key.
+        ("ctrl-\u{212a}", "unsupported key: ctrl-\u{212a}"),
+        ("ctrl-alt-\u{212a}", "unsupported key: ctrl-alt-\u{212a}"),
         ("Every(1", "unsupported key: Every(1"),
     ] {
         assert_eq!(parse_key_chords(name, "missing").unwrap_err(), error);

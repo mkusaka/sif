@@ -63,4 +63,19 @@ exclude_re = [
     # 2^63 or 2^63+1 is consumed (the same f64, with the same scale).
     "options/arguments\\.rs:\\d+:25: replace > with >= in parse_duration",
     "options/arguments\\.rs:\\d+:22: replace > with (?:>=|==) in parse_duration",
+    # The previous row is zipped with a shorter row, so one more element is never read.
+    "algo\\.rs:\\d+:(?:34|38): replace - with / in fuzzy_match_v2_inner",
+    # The run length is only compared with zero, and counting down never returns to it.
+    "algo\\.rs:\\d+:25: replace \\+= with -= in calculate_score",
+    # At 2^56 there is still room for one more digit, and rounding sees the same bits.
+    "options/parsers\\.rs:\\d+:22: replace < with <= in parse_float",
+    # Two options never have the same position on the command line.
+    "options/validation\\.rs:\\d+:67: replace < with <= in validate_options",
+    # At equal widths both branches append nothing.
+    "options/validation\\.rs:280:25: replace > with >= in post_process_options",
+    "options/validation\\.rs:\\d+:32: replace < with <= in post_process_options",
+    # The light renderer is always supported on Unix, so the right side is never evaluated.
+    "options/validation\\.rs:\\d+:68: replace > with (?:<|==|>=) in post_process_options",
+    # The cutoff only selects the sorting algorithm; both give the same order.
+    "result\\.rs:\\d+:20: replace < with (?:<=|==|>) in radix_sort_results",
 ]

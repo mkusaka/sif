@@ -41,7 +41,7 @@ jobs:
       fail-fast: false
       matrix:
         module:
-          - { name: matchers, crate: sif-algo, glob: 'algo.rs' }
+          - { name: matchers, crate: sif-algo, glob: 'algo.rs', features: profiling }
           - { name: search, crate: sif-algo, glob: '{indexbyte2,normalize,runeindex,unicode}.rs' }
           - { name: chars, crate: sif-util, glob: 'chars.rs' }
           - &width { name: width, crate: sif-util, glob: 'width.rs', shards: 16 }

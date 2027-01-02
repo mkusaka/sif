@@ -967,3 +967,27 @@ fn go_scores_and_positions_for_noncontiguous_and_normalized_matches() {
         }
     }
 }
+
+#[cfg(feature = "profiling")]
+#[test]
+fn prefilter_counts_each_rejected_item() {
+    // The Kelvin sign may fold to ASCII, so that text takes the folded feasibility pass.
+    for input in ["abc", "ab\u{212a}"] {
+        let text = to_chars(input.as_bytes());
+        let mut slab = Slab::unbounded();
+        for count in 1..=3 {
+            let result = fuzzy_match_v2(
+                &Scheme::default(),
+                false,
+                false,
+                true,
+                &text,
+                &['x', 'z'],
+                false,
+                &mut slab,
+            );
+            assert!(result.is_none());
+            assert_eq!(slab.scan_counters.prefilter_rejected, count, "{input}");
+        }
+    }
+}

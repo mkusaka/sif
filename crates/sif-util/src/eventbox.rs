@@ -244,4 +244,11 @@ mod tests {
         queue.set(Message(2));
         assert_eq!(generation(&queue), 2);
     }
+
+    #[test]
+    fn a_batch_publishes_every_event() {
+        let queue = EventBox::new();
+        queue.set_many([Message(1), Message(4)]);
+        assert!(queue.peek(1) && queue.peek(4));
+    }
 }

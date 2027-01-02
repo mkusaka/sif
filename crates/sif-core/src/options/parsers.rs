@@ -233,10 +233,9 @@ fn go_delimiter_regex(input: &str) -> Option<regex::bytes::Regex> {
                         match e {
                             's' => pattern.push_str(r"[\t\n\f\r ]"),
                             'S' => pattern.push_str(r"[^\t\n\f\r ]"),
-                            'd' => pattern.push_str("[0-9]"),
                             'D' => pattern.push_str("[^0-9]"),
-                            'w' => pattern.push_str("[0-9A-Za-z_]"),
                             'W' => pattern.push_str("[^0-9A-Za-z_]"),
+                            // ASCII-only, as in Go.
                             _ => {
                                 pattern.push_str("(?-u:\\");
                                 pattern.push(e);

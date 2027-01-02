@@ -533,3 +533,65 @@ fn ascii_candidate_bitmap_respects_record_and_word_boundaries() {
         }
     }
 }
+
+/// Records the batch filter admits, or `None` if it leaves the run to the scorer.
+fn batch_admits(records: &[&str], offset: usize, query: &str) -> Option<Vec<usize>> {
+    let mut bytes = vec![b'#'; offset];
+    let ranges: Vec<_> = records
+        .iter()
+        .map(|record| {
+            let start = bytes.len();
+            bytes.extend_from_slice(record.as_bytes());
+            bytes.push(0);
+            start..start + record.len()
+        })
+        .collect();
+    let arena = sif_util::chars::TextArena::new(&bytes);
+    let chunk = Chunk::new(
+        ranges
+            .into_iter()
+            .map(|range| Item {
+                text: arena.view(range),
+                ..Item::default()
+            })
+            .collect(),
+    );
+    let p = build(query, true, true, false, Case::Ignore);
+    let bits = ascii_batch_candidates(&chunk, &p.term_sets[0][0])?;
+    Some(
+        (0..records.len())
+            .filter(|&i| bits[i / 64] & (1u64 << (i % 64)) != 0)
+            .collect(),
+    )
+}
+
+#[test]
+fn ascii_batch_filter_consumes_each_matched_byte_once() {
+    let mut records = ["ordinary"; 20];
+    records[3] = "xxazxxxx";
+    records[5] = "xzaxxxxx";
+    for offset in [0, 10] {
+        for (query, expected) in [("za", vec![5]), ("zza", vec![]), ("zaa", vec![])] {
+            assert_eq!(
+                batch_admits(&records, offset, query),
+                Some(expected),
+                "{query} at {offset}"
+            );
+        }
+    }
+}
+
+#[test]
+fn ascii_batch_filter_skips_short_and_dense_runs() {
+    // Sixteen records and their separators: 127 bytes, then 128.
+    let mut records = ["ordinar"; 16];
+    assert_eq!(batch_admits(&records, 0, "za"), None);
+    records[15] = "ordinary";
+    assert_eq!(batch_admits(&records, 0, "za"), Some(vec![]));
+
+    let dense = ["zordinary"; 20];
+    assert_eq!(batch_admits(&dense, 0, "za"), None);
+    assert_eq!(batch_admits(&dense, 0, "z"), None);
+    // Repeated bytes are counted in the same pass, so density does not matter.
+    assert_eq!(batch_admits(&dense, 0, "zz"), Some(vec![]));
+}

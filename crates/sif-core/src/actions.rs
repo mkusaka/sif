@@ -771,9 +771,7 @@ pub fn parse_key_chords(
                             CTRL[usize::from(*c - b'a')].into()
                         }
                     }
-                    [b'f', d @ b'1'..=b'9'] if name.len() == 2 => {
-                        FUNCTION[usize::from(*d - b'1')].into()
-                    }
+                    [b'f', d @ b'1'..=b'9'] => FUNCTION[usize::from(*d - b'1')].into(),
                     _ if lower.starts_with("every(") && lower.ends_with(')') => {
                         parse_every_event(&name[6..name.len() - 1])?
                     }

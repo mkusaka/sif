@@ -11,6 +11,7 @@ fn runtime_minimum_height_counts_only_visible_absolute_rows() {
         (&["--height=40%", "--min-height=3"], 3),
         (&["--height=40%"], 12),
         (&["--height=40%", "--no-input"], 10),
+        (&["--height=40%", "--header=a\nb\nc"], 15),
         (&["--height=40%", "--info=inline"], 11),
         (&["--height=40%", "--input-border=top", "--no-info"], 12),
         (
@@ -450,4 +451,23 @@ fn preview_toggle_clears_a_one_off_reveal_and_size_format_keeps_the_unit() {
     ] {
         assert_eq!(value.to_string(), display);
     }
+}
+
+#[test]
+fn double_click_follows_enter_unless_it_is_bound() {
+    for (bindings, expected) in [
+        ("enter:up", ActionType::Up),
+        ("enter:up,double-click:down", ActionType::Down),
+    ] {
+        let opts = opts_for(&["--bind", bindings]);
+        let actions = &opts.keymap[&EventType::DoubleClick.into()];
+        assert_eq!(actions.len(), 1, "{bindings}");
+        assert_eq!(actions[0].t, expected, "{bindings}");
+    }
+}
+
+#[test]
+fn history_may_hold_a_single_entry() {
+    assert!(parse(&["--history-size=1"]).is_ok());
+    assert!(parse(&["--history-size=0"]).is_err());
 }
