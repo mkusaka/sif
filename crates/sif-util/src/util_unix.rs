@@ -214,7 +214,11 @@ fn dedup_env(environ: &[impl AsRef<OsStr>]) -> Vec<CString> {
         seen: HashSet::new(),
         entries: Vec::with_capacity(environ.len()),
     };
-    select_env_entries(environ.len(), |i| environ[i].as_ref().as_bytes(), &mut output);
+    select_env_entries(
+        environ.len(),
+        |i| environ[i].as_ref().as_bytes(),
+        &mut output,
+    );
     output.entries
 }
 

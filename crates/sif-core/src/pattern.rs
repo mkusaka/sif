@@ -19,7 +19,7 @@ use crate::{
     item::Item,
     kernels::{
         AsciiBatchRun, AsciiHits, AsciiNeedle, ChunkDriver, MatchDecision, ascii_pair, ascii_run,
-        query_piece, query_unescape, scan_items, term_group, term_operands,
+        query_edges, query_piece, query_unescape, scan_items, term_group, term_operands,
     },
     merger::Revision,
     options::{Case, Criterion, FuzzyAlgo},
@@ -99,10 +99,19 @@ pub fn parse_terms(fuzzy: bool, case: Case, normalize: bool, query: &str) -> Vec
         let lower: String = token.chars().map(algo::to_lower).collect();
         let case_sensitive = case == Case::Respect || case == Case::Smart && token != lower;
         let normalize = normalize && lower.chars().all(|c| algo::normalize_rune(c) == c);
-        let text = if case_sensitive { token.as_ref() } else { lower.as_str() };
+        let text = if case_sensitive {
+            token.as_ref()
+        } else {
+            lower.as_str()
+        };
         let (start, end, typ, inv) = term_operands(text.as_bytes(), fuzzy);
-        let (append, split, bar, next_split) =
-            term_group(!set.is_empty(), after_bar, switch_set, text == "|", start == end);
+        let (append, split, bar, next_split) = term_group(
+            !set.is_empty(),
+            after_bar,
+            switch_set,
+            text == "|",
+            start == end,
+        );
         after_bar = bar;
         switch_set = next_split;
         if append {
@@ -199,11 +208,8 @@ pub struct ItemMatch {
 }
 
 fn trim_query(query: &str) -> &str {
-    let mut text = query.trim_start_matches(' ');
-    while text.ends_with(' ') && !text.ends_with("\\ ") {
-        text = &text[..text.len() - 1];
-    }
-    text
+    let (start, end) = query_edges(query.as_bytes());
+    &query[start..end]
 }
 
 /// Scope a pattern cache to one set of options, revision, and exclusions.

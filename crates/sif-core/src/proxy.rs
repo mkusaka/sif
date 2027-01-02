@@ -32,19 +32,7 @@ pub const INTERNAL_ENV_PREFIX: &str = "__FZF_INTERNAL_";
 
 /// Records are separated by NUL; reject it in the command and drop environment entries containing it.
 pub fn become_records<T: AsRef<[u8]>>(command: impl AsRef<[u8]>, environ: &[T]) -> Vec<u8> {
-    let command = command.as_ref();
-    if command.contains(&0) {
-        return Vec::new();
-    }
-    let mut records = command.to_vec();
-    for env in environ {
-        let env = env.as_ref();
-        if !env.contains(&0) {
-            records.push(0);
-            records.extend_from_slice(env);
-        }
-    }
-    records
+    crate::kernels::encode_become(command.as_ref(), environ.len(), |i| environ[i].as_ref())
 }
 
 pub fn escape_single_quote(text: &str) -> String {
@@ -367,11 +355,7 @@ fn replay_environment() -> (Vec<Vec<u8>>, bool) {
         if key.starts_with(INTERNAL_ENV_PREFIX.as_bytes()) {
             continue;
         }
-        if key
-            .first()
-            .is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_')
-            && key.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_')
-        {
+        if crate::kernels::shell_identifier(key) {
             exports.push([b"export ", key, b"=", shell_quote(&value).as_bytes()].concat());
         } else if let Some(name) = key
             .strip_prefix(b"BASH_FUNC_")

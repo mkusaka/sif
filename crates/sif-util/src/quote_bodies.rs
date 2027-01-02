@@ -26,7 +26,7 @@ verified_kernel! {
         ] {
             kernel_with_snapshot!(old = [out@] {
                 match (style, *b) {
-                    (Quote::Posix, b'\'') => out.extend_from_slice(&[b'\'', b'\\', b'\'', b'\'']),
+                    (Quote::Posix, b'\'') => out.extend_from_slice(&[*b, b'\\', *b, *b]),
                     (Quote::Fish, b'\\' | b'\'') | (Quote::Nu, b'\\' | b'"') => {
                         out.extend_from_slice(&[b'\\', *b]);
                     }
@@ -237,5 +237,49 @@ verified_kernel! {
             });
         });
         out.reverse();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shell_dialect_encodings_and_canonical_raw_byte_round_trip() {
+        let all: Vec<_> = (0..=255).collect();
+        for bytes in [b"".as_slice(), b"a\\'\xff\"", b"''\n\\\t", all.as_slice()] {
+            let encoded = quote_bytes(bytes, Quote::Posix);
+            assert_eq!(scan_posix_word(&encoded).as_deref(), Some(bytes));
+        }
+        assert_eq!(
+            quote_bytes(b"a\\'\xff\"", Quote::Posix),
+            b"'a\\'\\''\xff\"'"
+        );
+        assert_eq!(quote_bytes(b"a\\'\xff\"", Quote::Fish), b"'a\\\\\\'\xff\"'");
+        assert_eq!(quote_bytes(b"a\\'\xff\"", Quote::Nu), b"\"a\\\\'\xff\\\"\"");
+        for noncanonical in [
+            b"".as_slice(),
+            b"'",
+            b"'x",
+            b"'a' 'b'",
+            b"'a''b'",
+            b"'a'\\'b'",
+        ] {
+            assert_eq!(scan_posix_word(noncanonical), None);
+        }
+        assert_eq!(
+            crate::util_unix::scan_posix_quoted_word("'猫'\\''犬'"),
+            Some("猫'犬".to_string())
+        );
+    }
+
+    #[test]
+    fn environment_separator_keeps_special_and_unkeyed_entries_distinct() {
+        assert_eq!(env_entry_separator(b""), None);
+        assert_eq!(env_entry_separator(b"A=1\0"), None);
+        assert_eq!(env_entry_separator(b"bare"), Some(None));
+        assert_eq!(env_entry_separator(b"A=1=2"), Some(Some(1)));
+        assert_eq!(env_entry_separator(b"=A=1=2"), Some(Some(2)));
+        assert_eq!(env_entry_separator(b"=A"), Some(Some(0)));
     }
 }

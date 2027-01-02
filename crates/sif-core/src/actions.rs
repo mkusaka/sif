@@ -610,8 +610,8 @@ pub fn parse_key_chords(
         input == "," || input.starts_with(",,") || input.ends_with(",,") || input.contains(",,,");
     let mut chords = KeyChords::new();
     let mut list = Vec::new();
-    for token in input
-        .split(',')
+    for token in original_parts(&input, &input, b',')
+        .map(|(part, _)| part)
         .chain(extra_comma.then_some(","))
         .filter(|s| !s.is_empty())
     {
@@ -1050,13 +1050,14 @@ fn argument_action(spec: &str) -> Option<ActionType> {
 fn original_parts<'a, 'b>(
     masked: &'a str,
     original: &'b str,
-    sep: char,
+    sep: u8,
 ) -> impl Iterator<Item = (&'a str, &'b str)> {
-    let mut offset = 0;
-    masked.split(sep).map(move |part| {
-        let start = offset;
-        offset += part.len() + 1;
-        (part, &original[start..start + part.len()])
+    let mut rest = Some((masked, original));
+    std::iter::from_fn(move || {
+        let (mask, text) = rest?;
+        let (end, next) = crate::kernels::pair_cut(mask.as_bytes(), sep);
+        rest = next.map(|i| (&mask[i..], &text[i..]));
+        Some((&mask[..end], &text[..end]))
     })
 }
 
@@ -1072,7 +1073,7 @@ fn parse_action_list(
     put_allowed: bool,
 ) -> Result<Vec<Action>, String> {
     use ActionType::*;
-    let mut parts = original_parts(masked, original, '+').peekable();
+    let mut parts = original_parts(masked, original, b'+').peekable();
     let mut actions = Vec::new();
     let mut pending = String::new();
     let mut first = true;
@@ -1159,7 +1160,7 @@ fn parse_action_list(
 pub fn parse_keymap(keymap: &mut Keymap, input: &str) -> Result<(), String> {
     let masked = mask_action_contents(input);
     let mut keys = Vec::new();
-    for (pair, original) in original_parts(&masked, input, ',') {
+    for (pair, original) in original_parts(&masked, input, b',') {
         let (name, action) = pair
             .split_once(':')
             .map_or((pair, None), |(key, action)| (key, Some(action)));

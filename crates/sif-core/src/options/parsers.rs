@@ -9,9 +9,9 @@ use sif_util::width::{AmbiguousWidth, graphemes, string_width};
 
 use super::*;
 use crate::kernels::{
-    BorderCode, border_code, float_lexeme, margin_slots, parse_i64, parse_nth,
-    parse_option_integer, preview_alternative, preview_header_token, preview_offset_token,
-    preview_sep_at, preview_size_token,
+    BorderCode, HexPlan, border_code, float_lexeme, hex_mantissa, hex_plan, margin_slots,
+    parse_i64, parse_nth, parse_option_integer, power_of_two_bits, preview_alternative,
+    preview_header_token, preview_offset_token, preview_sep_at, preview_size_token, round_hex,
 };
 use crate::tokenizer::{append_fields, strip_last_delimiter};
 
@@ -40,51 +40,22 @@ pub(crate) fn parse_float(input: &str) -> Result<f64, ()> {
         } else {
             i32::MAX
         });
-        let mantissa = input.as_bytes()[start..end].iter().copied().filter(|&b| b != b'_');
-        let mut value = 0_u64;
-        let mut shift = 0_i32;
-        let mut after_dot = false;
-        let mut sticky = false;
-        for b in mantissa {
-            if b == b'.' {
-                after_dot = true;
-                continue;
-            }
-            let digit = u64::from(char::from(b).to_digit(16).unwrap());
-            if value < (1 << 56) {
-                value = value * 16 + digit;
-                if after_dot {
-                    shift = shift.saturating_sub(4);
-                }
-            } else {
-                sticky |= digit != 0;
-                if !after_dot {
-                    shift = shift.saturating_add(4);
-                }
-            }
-        }
-        let shift = shift.saturating_add(exp);
+        let (value, shift, sticky) = hex_mantissa(&input.as_bytes()[start..end]);
         let n = if value == 0 {
             0.0
         } else {
             // Keep all guard bits until rounding, including for subnormals.
-            let bits = i64::from(u64::BITS - value.leading_zeros());
-            let top = i64::from(shift) + bits - 1;
-            if top > 1023 {
-                return Err(());
-            }
-            let drop = (bits - 53).max(-1074 - i64::from(shift));
-            if drop >= 64 {
-                0.0
-            } else if drop > 0 {
-                let half = 1_u64 << (drop - 1);
-                let rem = value & ((half << 1) - 1);
-                let base = value >> drop;
-                let rounded =
-                    base + u64::from(rem > half || rem == half && (sticky || base % 2 == 1));
-                (rounded as f64) * power_of_two((i64::from(shift) + drop) as i32)
-            } else {
-                (value as f64) * power_of_two(shift)
+            match hex_plan(u64::BITS - value.leading_zeros(), shift.saturating_add(exp)) {
+                HexPlan::Overflow => return Err(()),
+                HexPlan::Zero => 0.0,
+                HexPlan::Scale { drop, exponent } => {
+                    let rounded = if drop == 0 {
+                        value
+                    } else {
+                        round_hex(value, drop, sticky)
+                    };
+                    rounded as f64 * f64::from_bits(power_of_two_bits(exponent))
+                }
             }
         };
         if input.starts_with('-') { -n } else { n }
@@ -95,14 +66,6 @@ pub(crate) fn parse_float(input: &str) -> Result<f64, ()> {
         Err(())
     } else {
         Ok(value)
-    }
-}
-
-fn power_of_two(exp: i32) -> f64 {
-    if exp < -1022 {
-        f64::from_bits(1 << (exp + 1074))
-    } else {
-        f64::from_bits(((exp + 1023) as u64) << 52)
     }
 }
 
@@ -862,7 +825,9 @@ fn parse_preview_window_impl(
                 opts.info = false;
             }
             _ if preview_header_token(token.as_bytes()) => opts.header_lines = atoi(&token[1..])?,
-            _ if preview_size_token(token.as_bytes()) => opts.size = parse_size(token, 99.0, "window size")?,
+            _ if preview_size_token(token.as_bytes()) => {
+                opts.size = parse_size(token, 99.0, "window size")?
+            }
             _ if preview_offset_token(token.as_bytes()) => opts.scroll = token.into(),
             _ => return Err(format!("invalid preview window option: {token}")),
         }

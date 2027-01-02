@@ -1,5 +1,5 @@
 use vstd::prelude::*;
-use crate::parse::{BorderCode, Range, TermType};
+use crate::parse::{BorderCode, HexPlan, Range, TermType};
 use crate::quote::Quote;
 
 verus! {
@@ -8,6 +8,9 @@ pub open spec fn digit(b: u8) -> bool { b'0' <= b <= b'9' }
 
 pub assume_specification<T>[std::hint::black_box::<T>](value: T) -> (out: T)
     ensures out == value;
+
+pub assume_specification[i64::saturating_mul](a: i64, b: i64) -> (out: i64)
+    ensures out == vstd::math::min(i64::MAX as int, vstd::math::max(i64::MIN as int, (a as int) * b));
 
 pub(crate) open spec fn quote_mark(style: Quote) -> u8 {
     match style { Quote::Nu => b'"', _ => b'\'' }
@@ -219,16 +222,75 @@ pub open spec fn operator(s: Seq<u8>, fuzzy: bool) -> (usize, usize, TermType, b
         (end - if boundary { 1int } else { 0int }) as usize, typ, inverted)
 }
 
-pub open spec fn line_break(b: u8) -> bool { b == b'\r' || b == b'\n' }
-
-pub open spec fn body_bounds(s: Seq<u8>, lo: int, hi: int) -> bool {
-    0 <= lo <= hi <= s.len()
-        && (lo < hi ==> !line_break(s[lo]) && !line_break(s[hi - 1]))
-        && forall|i: int| 0 <= i < lo || hi <= i < s.len() ==> line_break(#[trigger] s[i])
+pub open spec fn http_marker(s: Seq<u8>, p: int) -> bool {
+    p + 5 <= s.len() && s[p] == b' ' && s[p + 1] == b'H' && s[p + 2] == b'T' && s[p + 3] == b'T' && s[p + 4] == b'P'
 }
 
-pub open spec fn trimmed_body(s: Seq<u8>, out: Seq<u8>) -> bool {
-    exists|lo: int, hi: int| #[trigger] body_bounds(s, lo, hi) && out == s.subrange(lo, hi)
+pub open spec fn get_prefix(s: Seq<u8>) -> bool {
+    s.len() >= 5 && s[0] == b'G' && s[1] == b'E' && s[2] == b'T' && s[3] == b' ' && s[4] == b'/'
+}
+
+pub open spec fn query_parameter_byte(b: u8) -> bool { b'a' <= b <= b'z' || digit(b) || b == b'=' || b == b'&' }
+
+pub open spec fn get_query(s: Seq<u8>, query: Seq<u8>) -> bool {
+    get_prefix(s) && (if query.len() == 0 { http_marker(s, 5) }
+    else { s.len() >= 6 && s[5] == b'?' && http_marker(s, query.len() as int + 6)
+        && query == s.subrange(6, query.len() as int + 6)
+        && forall|i: int| 0 <= i < query.len() ==> query_parameter_byte(#[trigger] query[i]) })
+}
+
+pub open spec fn identifier_head(b: u8) -> bool {
+    b'a' <= b <= b'z' || b'A' <= b <= b'Z' || b == b'_'
+}
+
+pub open spec fn identifier_byte(b: u8) -> bool { identifier_head(b) || digit(b) }
+
+pub open spec fn shell_identifier(s: Seq<u8>) -> bool {
+    s.len() > 0 && identifier_head(s[0]) && forall|i: int| 0 <= i < s.len() ==> identifier_byte(#[trigger] s[i])
+}
+
+pub open spec fn tmux_fragment(b: u8, final_byte: bool) -> Seq<u8> {
+    if b == b'#' { seq![b'#', b'#'] }
+    else if b == b';' && final_byte { seq![b'\\', b';'] }
+    else { seq![b] }
+}
+
+#[verifier::opaque]
+pub open spec fn tmux_escaped(s: Seq<u8>, n: int) -> Seq<u8>
+    decreases n,
+{
+    if n <= 0 { Seq::empty() }
+    else { tmux_escaped(s, n - 1) + tmux_fragment(s[n - 1], n == s.len()) }
+}
+
+pub open spec fn tmux_footprint(dim: int, window: int, percent: bool) -> int {
+    use vstd::math::{max, min};
+    let product = min(i64::MAX as int, max(i64::MIN as int, window * dim));
+    let cells = if percent { if product < 0 { -((-product) / 100) } else { product / 100 } } else { dim };
+    max(3, min(window, cells))
+}
+
+pub open spec fn line_break(b: u8, cr: bool) -> bool { b == b'\n' || cr && b == b'\r' }
+
+pub open spec fn body_bounds(s: Seq<u8>, lo: int, hi: int, cr: bool) -> bool {
+    0 <= lo <= hi <= s.len()
+        && (lo < hi ==> !line_break(s[lo], cr) && !line_break(s[hi - 1], cr))
+        && forall|i: int| 0 <= i < lo || hi <= i < s.len() ==> line_break(#[trigger] s[i], cr)
+}
+
+pub open spec fn trimmed_body(s: Seq<u8>, out: Seq<u8>, cr: bool) -> bool {
+    exists|lo: int, hi: int| #[trigger] body_bounds(s, lo, hi, cr) && out == s.subrange(lo, hi)
+}
+
+#[verifier::opaque]
+pub open spec fn encoded_env(entries: Seq<Seq<u8>>, count: int) -> Seq<u8>
+    decreases count,
+{
+    if count <= 0 { Seq::empty() }
+    else {
+        let prev = encoded_env(entries, count - 1);
+        if entries[count - 1].contains(0) { prev } else { prev + (seq![0u8] + entries[count - 1]) }
+    }
 }
 
 pub open spec fn action_closer(b: u8) -> Option<u8> {
@@ -391,6 +453,84 @@ pub open spec fn float_lexeme(s: Seq<u8>) -> Option<Option<(usize, usize, usize)
             if hex { Some(Some((start as usize, end as usize, (end + 1) as usize))) } else { Some(None) }
         } else { None }
     } else { None }
+}
+
+pub open spec fn mantissa_byte(b: u8) -> bool { radix_digit(b, true) || b == b'.' || b == b'_' }
+
+pub open spec fn nibble(b: u8) -> int {
+    if digit(b) { b - b'0' }
+    else if b'a' <= b <= b'f' { b - b'a' + 10 }
+    else if b'A' <= b <= b'F' { b - b'A' + 10 }
+    else { 0 }
+}
+
+pub open spec fn hex_value(s: Seq<u8>, end: int) -> int
+    decreases end,
+{
+    if end <= 0 { 0 }
+    else if radix_digit(s[end - 1], true) { 16 * hex_value(s, end - 1) + nibble(s[end - 1]) }
+    else { hex_value(s, end - 1) }
+}
+
+pub open spec fn hex_dot(s: Seq<u8>, end: int) -> bool {
+    exists|j: int| 0 <= j < end && #[trigger] s[j] == b'.'
+}
+
+pub open spec fn hex_tail_nonzero(s: Seq<u8>, cut: int, end: int) -> bool {
+    exists|j: int| cut <= j < end && nibble(#[trigger] s[j]) != 0
+}
+
+pub open spec fn hex_prefix(s: Seq<u8>, cut: int, end: int, n: u64) -> bool {
+    0 <= cut <= end <= s.len() && hex_value(s, cut) == n
+        && (n < 0x100000000000000int ==> cut == end)
+        && forall|j: int| 0 <= j < cut ==> #[trigger] hex_value(s, j) < 0x100000000000000int
+}
+
+pub open spec fn saturate_i32(n: int) -> int {
+    vstd::math::min(i32::MAX as int, vstd::math::max(i32::MIN as int, n))
+}
+
+#[verifier::opaque]
+pub open spec fn hex_shift(s: Seq<u8>, end: int, cut: int) -> int
+    decreases end,
+{
+    if end <= 0 { 0 }
+    else {
+        let i = end - 1;
+        let after = hex_dot(s, i);
+        let delta = if !radix_digit(s[i], true) { 0int }
+            else if i < cut && after { -4int }
+            else if i >= cut && !after { 4int }
+            else { 0int };
+        saturate_i32(hex_shift(s, i, cut) + delta)
+    }
+}
+
+pub proof fn hex_shift_extend(s: Seq<u8>, end: int, cut: int)
+    requires 0 <= end <= cut,
+    ensures hex_shift(s, end, cut) == hex_shift(s, end, cut + 1),
+    decreases end,
+{
+    reveal(hex_shift);
+    if end > 0 { hex_shift_extend(s, end - 1, cut); }
+}
+
+pub open spec fn lower_bits(n: u64, drop: u64) -> u64 {
+    n & ((1u64 << drop) - 1) as u64
+}
+
+pub open spec fn rounded_hex(n: u64, drop: u64, sticky: bool) -> int {
+    let whole = n >> drop;
+    let rem = lower_bits(n, drop);
+    let half = 1u64 << (drop - 1) as u64;
+    whole as int + if rem > half || rem == half && (sticky || whole % 2 == 1) { 1int } else { 0int }
+}
+
+pub(crate) open spec fn hex_plan(bits: int, shift: int) -> HexPlan {
+    let count = vstd::math::max(0, vstd::math::max(bits - 53, -1074 - shift));
+    if shift + bits - 1 > 1023 { HexPlan::Overflow }
+    else if count >= 64 { HexPlan::Zero }
+    else { HexPlan::Scale { drop: count as u64, exponent: (shift + count) as i32 } }
 }
 
 pub open spec fn magnitude(s: Seq<u8>, start: int, end: int) -> int
@@ -731,6 +871,15 @@ pub open spec fn range(s: Seq<u8>) -> Option<Range> {
             _ => None,
         }
     }
+}
+
+
+fn posix_round_trip(entry: &[u8]) -> (out: Option<Vec<u8>>)
+    requires entry.len() <= usize::MAX - 2,
+    ensures out.is_some() && out.unwrap()@ == entry@,
+{
+    let quoted = crate::quote::quote_bytes(entry, Quote::Posix);
+    crate::quote::scan_posix_word(&quoted, Ghost(entry@))
 }
 
 }

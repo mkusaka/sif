@@ -6,7 +6,10 @@ use std::sync::Arc;
 use regex::bytes::Regex;
 use sif_util::chars::{Chars, runes_to_chars, to_chars};
 
-use crate::kernels::{FieldOffsets, FieldOutput, format_range_list, normalize_range, parse_range_bytes, split_awk, split_offsets};
+use crate::kernels::{
+    FieldOffsets, FieldOutput, format_range_list, normalize_range, parse_range_bytes, split_awk,
+    split_offsets,
+};
 
 pub use crate::kernels::Range;
 

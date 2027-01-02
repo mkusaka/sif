@@ -9,6 +9,7 @@ use super::{
 use crate::{
     actions::{parse_key_chords, parse_keymap, parse_toggle_sort},
     constants::{DEFAULT_HISTORY_MAX, MAX_MULTI},
+    kernels::{decimal_magnitude, digit_end},
 };
 
 struct Args<'a> {
@@ -133,9 +134,9 @@ fn parse_duration(input: &str) -> Option<i64> {
     }
     let mut duration = 0_u64;
     while !rest.is_empty() {
-        let end = rest.bytes().take_while(u8::is_ascii_digit).count();
+        let end = digit_end(rest.as_bytes(), 0, false, false);
         let whole = if end > 0 {
-            rest[..end].parse::<u64>().ok()?
+            decimal_magnitude(&rest.as_bytes()[..end], 0, u64::MAX)?
         } else {
             0
         };
@@ -144,7 +145,7 @@ fn parse_duration(input: &str) -> Option<i64> {
         let mut scale = 1.0;
         if let Some(s) = rest.strip_prefix('.') {
             rest = s;
-            let end_frac = rest.bytes().take_while(u8::is_ascii_digit).count();
+            let end_frac = digit_end(rest.as_bytes(), 0, false, false);
             if end == 0 && end_frac == 0 {
                 return None;
             }

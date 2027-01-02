@@ -4,7 +4,7 @@ use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-use crate::kernels::{history_excess, history_next, history_previous};
+use crate::kernels::{history_excess, history_next, history_previous, trim_line_edges};
 
 pub const DEFAULT_HISTORY_MAX: usize = 1000;
 
@@ -36,13 +36,7 @@ impl History {
             }
             Err(err) => return Err(format_error(err)),
         };
-        let mut data = data.as_slice();
-        while let Some(rest) = data.strip_prefix(b"\n") {
-            data = rest;
-        }
-        while let Some(rest) = data.strip_suffix(b"\n") {
-            data = rest;
-        }
+        let data = trim_line_edges(&data, false);
         let mut lines: Vec<_> = data.split(|&b| b == b'\n').map(<[u8]>::to_vec).collect();
         if !data.is_empty() {
             lines.push(Vec::new());
